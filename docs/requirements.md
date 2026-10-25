@@ -1,4 +1,4 @@
-# linkshelf 要件・仕様（ドラフト v0.5）
+# linkshelf 要件・仕様（ドラフト v0.6）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
@@ -93,6 +93,11 @@
 | F-33 | X のアイテム：iPhone では「X アプリで開く」だけを置く。PC では「ブラウザで開く」を置く。ウェブページはどの端末でも「ブラウザで開く」 |
 | F-34 | タグでの絞り込み、キーワード検索（タイトル・要約・本文） |
 | F-35 | アイテムの削除、タグの手動編集 |
+| F-36 | **リスト**：自分で作るリスト（フォルダのようなもの）にアイテムを入れて整理できる。1 つのアイテムを複数のリストに入れられる |
+| F-37 | リストの作成・名前の変更・削除。名前の前に絵文字のアイコンを付けられる（karakeep の「☁️ Cloudflare」に合わせる）。リストを削除しても中のアイテムは消えない |
+| F-38 | 詳細画面からアイテムをリストに追加・削除できる。保存時（本体の入力欄）にリストを選んで保存することもできる |
+| F-39 | ホームでリストを選ぶと、そのリストのアイテムだけを新しい順に表示する。タグの絞り込み・キーワード検索と組み合わせられる |
+| — | リストは手動で入れるものだけ。AI による自動振り分けや、条件で自動的に集めるリストは作らない |
 | — | 既読・アーカイブ機能は作らない |
 
 ### 4.5 設定
@@ -145,6 +150,8 @@
 - `items`: id, url, canonical_url, kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
+- `lists`: id, name, icon, created_at
+- `list_items`: list_id, item_id, added_at
 - `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
 - `ai_usage`: id, item_id, provider, model, input_tokens, output_tokens, estimated_cost, created_at
 - `api_tokens`: id, name, token_hash, created_at, last_used_at
@@ -181,7 +188,7 @@
 | 元タイトル | `content.title`（なければ `title`）を `source_title` にする |
 | 投稿者 | `content.author` |
 | タグ | 全 54 件をそのまま作り、付いていたタグも引き継ぐ |
-| リスト「Cloudflare」 | 新しいアプリにリスト機能はないため、5 件に既存タグ `cloudflare` を付ける（Q16） |
+| リスト「Cloudflare」 | 同じ名前・アイコン（☁️）のリストを作り、5 件をそのまま入れる |
 | テキスト 1 件 | Q17 |
 | 画像などの保存ファイル（assets） | 取り込まない。zip は手元にバックアップとして残す |
 | `source` | `karakeep` |
@@ -202,7 +209,7 @@
 | Q12 | iPhone での X の開き方 | 決定：X アプリで開くボタンだけ置く |
 | Q13 | 対応する AI サービス | 決定：OpenAI / Google / DeepSeek の 3 つから設定画面で選べるようにする |
 | Q14 | タグの付け方 | 決定：要約と同じ LLM の呼び出しで、既存タグの一覧を渡して選ばせる。合うものがなければ新規タグを 1 件につき最大 1 個まで提案させる。埋め込み・分類モデルは、タグが 100 個を超えるなど必要になったら候補の絞り込み用に追加を検討する |
-| Q16 | karakeep のリスト「Cloudflare」の扱い | 提案：タグ `cloudflare` に変換する（未回答） |
+| Q16 | リスト機能 | 決定：手動のリスト機能を作る（F-36〜F-39）。karakeep のリスト「Cloudflare」はそのまま移す |
 | Q17 | karakeep の URL なしテキスト 1 件の扱い | 未回答 |
 | Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。リクエスト数の上限は設けない |
 
