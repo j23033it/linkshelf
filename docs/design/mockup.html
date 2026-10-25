@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>linkshelf 画面モックアップ</title>
+<style>
+  :root {
+    --app-bg: #f6f5f2;
+    --app-card: #ffffff;
+    --app-fg: #1d1d1f;
+    --app-muted: #6e6e73;
+    --app-line: #e5e3de;
+    --app-accent: #2f6fde;
+    --app-accent-soft: #e8effc;
+    --app-warn-bg: #fff4e0;
+    --app-warn-fg: #8a5300;
+    --app-x: #111;
+  }
+  * { box-sizing: border-box; }
+  .wrap { display: flex; flex-wrap: wrap; gap: 24px 20px; padding: 4px 0 8px; }
+  .screen { width: 340px; flex: 0 0 auto; }
+  .label { font: 600 13px/1.4 var(--font-sans, system-ui); color: var(--muted-foreground, #888); margin: 0 0 8px 2px; }
+  .phone {
+    position: relative; width: 340px; height: 700px; overflow: hidden;
+    background: var(--app-bg); color: var(--app-fg);
+    border-radius: 28px; border: 1px solid rgba(0,0,0,.18);
+    font: 15px/1.5 -apple-system, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+    box-shadow: 0 6px 24px rgba(0,0,0,.12);
+  }
+  .status { height: 34px; padding: 10px 22px 0; font-size: 12px; font-weight: 600; display: flex; justify-content: space-between; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 6px 16px 10px; }
+  .bar h1 { font-size: 22px; margin: 0; flex: 1; letter-spacing: .01em; }
+  .icon-btn { width: 34px; height: 34px; border-radius: 17px; background: var(--app-card); border: 1px solid var(--app-line); display: grid; place-items: center; font-size: 15px; color: var(--app-muted); }
+  .search { margin: 0 16px 10px; background: var(--app-card); border: 1px solid var(--app-line); border-radius: 12px; padding: 8px 12px; color: var(--app-muted); font-size: 14px; }
+  .chips { display: flex; gap: 6px; padding: 0 16px 10px; overflow: hidden; white-space: nowrap; }
+  .chip { flex: 0 0 auto; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: var(--app-card); border: 1px solid var(--app-line); color: var(--app-fg); }
+  .chip.on { background: var(--app-fg); color: #fff; border-color: var(--app-fg); }
+  .chip.list { background: var(--app-accent-soft); border-color: transparent; color: var(--app-accent); font-weight: 600; }
+  .banner { margin: 0 16px 10px; padding: 8px 12px; border-radius: 12px; background: var(--app-warn-bg); color: var(--app-warn-fg); font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .banner b { white-space: nowrap; text-decoration: underline; }
+  .list { padding: 0 12px; }
+  .item { background: var(--app-card); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px; border: 1px solid var(--app-line); }
+  .item .t { font-size: 16px; font-weight: 600; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .item.pending .t { color: var(--app-muted); font-weight: 500; }
+  .meta { margin-top: 6px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--app-muted); white-space: nowrap; overflow: hidden; }
+  .kind { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; background: var(--app-x); color: #fff; }
+  .kind.web { background: #5b6b7f; }
+  .tag { color: var(--app-accent); }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #eceae5; color: var(--app-muted); }
+  .fab { position: absolute; right: 18px; bottom: 26px; width: 54px; height: 54px; border-radius: 27px; background: var(--app-accent); color: #fff; font-size: 28px; display: grid; place-items: center; box-shadow: 0 6px 16px rgba(47,111,222,.4); }
+  /* detail */
+  .detail { padding: 0 18px; }
+  .detail .t { font-size: 20px; font-weight: 700; line-height: 1.45; margin: 4px 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+  .sec { font-size: 12px; font-weight: 700; color: var(--app-muted); margin: 14px 0 6px; letter-spacing: .04em; }
+  .detail ul { margin: 0; padding-left: 18px; }
+  .detail li { margin: 3px 0; font-size: 14.5px; }
+  .detail p { margin: 0; font-size: 14px; color: #333; }
+  .quote { border: 1px solid var(--app-line); border-radius: 12px; padding: 10px 12px; background: var(--app-card); font-size: 13px; color: #444; }
+  .quote b { font-size: 12px; color: var(--app-muted); display: block; margin-bottom: 2px; }
+  .note { font-size: 12px; color: var(--app-warn-fg); background: var(--app-warn-bg); border-radius: 10px; padding: 6px 10px; margin-top: 10px; }
+  .bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 16px 26px; background: linear-gradient(transparent, var(--app-bg) 30%); }
+  .btn { display: block; text-align: center; padding: 13px; border-radius: 14px; font-weight: 700; font-size: 15px; }
+  .btn.x { background: var(--app-x); color: #fff; }
+  .btn.primary { background: var(--app-accent); color: #fff; }
+  .btn.ghost { background: var(--app-card); border: 1px solid var(--app-line); color: var(--app-fg); font-weight: 600; }
+  .add { color: var(--app-accent); font-size: 12.5px; font-weight: 600; }
+  /* sheet */
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.35); }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--app-bg); border-radius: 22px 22px 0 0; padding: 10px 18px 28px; }
+  .grab { width: 40px; height: 5px; border-radius: 3px; background: #cfccc5; margin: 0 auto 12px; }
+  .sheet h2 { font-size: 17px; margin: 0 0 12px; }
+  .field { background: var(--app-card); border: 1px solid var(--app-line); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 10px; }
+  .field small { display: block; font-size: 11.5px; color: var(--app-muted); margin-bottom: 2px; }
+  .lrow { display: flex; justify-content: space-between; align-items: center; padding: 11px 2px; border-bottom: 1px solid var(--app-line); font-size: 14.5px; }
+  .lrow span:last-child { color: var(--app-muted); font-size: 13px; }
+  .lrow.sel { font-weight: 700; }
+  /* settings */
+  .group { background: var(--app-card); border: 1px solid var(--app-line); border-radius: 14px; margin: 0 14px 12px; padding: 4px 14px; }
+  .gtitle { font-size: 12px; font-weight: 700; color: var(--app-muted); margin: 10px 18px 6px; letter-spacing: .04em; }
+  .srow { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--app-line); font-size: 14px; gap: 10px; }
+  .srow:last-child { border-bottom: 0; }
+  .srow .v { color: var(--app-muted); font-size: 13.5px; text-align: right; }
+  .seg { display: flex; background: #eceae5; border-radius: 9px; padding: 2px; font-size: 12.5px; }
+  .seg span { padding: 4px 9px; border-radius: 7px; }
+  .seg .on { background: #fff; font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .link { color: var(--app-accent); font-weight: 600; font-size: 13.5px; }
+  .meter { height: 6px; border-radius: 3px; background: #eceae5; overflow: hidden; margin-top: 4px; }
+  .meter i { display: block; height: 100%; background: var(--app-accent); }
+  /* pc */
+  .pc { width: 100%; max-width: 700px; }
+  .browser { border-radius: 14px; border: 1px solid rgba(0,0,0,.18); background: var(--app-bg); color: var(--app-fg); overflow: hidden; font: 14px/1.5 -apple-system, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; box-shadow: 0 6px 24px rgba(0,0,0,.12); position: relative; }
+  .chrome { height: 38px; background: #e9e7e2; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+  .dot { width: 10px; height: 10px; border-radius: 5px; background: #cfccc5; }
+  .url { flex: 1; background: #fff; border-radius: 8px; height: 24px; font-size: 12px; color: var(--app-muted); padding: 3px 10px; }
+  .ext { width: 26px; height: 26px; border-radius: 7px; background: var(--app-accent); color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 700; position: relative; }
+  .ext::after { content: "✓"; position: absolute; right: -5px; bottom: -5px; background: #1f9d55; color: #fff; font-size: 9px; width: 14px; height: 14px; border-radius: 7px; display: grid; place-items: center; }
+  .pcbody { display: grid; grid-template-columns: 300px 1fr; height: 380px; }
+  .pcbody .list { padding: 12px 10px; border-right: 1px solid var(--app-line); overflow: hidden; }
+  .pcbody .item .t { font-size: 14px; }
+  .pcbody .item.sel { border-color: var(--app-accent); box-shadow: 0 0 0 1px var(--app-accent); }
+  .pcdetail { padding: 16px 22px; overflow: hidden; }
+  .pcdetail .t { font-size: 18px; font-weight: 700; margin: 4px 0 6px; }
+  .popup { position: absolute; right: 10px; top: 42px; width: 240px; background: #fff; border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.22); padding: 12px 14px; font-size: 13px; }
+  .popup .ok { color: #1f9d55; font-weight: 700; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 1. ホーム -->
+  <div class="screen">
+    <div class="label">① ホーム（新しい順・タイトル要約は2行まで）</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><h1>linkshelf</h1><div class="icon-btn">⚙︎</div></div>
+      <div class="search">🔍 キーワードで検索</div>
+      <div class="chips">
+        <span class="chip list">すべて ▾</span>
+        <span class="chip on">AIエージェント</span>
+        <span class="chip">開発技術</span>
+        <span class="chip">学習</span>
+        <span class="chip">codex</span>
+        <span class="chip">claude-code</span>
+      </div>
+      <div class="list">
+        <div class="item pending">
+          <div class="t">Cloudflare D1 と Drizzle で作る型安全な API の構成</div>
+          <div class="meta"><span class="kind web">Web</span>zenn.dev · 10/26 <span class="badge">要約待ち</span></div>
+        </div>
+        <div class="item">
+          <div class="t">Anthropic「サブエージェントは原則不要」単独で十分な理由</div>
+          <div class="meta"><span class="kind">X</span>@m_mizutani · 10/24 · <span class="tag">#AIエージェント</span></div>
+        </div>
+        <div class="item">
+          <div class="t">imozuru を Hermes 用の調査 MCP に移植した手順と設計の要点</div>
+          <div class="meta"><span class="kind">X</span>@imozuru · 10/23 · <span class="tag">#mcp</span> <span class="tag">#hermes-agent</span></div>
+        </div>
+        <div class="item">
+          <div class="t">ハーネスの議論に最低限必要な分解能を図で示したポスト</div>
+          <div class="meta"><span class="kind">X</span>@watany · 10/22 · <span class="tag">#AIエージェント</span></div>
+        </div>
+        <div class="item">
+          <div class="t">Codex のサブエージェント機能を実務で使い分ける 5 つの型</div>
+          <div class="meta"><span class="kind">X</span>@kenn · 10/21 · <span class="tag">#codex</span></div>
+        </div>
+        <div class="item">
+          <div class="t">違法な職務質問への正しい対応を体験形式で学べるサイト</div>
+          <div class="meta"><span class="kind web">Web</span>example.jp · 10/20 · <span class="tag">#生活</span></div>
+        </div>
+      </div>
+      <div class="fab">＋</div>
+    </div>
+  </div>
+
+  <!-- 2. 詳細 -->
+  <div class="screen">
+    <div class="label">② 詳細（X のポスト・iPhone）</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><div class="icon-btn">‹</div><div style="flex:1"></div><div class="icon-btn">⋯</div></div>
+      <div class="detail">
+        <div class="meta"><span class="kind">X</span>mizutani（@m_mizutani）· 投稿 10/24 · 保存 10/24</div>
+        <div class="t">Anthropic「サブエージェントは原則不要」単独で十分な理由</div>
+        <div class="row"><span class="chip">#AIエージェント</span><span class="chip">#claude</span><span class="add">＋タグ</span></div>
+        <div class="row"><span class="chip list">☁️ Cloudflare</span><span class="add">＋リスト</span></div>
+        <div class="sec">要点</div>
+        <ul>
+          <li>モデルが賢くなり、単独エージェントでも十分な結果が出る</li>
+          <li>並列処理で時間は短縮できるが、費用と調整の手間が増える</li>
+          <li>サブエージェントは独立した調査を並べる場面に限る</li>
+        </ul>
+        <div class="sec">要約</div>
+        <p>Anthropic の解説を紹介するポスト。以前は複雑な作業を分担させるためにサブエージェントが推奨されていたが、最近のモデルでは単独のほうが文脈を保ちやすく…</p>
+        <div class="sec">引用元</div>
+        <div class="quote"><b>@AnthropicAI</b>When should you use subagents? Our latest guide on building effective agents…</div>
+        <div class="note">スレッドの一部だけを取得している可能性があります</div>
+      </div>
+      <div class="bottom"><div class="btn x">X アプリで開く</div></div>
+    </div>
+  </div>
+
+  <!-- 3. 保存シート -->
+  <div class="screen">
+    <div class="label">③ URL を保存（ホームの ＋ から）</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><h1>linkshelf</h1><div class="icon-btn">⚙︎</div></div>
+      <div class="search">🔍 キーワードで検索</div>
+      <div class="dim"></div>
+      <div class="sheet">
+        <div class="grab"></div>
+        <h2>URL を保存</h2>
+        <div class="field"><small>URL</small>https://x.com/kenn/status/21139…</div>
+        <div class="field"><small>リスト（任意）</small>☁️ Cloudflare ▾</div>
+        <div class="btn primary">保存</div>
+        <div style="font-size:12px;color:var(--app-muted);margin-top:10px;line-height:1.6">保存すると本文を取得し、裏で要約を作ります。<br>iPhone の共有メニューからは、ショートカット経由で保存できます。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. 絞り込み（リスト・タグ） -->
+  <div class="screen">
+    <div class="label">④ 絞り込み（「すべて ▾」から）・リスト管理</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><h1>linkshelf</h1><div class="icon-btn">⚙︎</div></div>
+      <div class="dim"></div>
+      <div class="sheet" style="top:120px">
+        <div class="grab"></div>
+        <h2>リスト</h2>
+        <div class="lrow sel"><span>📚 すべて</span><span>200</span></div>
+        <div class="lrow"><span>☁️ Cloudflare</span><span>5</span></div>
+        <div class="lrow"><span>🔖 あとで試す</span><span>12</span></div>
+        <div class="lrow" style="border:0"><span class="link">＋ 新しいリスト</span><span class="link">編集</span></div>
+        <h2 style="margin-top:14px">タグ</h2>
+        <div class="row">
+          <span class="chip on">AIエージェント 91</span><span class="chip">開発技術 48</span><span class="chip">学習 31</span>
+          <span class="chip">codex 28</span><span class="chip">claude-code 22</span><span class="chip">LLM研究 12</span>
+          <span class="chip">openai 12</span><span class="chip">個人開発 9</span><span class="chip">仕事術 8</span><span class="chip">…すべて表示</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. 設定 -->
+  <div class="screen">
+    <div class="label">⑤ 設定（AI・費用の上限・トークン）</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><div class="icon-btn">‹</div><h1 style="font-size:18px">設定</h1></div>
+      <div class="gtitle">AI</div>
+      <div class="group">
+        <div class="srow"><span>サービス</span><div class="seg"><span class="on">OpenAI</span><span>Google</span><span>DeepSeek</span></div></div>
+        <div class="srow"><span>モデル</span><span class="v">gpt-…-mini ▾</span></div>
+        <div class="srow"><span>API キー</span><span class="v">••••3f9a　<span class="link">変更</span></span></div>
+        <div class="srow"><span class="link">接続テスト</span><span class="v" style="color:#1f9d55">✓ 成功</span></div>
+      </div>
+      <div class="gtitle">費用の上限</div>
+      <div class="group">
+        <div class="srow"><span>直近 1 時間<div class="meter" style="width:120px"><i style="width:8%"></i></div></span><span class="v">$0.04 / $0.50</span></div>
+        <div class="srow"><span>直近 24 時間<div class="meter" style="width:120px"><i style="width:21%"></i></div></span><span class="v">$0.42 / $2.00</span></div>
+        <div class="srow"><span>1 日の処理件数</span><span class="v">38 / 100 件</span></div>
+        <div class="srow"><span>状態</span><span class="v">稼働中</span></div>
+      </div>
+      <div class="gtitle">連携</div>
+      <div class="group">
+        <div class="srow"><span>iPhone 用トークン</span><span class="link">再発行</span></div>
+        <div class="srow"><span>Chrome 拡張用トークン</span><span class="link">再発行</span></div>
+        <div class="srow"><span>データを書き出す（JSON）</span><span class="link">書き出す</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. 停止中のホーム -->
+  <div class="screen">
+    <div class="label">⑥ 費用の上限で停止したとき</div>
+    <div class="phone">
+      <div class="status"><span>9:41</span><span>●●● 100%</span></div>
+      <div class="bar"><h1>linkshelf</h1><div class="icon-btn">⚙︎</div></div>
+      <div class="search">🔍 キーワードで検索</div>
+      <div class="banner"><span>費用の上限（1 時間 $0.50）に達したため、要約を止めています</span><b>再開</b></div>
+      <div class="list">
+        <div class="item pending">
+          <div class="t">mizutani (@m_mizutani) on X</div>
+          <div class="meta"><span class="kind">X</span>@m_mizutani · 10/26 <span class="badge">停止中</span></div>
+        </div>
+        <div class="item pending">
+          <div class="t">Cloudflare D1 と Drizzle で作る型安全な API の構成</div>
+          <div class="meta"><span class="kind web">Web</span>zenn.dev · 10/26 <span class="badge">停止中</span></div>
+        </div>
+        <div class="item">
+          <div class="t">Anthropic「サブエージェントは原則不要」単独で十分な理由</div>
+          <div class="meta"><span class="kind">X</span>@m_mizutani · 10/24 · <span class="tag">#AIエージェント</span></div>
+        </div>
+      </div>
+      <div class="fab">＋</div>
+    </div>
+  </div>
+
+  <!-- 7. PC -->
+  <div class="screen pc">
+    <div class="label">⑦ PC（Chrome）：一覧と詳細の 2 列表示 ＋ 拡張で保存したところ</div>
+    <div class="browser">
+      <div class="chrome"><span class="dot"></span><span class="dot"></span><span class="dot"></span><div class="url">zenn.dev/…/cloudflare-d1-drizzle</div><div class="ext">L</div></div>
+      <div class="pcbody">
+        <div class="list">
+          <div class="search" style="margin:0 0 10px">🔍 キーワードで検索</div>
+          <div class="item sel"><div class="t">Anthropic「サブエージェントは原則不要」単独で十分な理由</div><div class="meta"><span class="kind">X</span>@m_mizutani · 10/24</div></div>
+          <div class="item"><div class="t">imozuru を Hermes 用の調査 MCP に移植した手順と設計の要点</div><div class="meta"><span class="kind">X</span>@imozuru · 10/23</div></div>
+          <div class="item"><div class="t">ハーネスの議論に最低限必要な分解能を図で示したポスト</div><div class="meta"><span class="kind">X</span>@watany · 10/22</div></div>
+        </div>
+        <div class="pcdetail">
+          <div class="meta"><span class="kind">X</span>mizutani（@m_mizutani）· 10/24</div>
+          <div class="t">Anthropic「サブエージェントは原則不要」単独で十分な理由</div>
+          <div class="row"><span class="chip">#AIエージェント</span><span class="chip list">☁️ Cloudflare</span></div>
+          <div class="sec" style="font-size:12px;font-weight:700;color:var(--app-muted);margin:12px 0 4px">要点</div>
+          <ul style="margin:0;padding-left:18px;font-size:13.5px"><li>モデルが賢くなり、単独エージェントでも十分な結果が出る</li><li>並列処理で時間は短縮できるが、費用と調整の手間が増える</li></ul>
+          <div class="btn ghost" style="margin-top:16px;width:180px;padding:9px">ブラウザで開く ↗</div>
+        </div>
+      </div>
+      <div class="popup"><div class="ok">✓ 保存しました</div><div style="color:var(--app-muted);font-size:12px">Cloudflare D1 と Drizzle で作る…</div><div class="field" style="margin:8px 0 0;padding:6px 10px;font-size:12px"><small>リスト</small>なし ▾</div></div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
