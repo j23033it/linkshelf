@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "linkshelf",
+  "main": "src/server/index.ts",
+  "compatibility_date": "2026-10-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "linkshelf.0030514.xyz", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*", "/mcp", "/mcp/*"]
+  },
+  "vars": {
+    "RP_ID": "linkshelf.0030514.xyz",
+    "APP_ORIGIN": "https://linkshelf.0030514.xyz"
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "linkshelf",
+    "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+    "migrations_dir": "migrations"
+  }],
+  "observability": { "enabled": false }
+}

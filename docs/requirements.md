@@ -97,7 +97,7 @@
 | F-37 | リストの作成・名前・説明・アイコン（絵文字）の変更・削除は利用者が行う。説明は AI の振り分け基準になる。AI はリストを新しく作らない。リストを削除しても中のアイテムは消えない |
 | F-38 | **タグとリストは基本的に AI が付ける。** 利用者が付ける操作は前面に出さず、詳細画面の ⋯ メニュー「タグ・リストを修正」からだけ直せる。保存時にタグやリストは選ばせない |
 | F-39 | 画面下のタブバー（ホーム / リスト / タグ / 設定）と検索ボタンから、リスト別・タグ別の一覧や検索結果を開ける（画面は `design/screens.md`） |
-| — | リストは手動で入れるものだけ。AI による自動振り分けや、条件で自動的に集めるリストは作らない |
+| — | 条件で自動的に集めるリスト（スマートリスト）は作らない |
 | — | 既読・アーカイブ機能は作らない |
 
 ### 4.5 設定
@@ -158,28 +158,36 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 ```
 [iOS ショートカット / Chrome 拡張 / 本体の入力欄]
-        │ POST /api/items
+        │ POST /api/ingest（API トークン）/ 本体の画面
         ▼
 [Cloudflare Workers]
   ├ 静的配信: Web アプリ（PWA 対応）
   ├ API: 保存・一覧・詳細・検索・タグ編集・削除・設定・エクスポート
   ├ 本文取得: X（セルフスレッド・引用を含む）/ Web（HTML から本文抽出）
   ├ AI 処理: 保存直後（バックグラウンド）+ Cron で未処理分を処理 → AI サービスの API
-  └ D1（SQLite）: items / tags / item_tags / settings、FTS5 で全文検索
+  └ D1（SQLite）: 7 章のテーブル、FTS5（trigram）で全文検索
 ```
 
-## 7. データモデル（案）
+## 7. データモデル
 
-- `items`: id, url, canonical_url, kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
+正本は `migrations/` の SQL。以下は概要。
+
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
 - `list_items`: list_id, item_id, added_by (`ai` | `user`), added_at
-- `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
-- `ai_usage`: id, item_id, provider, model, input_tokens, output_tokens, estimated_cost, created_at
+- `settings`（id = 1 の 1 行だけ）: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
+- `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, input_tokens, output_tokens, estimated_cost, created_at
 - `api_tokens`: id, name, purpose (`ios` | `extension` | `mcp`), token_hash, created_at, last_used_at
 - `passkeys`: id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at
 - `sessions`: id, token_hash, created_at, last_seen_at, expires_at, user_agent
+- `auth_failures`: id, ip_hash, created_at（ログイン・合言葉の試行。照合の前に枠を確保し、成功したら消す。15 分で 10 回を超えたら拒否。IP はハッシュで持つ）
+- `webauthn_challenges`: id_hash, challenge, purpose, session_id, expires_at（5 分・使い捨て）
+- `auth_options`: id, ip_hash, created_at（ログイン・登録の開始要求の回数。IP ごとに 1 分 20 回まで。未使用のチャレンジは全体で 1,000 件まで）
+- `items_fts`: items の全文検索（FTS5、`tokenize='trigram'`。トリガーで同期）。trigram は 3 文字以上の語にしか効かないため、1〜2 文字の検索は LIKE などで別に扱う
+
+共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
 ## 8. karakeep からの移行
 
