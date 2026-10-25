@@ -146,6 +146,9 @@
 | A | 自分の PC のランナーを定期実行し、Sign in with ChatGPT で推論して、結果を Cloudflare に書き込む | 公式に可能。個人のローカル実行のプロジェクトも対象と明記されている。リポジトリの公開は必須ではない |
 | B | 認証情報を Cloudflare に移し、Workers の Cron から推論する | 不可（§1 に抵触） |
 | C | PC で Codex CLI の `codex exec` を定期実行する（ChatGPT ログイン） | 公式に可能。定期ジョブでの利用と `--output-schema`（出力の JSON 固定）が公式に説明されている |
+| D | 非公開の GitHub リポジトリの GitHub Actions（定期実行）で `codex exec` を動かす。Codex の認証ファイル（auth.json）を Secret に置く | 要検討。Codex の公式ガイド（https://learn.chatgpt.com/docs/auth/ci-cd-auth）に「信頼できる非公開の自動化向けの上級者向け手順」として記載あり。API キーが推奨とも書かれている。Plus で使えるかは明記なし。公開リポジトリでは使用禁止。更新された auth.json を毎回書き戻す仕組みが必要 |
+
+補足：以前使っていた Hermes Agent は、Sign in with ChatGPT ではなく Codex のログイン（デバイスコード認証、`~/.hermes/auth.json`）を使っていたと考えられる。Sign in with ChatGPT の規約とは別の仕組みで、C / D と同じ系統。
 
 **A / C 共通の前提と制約**
 
