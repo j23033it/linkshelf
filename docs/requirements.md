@@ -1,4 +1,4 @@
-# linkshelf 要件・仕様（ドラフト v0.6）
+# linkshelf 要件・仕様（ドラフト v0.7）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
@@ -128,7 +128,7 @@
 - 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）
 - 認証：本人以外がアクセスできないこと。画面は Cloudflare Access で保護する。iOS ショートカットと Chrome 拡張は API トークン（またはAccess のサービストークン）で認証する
 - API キーの保管：設定画面から入力したキーは、Cron からも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
-- 保守：サーバー管理なし。デプロイは `wrangler deploy` 1 回で済む（実行前にユーザーへ確認。0 章）
+- 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
 - データ：全件を JSON でエクスポートできる
 
 ## 6. 構成案
@@ -212,6 +212,27 @@
 | Q16 | リスト機能 | 決定：手動のリスト機能を作る（F-36〜F-39）。karakeep のリスト「Cloudflare」はそのまま移す |
 | Q17 | karakeep の URL なしテキスト 1 件 | 決定：取り込まない |
 | Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。リクエスト数の上限は設けない |
+
+## 10. デプロイと公開
+
+既存の自作アプリ（`../tuis-bus-timetable`、`C:/Users/taiki/Documents/Personal Lab`）と同じ運用に合わせる。詳しい手本は `../tuis-bus-timetable/docs/03_Cloudflare運用.md`。
+
+| 項目 | 設定 |
+|---|---|
+| ドメイン | `linkshelf.0030514.xyz`（全アプリ共通のドメイン `0030514.xyz` のサブドメイン） |
+| Worker 名 | `linkshelf` |
+| `wrangler.jsonc` | `routes` に `{ "pattern": "linkshelf.0030514.xyz", "custom_domain": true }`。`workers_dev: false`、`preview_urls: false`。設定の正本は `wrangler.jsonc` |
+| デプロイ | GitHub の非公開リポジトリの `main` に push → Workers Builds で自動デプロイ（既存アプリと同じ）。非本番ブランチの自動ビルドは無効 |
+| 認証 | Cloudflare Access（許可するメールアドレスは本人の 1 件だけ、Email One-time PIN） |
+| 認証の例外 | iOS ショートカットと Chrome 拡張は Access のログイン画面を通れないため、保存用の API（例：`/api/ingest`）だけは Access のサービストークン、またはパスを限定した Bypass ＋アプリの API トークンで通す。方式は実装時に決め、ユーザーに確認する |
+| Secret | API キー暗号化用の鍵などは `wrangler secret` で設定。ドキュメントやリポジトリに値を書かない |
+
+### 10.1 インデックスページへの追加
+
+- 自作アプリの一覧ページ https://index.0030514.xyz/ に linkshelf のカードを追加する
+- ソース：`C:/Users/taiki/Documents/Personal Lab/app/page.tsx` の一覧（`title` / `description` / `href` / `category`）に 1 件追加する
+- `href` は `https://linkshelf.0030514.xyz`。説明文とカテゴリは追加時に決める
+- インデックスページも push で自動デプロイされるため、**linkshelf 本体のデプロイと同じく、反映前にユーザーに確認する**
 
 ## 付録 A. ChatGPT のサブスク枠を使う案の検討経緯（取りやめ）
 
