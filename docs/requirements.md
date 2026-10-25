@@ -1,4 +1,4 @@
-# linkshelf 要件・仕様（ドラフト v0.8）
+# linkshelf 要件・仕様（ドラフト v0.9）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
@@ -109,7 +109,7 @@
 | F-42 | 「接続テスト」ボタンで、入力したキーとモデルで実際に呼び出せるか確認できる |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
-| F-45 | iOS ショートカットと Chrome 拡張で使う API トークンを発行・再発行できる。トークンに有効期限は設けず、再発行するまで使い続けられる（一度設定すれば再認証を求めない） |
+| F-45 | iOS ショートカット・Chrome 拡張・MCP で使う API トークンを用途ごとに発行・再発行できる。トークンに有効期限は設けず、再発行するまで使い続けられる（一度設定すれば再認証を求めない） |
 | F-46 | 費用の上限と、直近の使用量（件数・トークン数・推定費用）を設定画面で確認できる。停止中は再開ボタンを表示する |
 
 ### 4.6 AI 呼び出しの共通仕様と暴走防止
@@ -123,10 +123,33 @@
 - 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面から変更できる
 - AI Gateway の Spend limits は 2026-06 時点でオープンベータ。DeepSeek と Gemini の料金に対応しているかは実装前に確認する
 
+### 4.7 ログイン（パスキー）
+
+Cloudflare Access は使わない（ログインの頻度が高く使い勝手が悪かったため）。アプリ自身がパスキーで認証する。
+
+| ID | 内容 |
+|---|---|
+| F-50 | 画面へのログインはパスキー（WebAuthn。iPhone では Face ID、PC では Windows Hello や Google パスワードマネージャーなど）で行う。パスワードやメールでのログインは作らない |
+| F-51 | ログイン状態は長く保つ：セッション cookie（`HttpOnly` / `Secure` / `SameSite=Lax`）の有効期限は 400 日。アクセスのたびに期限を延ばす（スライディング）。普段使っている限りログインを求めない |
+| F-52 | 初回だけパスキーを登録する。登録画面は Workers の Secret に置いた初期設定用の合言葉（`SETUP_SECRET`）を知っている人だけが使える。登録済みのパスキーがあるときは、ログイン中の画面からのみ追加登録できる（iPhone と PC の両方で登録する想定） |
+| F-53 | 設定画面で、登録済みのパスキーの一覧と削除、全セッションのログアウトができる |
+| F-54 | 未ログインで使える入口は、ログイン画面・保存用 API（`/api/ingest`）・MCP（`/mcp`）だけ。保存用 API と MCP はアプリの API トークン（`Authorization: Bearer`、期限なし、F-45）で認証する |
+| F-55 | ログイン失敗が続いた場合はしばらく受け付けない（総当たり対策）。API トークンもハッシュで保存する |
+
+### 4.8 MCP（AI エージェントからの操作）
+
+| ID | 内容 |
+|---|---|
+| F-60 | linkshelf を MCP サーバーとしても公開する（Streamable HTTP、`https://linkshelf.0030514.xyz/mcp`）。Codex や Claude Code から操作できる |
+| F-61 | 認証は API トークン（F-45 で MCP 用のトークンを発行）。Codex では `codex mcp add` で URL とトークンを 1 回登録すれば、以後は再認証なし |
+| F-62 | 用意するツール：アイテムの検索・一覧・詳細、リストの一覧・作成・変更・削除、リストへのアイテムの追加・削除、タグの一覧・名前変更・統合、再要約の依頼 |
+| F-63 | 削除や統合など元に戻せない操作は、ツールの説明に明記し、対象件数を返してから実行する（確認用の `dry_run` を用意する） |
+| F-64 | AI の呼び出しが起きる操作（再要約）も、4.6 の費用の上限の対象にする |
+
 ## 5. 非機能要件
 
 - 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）
-- 認証：本人以外がアクセスできないこと。画面は Cloudflare Access で保護する。iOS ショートカットと Chrome 拡張は API トークン（またはAccess のサービストークン）で認証する
+- 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、Cron からも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
 - データ：全件を JSON でエクスポートできる
@@ -154,7 +177,9 @@
 - `list_items`: list_id, item_id, added_by (`ai` | `user`), added_at
 - `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
 - `ai_usage`: id, item_id, provider, model, input_tokens, output_tokens, estimated_cost, created_at
-- `api_tokens`: id, name, token_hash, created_at, last_used_at
+- `api_tokens`: id, name, purpose (`ios` | `extension` | `mcp`), token_hash, created_at, last_used_at
+- `passkeys`: id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at
+- `sessions`: id, token_hash, created_at, last_seen_at, expires_at, user_agent
 
 ## 8. karakeep からの移行
 
@@ -223,8 +248,7 @@
 | Worker 名 | `linkshelf` |
 | `wrangler.jsonc` | `routes` に `{ "pattern": "linkshelf.0030514.xyz", "custom_domain": true }`。`workers_dev: false`、`preview_urls: false`。設定の正本は `wrangler.jsonc` |
 | デプロイ | GitHub の非公開リポジトリの `main` に push → Workers Builds で自動デプロイ（既存アプリと同じ）。非本番ブランチの自動ビルドは無効 |
-| 認証 | Cloudflare Access（許可するメールアドレスは本人の 1 件だけ、Email One-time PIN） |
-| 認証の例外 | iOS ショートカットと Chrome 拡張は Access のログイン画面を通れないため、保存用の API（`/api/ingest`）だけ Access の対象から外し（パスを限定した Bypass）、アプリの API トークン（`Authorization: Bearer`）で認証する。サービストークン方式より設定が簡単なためこちらを採用。トークンは期限なし（F-45）。画面側の Access のセッションは最長に設定する |
+| 認証 | Cloudflare Access は使わない。アプリ自身のパスキー認証（4.7）。`SETUP_SECRET` は `wrangler secret` で設定 |
 | Secret | API キー暗号化用の鍵などは `wrangler secret` で設定。ドキュメントやリポジトリに値を書かない |
 
 ### 10.1 インデックスページへの追加
