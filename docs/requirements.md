@@ -1,4 +1,4 @@
-# linkshelf 要件・仕様（ドラフト v0.4）
+# linkshelf 要件・仕様（ドラフト v0.5）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
@@ -62,12 +62,13 @@
 | F-21 | 出力はすべて日本語。英語などのポストやページも日本語で要約する |
 | F-22 | タイトル要約：スマホのホーム画面で 2 行以内に収まる長さ。目安は全角 28〜36 文字、上限 40 文字 |
 | F-23 | 詳細要約：要点の箇条書き 3〜5 個と、短い本文（200〜400 文字程度） |
-| F-24 | タグ：1 件につき 1〜4 個。既存タグを優先して使い、新規タグは本当に必要なときだけ作る（タグが無秩序に増えるのを防ぐ） |
+| F-24 | タグ：1 件につき 1〜4 個。既存タグを優先して使い、新規タグは本当に必要なときだけ作る（タグが無秩序に増えるのを防ぐ）。付け方は Q14 |
 | F-25 | 処理に失敗したものは理由を記録し、次回の実行で再試行する（上限 3 回） |
 | F-26 | 詳細画面から手動で「再要約」を実行できる |
 | F-27 | 実行タイミング：保存直後にバックグラウンドで処理を始める。取りこぼしや失敗分は Workers の Cron（例：15 分ごと）で拾う |
 | F-28 | AI の出力は JSON Schema（構造化出力）で受け取り、検証してから保存する |
 | F-29 | 使いすぎ防止：1 日あたりの処理件数の上限を設定できる。上限に達したら翌日に持ち越す |
+| F-29a | **暴走防止（費用の上限）**：一定時間内に一定額以上を使ったら、AI の呼び出しを止める。詳細は 4.6 |
 
 ### 4.4 閲覧
 
@@ -86,11 +87,23 @@
 | ID | 内容 |
 |---|---|
 | F-40 | AI の API キーを設定画面から入力・変更・削除できる |
-| F-41 | 使う AI サービスとモデルを設定画面で選べる（対応するサービスは Q13） |
+| F-41 | 使う AI サービスとモデルを設定画面で選べる。対応するのは OpenAI / Google（Gemini）/ DeepSeek の 3 つ（Q13） |
 | F-42 | 「接続テスト」ボタンで、入力したキーとモデルで実際に呼び出せるか確認できる |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29）を設定できる |
 | F-45 | iOS ショートカットと Chrome 拡張で使う API トークンを発行・再発行できる |
+| F-46 | 費用の上限と、直近の使用量（件数・トークン数・推定費用）を設定画面で確認できる。停止中は再開ボタンを表示する |
+
+### 4.6 AI 呼び出しの共通仕様と暴走防止
+
+- 3 社とも OpenAI 互換の API（Chat Completions）で呼べるため、呼び出し部分は 1 つにまとめ、接続先（ベース URL）とモデル名だけを切り替える
+- すべての AI 呼び出しは **Cloudflare AI Gateway** を経由させる。ログ・費用の記録・制限を Cloudflare 側で行う
+- 制限は 2 段構えにする
+  1. **AI Gateway の Spend limits（費用の上限）**：日単位（ローリング）で金額の上限を設定し、超えたら Gateway が呼び出しを止める。あわせて Rate limiting（一定時間あたりのリクエスト数の上限）も設定し、短時間の暴走を止める
+  2. **アプリ側の停止スイッチ**：AI の応答に含まれるトークン数を記録し、設定した単価から費用を推定する。「直近 1 時間で X ドル」「直近 24 時間で Y ドル」を超えたら AI 処理を停止状態にし、手動で再開するまで呼ばない。Gateway が料金を把握していないモデル（Spend limits が効かない場合）の保険を兼ねる
+- 停止したらホーム画面に分かるように表示する
+- 上限の初期値（案）：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル、1 分あたり 20 リクエスト（Q15）
+- AI Gateway の Spend limits は 2026-06 時点でオープンベータ。DeepSeek と Gemini の料金に対応しているかは実装前に確認する
 
 ## 5. 非機能要件
 
@@ -119,7 +132,8 @@
 - `items`: id, url, canonical_url, kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
-- `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit
+- `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
+- `ai_usage`: id, item_id, provider, model, input_tokens, output_tokens, estimated_cost, created_at
 - `api_tokens`: id, name, token_hash, created_at, last_used_at
 
 ## 8. karakeep からの移行
@@ -145,7 +159,9 @@
 | Q10 | X のセルフスレッド・引用の取得方法 | 方針決定：X API が必要なら続きの取得は諦める。無料の方法の有無は要調査 |
 | Q11 | karakeep の要約・タグ | 決定：タグは残し、要約は作り直す |
 | Q12 | iPhone での X の開き方 | 決定：X アプリで開くボタンだけ置く |
-| Q13 | 対応する AI サービス（OpenAI / Anthropic / Google Gemini のどれか、または複数から選べるようにするか） | 未回答 |
+| Q13 | 対応する AI サービス | 決定：OpenAI / Google / DeepSeek の 3 つから設定画面で選べるようにする |
+| Q14 | タグの付け方：要約と同じ LLM の呼び出しで既存タグの一覧から選ばせるか、埋め込み（エンベディング）や分類モデルで既存タグに当てはめ、当てはまらないときだけ LLM で新しいタグを作るか | 相談中 |
+| Q15 | 暴走防止の上限の値（4.6 の初期値案でよいか） | 未回答 |
 
 ## 付録 A. ChatGPT のサブスク枠を使う案の検討経緯（取りやめ）
 
