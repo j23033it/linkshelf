@@ -11,6 +11,7 @@ export function requireToken(purposes: readonly TokenPurpose[]) {
       .bind(await sha256(match[1])).first<{ id: string; purpose: TokenPurpose }>();
     if (!row) return c.json({ error: 'unauthorized' }, 401);
     if (!purposes.includes(row.purpose)) return c.json({ error: 'token_scope_forbidden' }, 403);
+    c.set('tokenPurpose', row.purpose);
     await c.env.DB.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').bind(Date.now(), row.id).run();
     await next();
   });

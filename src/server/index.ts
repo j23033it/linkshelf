@@ -5,6 +5,7 @@ import type { AppEnv } from './types';
 import { authRoutes, passkeyRoutes, hasPasskeys } from './auth/passkeys';
 import { tokenRoutes, requireToken } from './auth/tokens';
 import { clearSessionCookie, readSession } from './auth/session';
+import { saveItem, getItem } from './items';
 
 export const app = new Hono<AppEnv>();
 const publicRoutes = new Set([
@@ -47,7 +48,11 @@ app.post('/api/auth/logout-all', async c => {
   clearSessionCookie(c);
   return c.json({ ok: true });
 });
-app.all('/api/ingest', requireToken(['ios', 'extension']), c => c.json({ error: 'not_implemented' }, 501));
+app.use('/api/ingest', requireToken(['ios', 'extension']));
+app.post('/api/ingest', saveItem);
+app.all('/api/ingest', c => c.json({ error: 'method_not_allowed' }, 405));
+app.post('/api/items', saveItem);
+app.get('/api/items/:id', getItem);
 app.all('/mcp', requireToken(['mcp']), c => c.json({ error: 'not_implemented' }, 501));
 app.notFound(c => c.json({ error: 'not_found' }, 404));
 app.onError((error, c) => {

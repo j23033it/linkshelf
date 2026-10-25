@@ -1,0 +1,20 @@
+export const MAX_TEXT_LENGTH = 30_000;
+export interface Quote {
+  post_id: string;
+  url: string;
+  author: { name: string; screen_name: string };
+  text: string;
+}
+export interface Content {
+  sourceTitle: string;
+  author: string | null;
+  siteName: string;
+  text: string;
+  quotes: Quote[];
+  postIds: string[];
+  threadPartial: boolean;
+  images: string[];
+  publishedAt: number | null;
+  // A warning can coexist with usable text, e.g. Syndication truncates long posts.
+  warning: string | null;
+}

@@ -35,12 +35,22 @@
 
 | ID | 内容 |
 |---|---|
-| F-01 | URL を 1 件ずつ保存できる。対象は X のポスト URL と一般のウェブページ URL |
+| F-01 | URL を 1 件ずつ保存できる。対象は X の URL と一般のウェブページ URL |
 | F-02 | iPhone の共有メニューから、iOS ショートカット経由で保存できる。ショートカットの作り方は手順書として用意する |
 | F-03 | PC の Chrome 拡張から、今のタブを保存できる。保存できたかどうかをアイコンのバッジなどで返す |
 | F-04 | 本体の画面の入力欄に URL を貼り付けても保存できる |
 | F-05 | 同じ URL（正規化後）が既にあれば重複保存しない。x.com / twitter.com / mobile.twitter.com の違いや、`?s=20` などの追跡パラメータは正規化する |
 | F-06 | 保存時にページ本文を取得して保存しておく（AI 処理と全文検索に使う） |
+
+**段階 2 の保存契約**
+
+- X の canonical URL はユーザー名に依存しない `https://x.com/i/status/{ポストID}`。`x.com` / `twitter.com` / `mobile.twitter.com` / `mobile.x.com` / `fxtwitter.com` / `vxtwitter.com` / `fixupx.com` / `fixvx.com` と各 `www.` 付き、`/i/web/status/`、画像・動画の接尾辞を同一視し、クエリをすべて除く。X のポスト以外（プロフィール・記事等）はクエリとフラグメントを除き、ホストとパスを保って `web` 種別で URL だけ保存する。HTML は取得せず、`fetch_status=failed, fetch_error=unsupported_x_url` として再試行から除外する
+- Web は HTTP(S) のみ。スキーム・ホストの小文字化、既定ポートとフラグメントの除去を行う。大文字小文字を区別せず `utm_*`、`fbclid`、`gclid`、`dclid`、`gbraid`、`wbraid`、`msclkid`、`twclid`、`mc_cid`、`mc_eid`、`ref_src`、`ref_url`、`igshid`、`igsh`、`_ga`、`_gl` を除く。それ以外のクエリの順序・重複・エスケープ・内容先頭の `?` は保持する。認証情報付き URL は拒否する
+- `POST /api/ingest` は `ios` / `extension` 用 Bearer トークン、`POST /api/items` はセッション cookie と完全一致の Origin で認証する。JSON は `{url}` または `{text}`。共有テキストでは最初の HTTP(S) URL を使う。`source` は認証された入口から `share` / `extension` / `web` に決める
+- 新規は HTTP 201、重複は HTTP 200。JSON は `{ok:true,id,duplicate,canonical_url}`。失敗は HTTP 4xx / 5xx と `{error:機械可読コード}`（入力検証では `ok:false` も付く）。保存成功は本文取得の成功を意味しない
+- UNIQUE 制約で同時保存も 1 件にする。登録後すぐ応答し、`waitUntil` で本文を取得する。重複保存時は本文取得を開始し直さず、既存 ID を返す
+- Web の取得は全体 12 秒、リダイレクト 5 回、展開後 1 MiB まで。HTMLRewriter で 1 回だけ解析し、`article` → `main` → 本文全体を優先する。`body` 省略にも対応し、head/script/style/nav/header/footer/aside 等は除外する。本文の収集上限、または解析イベント 256 回で入力ストリームを打ち切る（後者は `html_parse_limit` を記録）。通常は 512 バイトずつ解析し、script/style 内は 4 KiB ずつ渡す。後半の内容は取得しない場合がある。タイトルは `og:title` → `title`、サイト名は `og:site_name` → ドメイン、著者はメタ情報から取る。文字コードは BOM（UTF-8 / UTF-16LE / UTF-16BE）→ HTTP ヘッダー → 先頭 4 KiB の実際の meta → UTF-8。コメントや script 内の宣言は無視し、Shift_JIS / EUC-JP にも対応する
+- HTML は永続保存せず、本文は最大 30,000 文字（UTF-16 コード単位）のテキストだけを保存する。PDF 等はファイル名を仮タイトルにして本文未取得とする。取得失敗でも URL を残し、`fetch_status` と `fetch_error` に記録する。本文取得と AI の処理状態は独立させる
 
 ### 4.2 X ポストの取得範囲
 
@@ -48,7 +58,7 @@
 |---|---|
 | F-07 | 保存したポストの本文・投稿者・画像 URL を取得する |
 | F-08 | **セルフスレッド**：同じ投稿者が自分のポストに返信して続けているもの（長文を分割したスレッド）は、つながっている分をまとめて 1 件として扱い、要約の対象にする |
-| F-09 | 他者へのリプライ、他者からのリプライは対象にしない |
+| F-09 | 他者への返信でも保存した本人の本文・引用を取得する。他者へ向かう返信の辺で上方向の探索を止め、相手の本文や他者からの返信は含めない |
 | F-10 | **引用ポスト**：引用元のポストの本文も取得し、要約の対象に含める。詳細画面では引用元が分かるように表示する |
 
 | F-11 | セルフスレッドは「取得できた範囲」を要約する。全件取れたとは限らないため、詳細画面に「スレッドの一部のみの可能性あり」と表示できるよう状態を持つ |
@@ -65,7 +75,10 @@
 - `/2/conversation` はページ送りで 404 になる不具合（Issue #2087）があるため使わない
 - Nitter 系は X からの停止要求があり、公式リポジトリもアーカイブされたため使わない
 - X の公開ページの HTML を直接取得する方法は、X の規約で禁止されているスクレイピングに当たるため使わない
-- 注意：FxTwitter / vxTwitter は X 公式ではない。X の規約上の扱いは保証されない（個人利用の範囲で使う判断）。Cloudflare Workers から呼べるかは未検証のため、実装の最初に確認する。取得に失敗した場合は、URL だけ保存して「本文未取得」として扱う
+- 注意：FxTwitter / vxTwitter は X 公式ではない。X の規約上の扱いは保証されない（個人利用の範囲で使う判断）。2026-10-26 に司令塔が Workers の東京エッジから FxTwitter `/2/status`・`/2/thread` と vxTwitter の HTTP 200 を確認済み。取得に失敗した場合は、URL だけ保存して「本文未取得」として扱う
+- 段階 2：X 取得は全体 24 秒、各 API 呼び出し 4 秒、各応答 1 MiB まで。スレッド API は末尾 ID を使って最大 4 回、不足する上方向は status API で最大 4 件たどる。同一投稿者（ID 優先）かつ返信先 ID が連続する、保存ポストを含む 1 本だけを結合する（候補は最大 256 投稿）。他者への返信で始まる本人の投稿も残し、他者の投稿・無関係な投稿は含めない
+- `thread_partial=1` は取得失敗・返信先 ID の欠落・返信連鎖の欠損や分岐・呼び出し／投稿数上限・末尾再取得後も伸び続ける場合・本人の祖先にたどり切れない場合・本文切り詰め・予備 API 使用時に限る。複数投稿でも欠損の根拠がなければ 0 とし、無関係な他者の投稿が応答に混じるだけでは立てない。Syndication の本文は省略の可能性を `fetch_error=syndication_may_truncate` に残す（本文があれば `fetch_status=done`）
+- `quoted_content` は引用元の `{post_id,url,author:{name,screen_name},text}` の配列を JSON TEXT で保存する。同じ引用 ID は 1 件にまとめ、引用の再帰取得はしない。引用本文は合計最大 30,000 文字（UTF-16 コード単位）。引用元が取得不能の場合は `fetch_error=quote_unavailable`。`content_text` はスレッド本文だけを順に結合し、引用は別に保持する
 
 ### 4.3 AI 処理
 
@@ -149,6 +162,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 ## 5. 非機能要件
 
 - 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）
+- Workers 無料プランの CPU 上限（1 呼び出し 10 ms、`waitUntil` を含む）を考慮し、HTML は単一ストリーム解析、入力 1 MiB・収集本文 30,000 文字・解析イベント 256 回に制限する。要約・検索用の本文量を確保しつつ解析を早く打ち切る。ローカル CPU の測定手順は README に記載する
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、Cron からも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
@@ -172,7 +186,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
@@ -188,6 +202,8 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - `items_fts`: items の全文検索（FTS5、`tokenize='trigram'`。トリガーで同期）。trigram は 3 文字以上の語にしか効かないため、1〜2 文字の検索は LIKE などで別に扱う
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
+
+`0002_content_fetch.sql` で本文取得の状態・試行回数・最終試行日時・取得日時と投稿日を追加する。`fetch_error` は取得失敗の理由または取得できた本文への注意（予備 API の省略・引用元未取得）を表す。AI 用 `status/error/retry_count` とは別で、段階 2 は AI 用の状態を変更しない。`fetchItemContent(db,id)` を再試行の呼び出し口とし、60 秒以上止まった `fetching` を回収できる。CPU 超過などで中断されても合計 3 回までとし、上限に達した停止中の取得は `failed / fetch_attempts_exhausted` にする。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。Cron 自体は段階 3 で作る。
 
 ## 8. karakeep からの移行
 
@@ -234,7 +250,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | Q2 | 提供形態 | 決定：Web アプリ本体 + PWA + Chrome 拡張（+ iOS ショートカット） |
 | Q4 | karakeep の移行 | 決定：移行する。ファイルを受け取ってスクリプトで取り込む |
 | Q5 | 既読・アーカイブ | 決定：不要 |
-| Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者とのリプライは対象外 |
+| Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者への返信も本人の本文・引用を保存し、相手の本文は含めない |
 | Q7 | 要約の言語 | 決定：日本語固定 |
 | Q9 | AI 処理の方式 | 決定：AI サービスの API を使う。キーは設定画面から入力する（ChatGPT のサブスク枠を使う案は取りやめ。経緯は付録 A） |
 | Q10 | X のセルフスレッド・引用の取得方法 | 決定：FxTwitter API v2 を第一候補にする（4.2）。セルフスレッドは取得できた範囲を要約する |

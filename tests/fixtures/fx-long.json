@@ -1,0 +1,18 @@
+{
+  "code": 200,
+  "status": {
+    "id": "1889755723078443244",
+    "text": "OPENAI ROADMAP UPDATE FOR GPT-4.5 and GPT-5:\n\nWe want to do a better job of sharing our intended roadmap, and a much better job simplifying our product offerings.\n\nWe want AI to “just work” for you; we realize how complicated our model and product offerings have gotten.\n\nWe hate the model picker as much as you do and want to return to magic unified intelligence.\n\nWe will next ship GPT-4.5, the model we called Orion internally, as our last non-chain-of-thought model.\n\nAfter that, a top goal for us is to unify o-series models and GPT-series models by creating systems that can use all our tools, know when to think for a long time or not, and generally be useful for a very wide range of tasks.\n\nIn both ChatGPT and our API, we will release GPT-5 as a system that integrates a lot of our technology, including o3. We will no longer ship o3 as a standalone model.\n\nThe free tier of ChatGPT will get unlimited chat access to GPT-5 at the standard intelligence setting (!!), subject to abuse thresholds.\n\nPlus subscribers will be able to run GPT-5 at a higher level of intelligence, and Pro subscribers will be able to run GPT-5 at an even higher level of intelligence. These models will incorporate voice, canvas, search, deep research, and more.",
+    "author": {
+      "id": "1605",
+      "name": "Sam Altman",
+      "screen_name": "sama"
+    },
+    "created_at": "Wed Feb 12 19:17:29 +0000 2025",
+    "created_timestamp": 1739387849,
+    "replying_to": null,
+    "media": {},
+    "is_note_tweet": true
+  },
+  "thread": null
+}

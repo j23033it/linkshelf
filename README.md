@@ -1,8 +1,9 @@
 # linkshelf
 
-Personal bookmark PWA on Cloudflare Workers + D1. Stage 1 provides authentication,
-the complete initial schema, a placeholder home, and temporary authentication settings.
-No ingestion, AI processing, bookmark screens or MCP tools are implemented yet.
+Personal bookmark PWA on Cloudflare Workers + D1. Stages 1–2 provide authentication,
+the schema, URL ingestion and background X/Web text retrieval, a placeholder home,
+and temporary authentication settings. AI processing, bookmark screens and MCP tools
+are not implemented yet.
 
 ## Local development (Node 24)
 
@@ -116,7 +117,9 @@ error codes; Japanese UI copy is centralized in `src/client/strings.ts`.
 | `POST /api/auth/logout`, `POST /api/auth/logout-all` | Session; revoke current / all sessions |
 | `GET /api/tokens` | Session; safe metadata only |
 | `POST /api/tokens/:purpose` | Session; issue/rotate `ios`, `extension`, `mcp`; plaintext once |
-| `/api/ingest` | Bearer `ios` / `extension` only; authenticated stub returns 501 |
+| `POST /api/ingest` | Bearer `ios` / `extension` only; save URL, fetch content in background |
+| `POST /api/items` | Session + Origin; same saving behavior, source `web` |
+| `GET /api/items/:id` | Session; item with JSON arrays decoded for inspection |
 | `/mcp` | Bearer `mcp` only; authenticated stub returns 501 |
 
 All other API paths require a session, including unknown paths and unlisted auth methods.
@@ -163,6 +166,8 @@ decisions into the canonical requirements/screens documents with its review comm
 
 - `src/server/`: Hono entrypoint, generated-binding adapter, Web Crypto utilities.
 - `src/server/auth/`: passkeys, sessions, one-time challenges, rate limiting, scoped tokens.
+- `src/shared/url.ts`: pure URL normalization and shared-text URL extraction, reusable by migration.
+- `src/server/content/`: bounded external fetches, X self-thread/quote parsing, HTML text extraction.
 - `src/client/`: temporary Preact screens, shared Japanese strings, light/dark styles.
 - `migrations/`: initial whole-application schema and FTS triggers.
 - `tests/`: real D1/Worker integration and crypto tests.
@@ -171,3 +176,107 @@ decisions into the canonical requirements/screens documents with its review comm
 Implementation references: [Workers static assets](https://developers.cloudflare.com/workers/static-assets/),
 [Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/reference/api/),
 [SimpleWebAuthn](https://simplewebauthn.dev/docs/packages/server).
+
+## Stage 2: saving and content retrieval
+
+Apply `0002_content_fetch.sql` locally with `npm run db:migrate:local` before testing
+the API. No remote resources are required. Both saving endpoints accept JSON
+`{"url":"https://…"}` or `{"text":"shared prose https://…"}`. `url` takes precedence.
+The original extracted URL is retained; a separate canonical URL enforces uniqueness.
+
+- New item: **201** `{"ok":true,"id":"<uuid>","duplicate":false,"canonical_url":"…"}`.
+- Existing item: **200**, same shape with the existing ID and `duplicate:true`.
+- Failure: **4xx/5xx** `{"error":"<code>"}`; input validation also includes `ok:false`.
+  Examples: `invalid_url`, `invalid_json`, `unauthorized`, `token_scope_forbidden`,
+  `origin_forbidden`, `body_too_large`. Unsupported ingest methods return 405.
+
+Source is derived from authentication: `ios` → `share`, `extension` → `extension`,
+browser session → `web`. New saves schedule `fetchItemContent(db,id)` with `waitUntil`;
+duplicates do not trigger another fetch. A successful save does not promise fetched
+text. Detail reads expose `fetch_status`, `fetch_error`, and timestamps for verification.
+All external requests in the test suite are mocked; D1 and HTMLRewriter are real.
+
+X canonical URLs use **`https://x.com/i/status/{id}`**, independent of mutable handles.
+Supported hosts and the complete tracking-parameter list are in requirements 4.1 and
+`src/shared/url.ts`. Other Web query values, duplicate parameters, order and escaping
+are preserved. HTTP and HTTPS remain distinct for Web URLs. URL credentials and
+non-HTTP(S) schemes are rejected. Non-post X URLs retain their host/path with query and fragment removed and are saved
+as `web`, with `failed / unsupported_x_url`. They never trigger network fetches or retries.
+
+`0002_content_fetch.sql` adds `fetch_status` (`pending/fetching/done/failed`),
+`fetch_error`, `fetch_attempts`, `fetch_attempted_at`, `fetched_at`, and `published_at`.
+The initial migration is unchanged. AI's `status/error/retry_count` remain independent.
+Interrupted `fetching` work can be reclaimed after 60 seconds by the reusable function.
+At most three attempts are allowed; an exhausted stale claim becomes
+`failed / fetch_attempts_exhausted`, so repeated CPU termination cannot loop forever.
+Active claims are not reclaimed. There is no Cron yet. Stage 3's AI entry point is marked after retrieval persistence.
+
+`quoted_content` is nullable JSON TEXT containing an array of
+`{post_id,url,author:{name,screen_name},text}`. Quotes stay separate from `content_text`
+and are deduplicated by ID. `GET /api/items/:id` decodes quotes/ID/image arrays and the
+boolean `thread_partial`. Empty quotes are returned as `[]`.
+
+X retrieval uses FxTwitter v2 → vxTwitter → Syndication. It limits requests to 4 seconds
+each and 24 seconds overall, 1 MiB per response, four thread windows and four ancestor
+lookups, with at most 256 candidate posts. Only a connected self-reply chain containing
+the saved ID is kept; child lookups use a parent index rather than rescanning all posts. Multiple
+branches choose the earliest child ID without merging siblings. Replies to other authors retain the author’s own text and quotes; upward traversal
+stops at that external edge, retaining the replying post itself. The recipient is excluded.
+Partial is set only for missing reply IDs/links, branches, limits, growing tails,
+unavailable posts, errors, fallback providers or truncation. Complete multi-post chains
+are not marked partial, and unrelated foreign posts do not imply missing content. `syndication_may_truncate` and `quote_unavailable` are warnings
+in `fetch_error` even when usable text makes `fetch_status=done`.
+
+Web retrieval limits the entire request/body to 12 seconds, five redirects, and 1 MiB
+after decompression. Body reads explicitly honor the deadline even when a stream stalls. Only HTML/XHTML is parsed; other content keeps a filename title and
+`fetch_status=failed,fetch_error=non_html`. One HTMLRewriter pass ignores irrelevant subtrees and
+prefers article → main → general body text, including HTML with no explicit body tag.
+Input is fed in 512-byte slices (4 KiB inside script/style) and canceled at the
+30,000 UTF-16-unit collection limit or 256 parser events. The event limit records
+`html_parse_limit`, with `done` if text exists or `failed` otherwise. Dense markup
+can stop well before 30,000 characters; later article/main content may be omitted.
+The already-fed slice finishes parsing before input stops. Quote text has a separate
+combined 30,000-unit cap. These bounds retain useful summary/search text while reducing CPU work. HTML is never persisted or rendered. The
+small `entities` dependency decodes HTML character references without adding a DOM or
+article-extraction library. Charset priority is UTF-8/UTF-16LE/UTF-16BE BOM → HTTP header → real meta in the
+first 4 KiB → UTF-8. Comments and script text cannot declare a charset. Shift_JIS and
+EUC-JP are supported (tested in workerd). OG title/site metadata and author meta are retained.
+
+Every Web redirect is revalidated. Local/private IP literals, internal host suffixes,
+URL credentials, nonstandard ports and X HTML targets are blocked, and no user cookies
+or authorization headers are forwarded. Hostnames are not DNS-pinned; this is a
+single-user authenticated fetcher, not a general-purpose public proxy.
+
+Live response observations and public fixture origins are recorded in
+[`tests/fixtures/README.md`](tests/fixtures/README.md). The measured long post had full
+text directly in `status.text`; root and tail thread windows overlap and can extend to
+earlier and later posts. No `/2/conversation`, Nitter or direct X HTML is used.
+
+Local smoke validation (2026-10-26): `npm run dev` with local D1 accepted an iOS
+token save for Sam Altman's roadmap post and `https://example.com/`. Retrieval
+finished with `fetch_status=done`, storing 1,248 and 156 text characters respectively.
+The repeat Web save returned 200 with the same ID and `duplicate:true`. The test token
+was removed afterwards. workerd requires `redirect:'manual'` rather than Node's
+`redirect:'error'`; fixed-host JSON fetches reject redirect status codes explicitly.
+
+Local CPU measurement: run `node scripts/bench-content.mjs` on Windows after `npm ci`.
+It bundles the real extractor with the existing esbuild/Miniflare dependencies, starts
+an isolated workerd, and reads that process's Windows user+kernel CPU counter before
+and after 100 extractions (five warmups). Each fixture is about 512 KiB or 1 MiB:
+normal paragraphs, single-character paragraphs, and a script-heavy page. Output reports
+input bytes, bytes actually read, retained text, average CPU and average wall time.
+All fixture responses are local mock streams; no cloud resources or external requests
+are used. Workerd startup is excluded; mock streaming, extraction, and local request
+handling are included. CPU counter granularity and other workerd background activity
+add noise. These values do not establish production invocation CPU, which also includes
+authentication and D1/FTS work; the [Workers CPU limit](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)
+still needs production observation after an authorized deployment.
+
+Measured on 2026-10-26 (Windows, Node 24.11.0; 512 KiB / 1 MiB respectively):
+normal paragraphs **5.938 / 5.938 ms CPU**, one-character paragraphs
+**6.875 / 6.875 ms**, script-heavy HTML **7.969 / 8.281 ms** per extraction.
+Actual input consumed was 8,192 / 4,096 / 262,144 bytes, retaining 4,210 / 250 / 0
+characters. All six cases reached the parser-event limit: script-heavy pages can
+stop before the useful body and remain `failed / html_parse_limit`. The 30,000-unit
+text cap primarily helps pages with fewer, longer text nodes. The event cap is a
+CPU/content tradeoff, not a guarantee of a complete article or a production CPU bound.

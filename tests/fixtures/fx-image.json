@@ -1,0 +1,36 @@
+{
+  "code": 200,
+  "status": {
+    "id": "2110442001749659890",
+    "text": "European businesses are rapidly expanding their use of AI agents. More than half of the AI use among our EU enterprise and business customers now involves these tools, and the number of small business users has grown 8x across the region.\n\nOur latest Economic Research report explores Europe’s shift toward agentic AI—and the opportunity to turn broader adoption into deeper use.\n\nhttps://openai.com/index/the-eus-next-chapter-in-ai-is-agentic/",
+    "author": {
+      "id": "4398626122",
+      "name": "OpenAI",
+      "screen_name": "OpenAI"
+    },
+    "created_at": "Wed Oct 14 18:45:57 +0000 2026",
+    "created_timestamp": 1792003557,
+    "replying_to": null,
+    "media": {
+      "all": [
+        {
+          "type": "photo",
+          "id": "2110438471085293568",
+          "url": "https://pbs.twimg.com/media/HUnIm51bgAA9cT4.jpg?name=orig",
+          "width": 1574,
+          "height": 1072
+        }
+      ],
+      "photos": [
+        {
+          "type": "photo",
+          "id": "2110438471085293568",
+          "url": "https://pbs.twimg.com/media/HUnIm51bgAA9cT4.jpg?name=orig",
+          "width": 1574,
+          "height": 1072
+        }
+      ]
+    }
+  },
+  "thread": null
+}

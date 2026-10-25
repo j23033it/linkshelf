@@ -1,0 +1,30 @@
+{
+  "code": 200,
+  "status": {
+    "id": "2113766354386084338",
+    "text": "During this red-teaming exercise, we also found a vulnerability that allows for unauthenticated remote code execution in Brotli, a widely-deployed compression library included in many pieces of software such as Node.js, Bun, and Envoy.\n\nThe flaw could let an attacker run their own code on affected systems by sending or replying with malicious compressed data, without any need to create a user account. That is, an unpatched server that accepts compressed input could be taken over by a malicious client, and an unpatched client that accepts compressed input (such as “curl --compressed”) could be taken over by a malicious server.\n\nThis root cause issue was actually fixed in the Brotli source code in February, but it wasn’t known at the time that it gave rise to a security vulnerability and there was no more recent release of Brotli. Since Brotli is built into other software, any software which includes this library needs to take the update too, followed by the users of that software. We disclosed the vulnerability to Brotli and other downstream projects such as Node.js, which released or are currently releasing security updates, and Brotli cut new release versions and published a CVE.\n\nMore details on the patch and mitigations below:\nhttps://patchtheplanet.org/brotli",
+    "author": {
+      "id": "4398626122",
+      "name": "OpenAI",
+      "screen_name": "OpenAI"
+    },
+    "created_at": "Fri Oct 23 22:55:45 +0000 2026",
+    "created_timestamp": 1792796145,
+    "replying_to": null,
+    "media": {},
+    "quote": {
+      "id": "2113718797505036665",
+      "text": "Over the past several months, we have substantially hardened the security of our research training environment. We’ve removed live internet access for all frontier models during training and built an offline world for them to use instead—a cached version of the web where they can still learn to browse, search, and use applications.\n\nOn September 20, after a model exploited a DNS misconfiguration to find a way outside of this offline world, we paused frontier training to strengthen containment further. We assembled teams of agents, powered by our most cyber-capable models, and tasked them with finding weaknesses in our research environments.\n\nWhile they found no route to the internet they could easily exploit while concealing their activity from our monitors, they did find zero-day vulnerabilities, virtual machine escapes, and hardware side-channels for communication between agents. We used their discoveries to further strengthen our defenses and contribute fixes to open-source software.\n\nAfter strengthening our containment architecture, we resumed our frontier RL training and inference on October 1. We’ve reserved substantial compute for continuous red-teaming, and made high-compute red-teaming part of the safety cases we use to decide whether frontier training and evaluation can proceed securely.\n\nhttps://openai.com/index/securing-our-frontier-model-training-environment/",
+      "author": {
+        "id": "4398626122",
+        "name": "OpenAI",
+        "screen_name": "OpenAI"
+      },
+      "created_at": "Fri Oct 23 19:46:46 +0000 2026",
+      "created_timestamp": 1792784806,
+      "replying_to": null,
+      "media": {}
+    }
+  },
+  "thread": null
+}
