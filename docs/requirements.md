@@ -1,12 +1,17 @@
-# linkshelf 要件・仕様（ドラフト v0.3）
+# linkshelf 要件・仕様（ドラフト v0.4）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
 
+## 0. 開発の進め方
+
+- **デプロイ（`wrangler deploy` など本番環境への反映）の前に、必ずユーザーに一度確認する。** ユーザーから伝えたいことがあるため、確認なしにデプロイしない
+- ユーザーは音声入力で指示するため、誤字・誤変換は文脈から推測して対応する
+
 ## 1. 目的
 
 - Docker の自前ホスティングをやめ、Cloudflare 上で運用の手間をほぼゼロにする
-- AI 処理は従量課金の API キーではなく、契約中の ChatGPT Plus の枠を使う
+- AI 処理は AI サービスの API を使う。API キーはアプリの設定画面から入力する
 - X のポストだけでなく、ブラウザのブックマークに入れるほどでもないウェブページも気軽に保存する
 
 ## 2. 利用者・前提
@@ -14,13 +19,12 @@
 - 利用者は本人 1 人のみ（マルチユーザー対応はしない）
 - スマホは iPhone。主な閲覧はスマホで行い、ホーム画面に追加した PWA として使う
 - PC では Chrome を使う
-- AI 処理には ChatGPT Plus の利用枠を使う
 
 ## 3. 提供形態
 
 | 形態 | 役割 |
 |---|---|
-| Web アプリ（本体） | 保存・一覧・詳細・検索のすべて。PC・スマホのブラウザから使える |
+| Web アプリ（本体） | 保存・一覧・詳細・検索・設定のすべて。PC・スマホのブラウザから使える |
 | PWA | 本体をホーム画面に追加できるようにする（manifest、アイコン、standalone 表示） |
 | iOS ショートカット | iPhone の共有メニューから URL を保存する。iOS の PWA は共有メニューに出せないため、この方法で代わりにする |
 | Chrome 拡張 | PC で今のタブをボタン 1 回（またはショートカットキー）で保存する。本体の API を呼ぶだけの薄い拡張にする |
@@ -61,6 +65,9 @@
 | F-24 | タグ：1 件につき 1〜4 個。既存タグを優先して使い、新規タグは本当に必要なときだけ作る（タグが無秩序に増えるのを防ぐ） |
 | F-25 | 処理に失敗したものは理由を記録し、次回の実行で再試行する（上限 3 回） |
 | F-26 | 詳細画面から手動で「再要約」を実行できる |
+| F-27 | 実行タイミング：保存直後にバックグラウンドで処理を始める。取りこぼしや失敗分は Workers の Cron（例：15 分ごと）で拾う |
+| F-28 | AI の出力は JSON Schema（構造化出力）で受け取り、検証してから保存する |
+| F-29 | 使いすぎ防止：1 日あたりの処理件数の上限を設定できる。上限に達したら翌日に持ち越す |
 
 ### 4.4 閲覧
 
@@ -74,11 +81,23 @@
 | F-35 | アイテムの削除、タグの手動編集 |
 | — | 既読・アーカイブ機能は作らない |
 
+### 4.5 設定
+
+| ID | 内容 |
+|---|---|
+| F-40 | AI の API キーを設定画面から入力・変更・削除できる |
+| F-41 | 使う AI サービスとモデルを設定画面で選べる（対応するサービスは Q13） |
+| F-42 | 「接続テスト」ボタンで、入力したキーとモデルで実際に呼び出せるか確認できる |
+| F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
+| F-44 | 1 日あたりの処理件数の上限（F-29）を設定できる |
+| F-45 | iOS ショートカットと Chrome 拡張で使う API トークンを発行・再発行できる |
+
 ## 5. 非機能要件
 
-- 費用：Cloudflare の無料枠内に収める
+- 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）
 - 認証：本人以外がアクセスできないこと。画面は Cloudflare Access で保護する。iOS ショートカットと Chrome 拡張は API トークン（またはAccess のサービストークン）で認証する
-- 保守：サーバー管理なし。デプロイは `wrangler deploy` 1 回で済む
+- API キーの保管：設定画面から入力したキーは、Cron からも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
+- 保守：サーバー管理なし。デプロイは `wrangler deploy` 1 回で済む（実行前にユーザーへ確認。0 章）
 - データ：全件を JSON でエクスポートできる
 
 ## 6. 構成案
@@ -89,12 +108,10 @@
         ▼
 [Cloudflare Workers]
   ├ 静的配信: Web アプリ（PWA 対応）
-  ├ API: 保存・一覧・詳細・検索・タグ編集・削除・エクスポート
+  ├ API: 保存・一覧・詳細・検索・タグ編集・削除・設定・エクスポート
   ├ 本文取得: X（セルフスレッド・引用を含む）/ Web（HTML から本文抽出）
-  └ D1（SQLite）: items / tags / item_tags、FTS5 で全文検索
-        ▲
-        │ 未処理一覧の取得・結果の書き込み
-[AI 処理]  ← 実行場所は未決（Q9）
+  ├ AI 処理: 保存直後（バックグラウンド）+ Cron で未処理分を処理 → AI サービスの API
+  └ D1（SQLite）: items / tags / item_tags / settings、FTS5 で全文検索
 ```
 
 ## 7. データモデル（案）
@@ -102,6 +119,8 @@
 - `items`: id, url, canonical_url, kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, image_urls, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
+- `settings`: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit
+- `api_tokens`: id, name, token_hash, created_at, last_used_at
 
 ## 8. karakeep からの移行
 
@@ -109,7 +128,7 @@
 - 元の保存日時を `created_at` として引き継ぎ、ホームの並び順を保つ
 - karakeep のタグは残し、新しいアプリの最初のタグ一覧として使う（F-24 の「既存タグを優先」の土台になる）
 - 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す
-- 件数が多い場合は、Plus の利用枠を使い切らないよう、1 回の処理件数に上限を設けて数日かけて処理する
+- 件数が多い場合は、1 日の処理件数の上限（F-29）に従って数日かけて処理する
 - 取り込み後に件数と重複を確認する
 
 ## 9. 未決事項
@@ -118,50 +137,21 @@
 |---|---|---|
 | Q1 | スマホの OS | 決定：iPhone |
 | Q2 | 提供形態 | 決定：Web アプリ本体 + PWA + Chrome 拡張（+ iOS ショートカット） |
-| Q3 | ChatGPT のプラン | 決定：Plus |
 | Q4 | karakeep の移行 | 決定：移行する。ファイルを受け取ってスクリプトで取り込む |
 | Q5 | 既読・アーカイブ | 決定：不要 |
 | Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者とのリプライは対象外 |
 | Q7 | 要約の言語 | 決定：日本語固定 |
-| Q9 | AI 処理の実行場所 | 保留：ユーザーが検討中。Cloudflare 上で ChatGPT 枠を使う案（B）は規約上不可と判明（9.1） |
+| Q9 | AI 処理の方式 | 決定：AI サービスの API を使う。キーは設定画面から入力する（ChatGPT のサブスク枠を使う案は取りやめ。経緯は付録 A） |
 | Q10 | X のセルフスレッド・引用の取得方法 | 方針決定：X API が必要なら続きの取得は諦める。無料の方法の有無は要調査 |
 | Q11 | karakeep の要約・タグ | 決定：タグは残し、要約は作り直す |
-| Q12 | iPhone での X の開き方 | 決定：X アプ### 9.1 AI 処理の実行場所について（Q9 の検討材料）
+| Q12 | iPhone での X の開き方 | 決定：X アプリで開くボタンだけ置く |
+| Q13 | 対応する AI サービス（OpenAI / Anthropic / Google Gemini のどれか、または複数から選べるようにするか） | 未回答 |
 
-2026-10-25 に Sol 6.1 が公式情報を中心に調査し、決め手になる規約の文言は司令塔が原文で確認した。
+## 付録 A. ChatGPT のサブスク枠を使う案の検討経緯（取りやめ）
 
-**決め手：Sign in with ChatGPT Terms（https://openai.com/policies/sign-in-with-chatgpt-terms/）**
+2026-10-25〜26 に検討した。手間が大きいため、API を使う方式に切り替えた。
 
-- §1「Any persistent storage of Authentication Tokens must be local and under the user's control, not in a remote or managed environment.」
-  → トークンを Cloudflare（Workers Secret / D1 / KV / Durable Object）に保存し続けることはできない
-- §2「Requests must originate from the user's local runtime or a remote runtime only that user controls.」
-- §2「expressly authorized automations or background processes. Obtain express consent before background use.」
-  → 本人が明示的に設定した定期実行（無人のバッチ）は認められている
-- 公式の「Self-hosted VMs」の手順（トークンを VM に移す）は §1 と食い違っており、公式の説明はない。Cloudflare はマネージド環境なので、どちらにしても該当しない
-
-**各案の判定**
-
-| 案 | 内容 | 判定 |
-|---|---|---|
-| A | 自分の PC のランナーを定期実行し、Sign in with ChatGPT で推論して、結果を Cloudflare に書き込む | 公式に可能。個人のローカル実行のプロジェクトも対象と明記されている。リポジトリの公開は必須ではない |
-| B | 認証情報を Cloudflare に移し、Workers の Cron から推論する | 不可（§1 に抵触） |
-| C | PC で Codex CLI の `codex exec` を定期実行する（ChatGPT ログイン） | 公式に可能。定期ジョブでの利用と `--output-schema`（出力の JSON 固定）が公式に説明されている |
-| D | 非公開の GitHub リポジトリの GitHub Actions（定期実行）で `codex exec` を動かす。Codex の認証ファイル（auth.json）を Secret に置く | 要検討。Codex の公式ガイド（https://learn.chatgpt.com/docs/auth/ci-cd-auth）に「信頼できる非公開の自動化向けの上級者向け手順」として記載あり。API キーが推奨とも書かれている。Plus で使えるかは明記なし。公開リポジトリでは使用禁止。更新された auth.json を毎回書き戻す仕組みが必要 |
-
-補足：以前使っていた Hermes Agent は、Sign in with ChatGPT ではなく Codex のログイン（デバイスコード認証、`~/.hermes/auth.json`）を使っていたと考えられる。Sign in with ChatGPT の規約とは別の仕組みで、C / D と同じ系統。
-
-**A / C 共通の前提と制約**
-
-- PC が起動していない間は処理が止まる。次に起動したときにまとめて処理する
-- Plus の 5 時間枠と週の枠は、Codex や他のアプリと共有。上限に達したら止まるだけで、別の課金には切り替わらない
-- 1 件あたりの消費量は公式には換算できない。最初に 10〜20 件を試し、ChatGPT の設定でアプリ別の使用量を見て、1 回の件数を決める
-- A の場合：トークンは PC の OS の資格情報ストアに保存する。アクセストークンは 1 時間、リフレッシュトークンは 30 日で、更新のたびに入れ替わる。更新は 1 つのプロセスだけで行う（タスクの重複起動を防ぐ）
-- A の場合：直接の API では `stream: true` / `store: false` が必須で、`temperature` などは使えない。JSON Schema による構造化出力が使えるかは公式に明記がなく、実機で確認が必要
-- C の場合：認証の管理は Codex に任せられ、JSON の出力形式を固定する方法が公式にある。最初の試作には C が手軽
-
-**参考：公式情報で確認できなかった点**
-
-- 「open-source partner」の厳密な定義
-- Self-hosted VMs の手順と §1 の食い違いについての公式説明
-- 直接の API で JSON Schema が確実に使えるか
-- Plus の枠で 1 日に何件処理できるか
+- Sign in with ChatGPT：規約（https://openai.com/policies/sign-in-with-chatgpt-terms/ §1）で、トークンをリモートやマネージドの環境に保存し続けることが禁止されている。Cloudflare 上での利用は不可。自分の PC で動かすなら可能
+- Codex CLI（`codex exec`）：PC での定期実行は公式に可能。GitHub Actions での利用は「上級者向け」で、API キーが推奨とされている
+- Meta の Muse アプリ：自作のサービスと連携する仕組みが見当たらず、土台にできない
+- Codex Cloud：定期的に自動で起動できるかが確認できなかった
