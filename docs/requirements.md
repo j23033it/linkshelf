@@ -123,25 +123,42 @@
 | Q5 | 既読・アーカイブ | 決定：不要 |
 | Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者とのリプライは対象外 |
 | Q7 | 要約の言語 | 決定：日本語固定 |
-| Q9 | AI 処理の実行場所（PC のランナー / Cloudflare 上 / 併用） | 保留：ユーザーが検討中 |
+| Q9 | AI 処理の実行場所 | 保留：ユーザーが検討中。Cloudflare 上で ChatGPT 枠を使う案（B）は規約上不可と判明（9.1） |
 | Q10 | X のセルフスレッド・引用の取得方法 | 方針決定：X API が必要なら続きの取得は諦める。無料の方法の有無は要調査 |
 | Q11 | karakeep の要約・タグ | 決定：タグは残し、要約は作り直す |
-| Q12 | iPhone での X の開き方 | 決定：X アプリで開くボタンだけ置く |
+| Q12 | iPhone での X の開き方 | 決定：X アプ### 9.1 AI 処理の実行場所について（Q9 の検討材料）
 
-### 9.1 AI 処理の実行場所について（Q9 の検討材料）
+2026-10-25 に Sol 6.1 が公式情報を中心に調査し、決め手になる規約の文言は司令塔が原文で確認した。
 
-公式ドキュメント（2026-10-25 時点で確認）から分かること：
+**決め手：Sign in with ChatGPT Terms（https://openai.com/policies/sign-in-with-chatgpt-terms/）**
 
-- プラン利用は「オープンソースのクライアント」と、選ばれた商用パートナー向け。オープンソースの流れでは、クライアント登録に client secret もパートナー用の API キーも要らない
-- サインインのコールバックは `127.0.0.1` のループバックのみ。つまり**サインイン操作だけは、ブラウザがある自分の PC で行う必要がある**
-- その後の利用は PC に限られない。公式に「Self-hosted VMs」の手順があり、PC でサインインして得た認証情報のファイルをリモートのサーバーへ安全に移し、以後のトークン更新はサーバー側で行う、という使い方が書かれている
-- アクセストークンは 1 時間で切れ、リフレッシュトークンは使うたびに新しいものに入れ替わる（古いものは使えなくなる）
-- 他人に提供する有料・ホスティング型のアプリでプラン利用を提供するには、OpenAI の承認が必要（二次情報）
-- Plus では 5 時間あたりの利用上限が Codex など他のアプリと共有される。リクエストは `stream: true` / `store: false` が必須など制約がある（二次情報）
+- §1「Any persistent storage of Authentication Tokens must be local and under the user's control, not in a remote or managed environment.」
+  → トークンを Cloudflare（Workers Secret / D1 / KV / Durable Object）に保存し続けることはできない
+- §2「Requests must originate from the user's local runtime or a remote runtime only that user controls.」
+- §2「expressly authorized automations or background processes. Obtain express consent before background use.」
+  → 本人が明示的に設定した定期実行（無人のバッチ）は認められている
+- 公式の「Self-hosted VMs」の手順（トークンを VM に移す）は §1 と食い違っており、公式の説明はない。Cloudflare はマネージド環境なので、どちらにしても該当しない
 
-候補：
+**各案の判定**
 
-- A. 自分の PC で小さなランナーを定期実行する。PC が止まっている間は処理が止まる
-- B. PC で一度サインインし、認証情報を Cloudflare（Secret / D1 など）へ移して、Workers の Cron から呼ぶ。トークンの入れ替えを 1 か所で確実に保存する必要がある。公式の手順は VM 向けで、Workers での動作はドキュメントに直接は書かれていない
-- C. タイトル要約だけ Cloudflare Workers AI（無料枠）で即時生成し、詳細要約とタグは A か B で生成する
-- 共通の注意：オープンソースのクライアント向けの仕組みなので、このアプリのリポジトリを公開する前提にするかを決める必要がある
+| 案 | 内容 | 判定 |
+|---|---|---|
+| A | 自分の PC のランナーを定期実行し、Sign in with ChatGPT で推論して、結果を Cloudflare に書き込む | 公式に可能。個人のローカル実行のプロジェクトも対象と明記されている。リポジトリの公開は必須ではない |
+| B | 認証情報を Cloudflare に移し、Workers の Cron から推論する | 不可（§1 に抵触） |
+| C | PC で Codex CLI の `codex exec` を定期実行する（ChatGPT ログイン） | 公式に可能。定期ジョブでの利用と `--output-schema`（出力の JSON 固定）が公式に説明されている |
+
+**A / C 共通の前提と制約**
+
+- PC が起動していない間は処理が止まる。次に起動したときにまとめて処理する
+- Plus の 5 時間枠と週の枠は、Codex や他のアプリと共有。上限に達したら止まるだけで、別の課金には切り替わらない
+- 1 件あたりの消費量は公式には換算できない。最初に 10〜20 件を試し、ChatGPT の設定でアプリ別の使用量を見て、1 回の件数を決める
+- A の場合：トークンは PC の OS の資格情報ストアに保存する。アクセストークンは 1 時間、リフレッシュトークンは 30 日で、更新のたびに入れ替わる。更新は 1 つのプロセスだけで行う（タスクの重複起動を防ぐ）
+- A の場合：直接の API では `stream: true` / `store: false` が必須で、`temperature` などは使えない。JSON Schema による構造化出力が使えるかは公式に明記がなく、実機で確認が必要
+- C の場合：認証の管理は Codex に任せられ、JSON の出力形式を固定する方法が公式にある。最初の試作には C が手軽
+
+**参考：公式情報で確認できなかった点**
+
+- 「open-source partner」の厳密な定義
+- Self-hosted VMs の手順と §1 の食い違いについての公式説明
+- 直接の API で JSON Schema が確実に使えるか
+- Plus の枠で 1 日に何件処理できるか
