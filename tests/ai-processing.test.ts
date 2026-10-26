@@ -129,6 +129,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
   });
   it.each(['openai', 'google', 'deepseek'] as const)('halts %s after unknown usage without a repair or another call', async provider => {
     await configure(provider);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const id = await item(), calls = vi.fn<Fetcher>().mockResolvedValue(completion('', {
       prompt_tokens: 100, completion_tokens: 50, prompt_tokens_details: { new_tokens: 4000 },
     }));
@@ -137,6 +138,10 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(await processItem(bindings, await item(undefined, 'karakeep'), calls)).toBe('deferred');
     expect(calls).toHaveBeenCalledOnce();
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'usage_unrecognized' });
+    expect(await env.DB.prepare('SELECT unknown_usage_paths FROM ai_usage').first('unknown_usage_paths'))
+      .toBe('["usage.prompt_tokens_details.new_tokens"]');
+    expect(log).toHaveBeenCalledOnce();
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ service: provider, http_status: 200, reason: 'usage_unrecognized' });
   });
   it.each([{ prompt_tokens: 20000, completion_tokens: 50 }, { prompt_tokens: 100, completion_tokens: 18000 }])
   ('caps settlement for known usage above the reservation (%j) and stops processing', async usage => {

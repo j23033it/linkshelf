@@ -45,7 +45,7 @@ describe('primary/fallback AI admission and bounded execution', () => {
       expect(headers.get('Authorization')).toBe('Bearer fallback-fixture-key');
       expect(headers.get('cf-aig-max-attempts')).toBe('1');
       expect(headers.get('cf-aig-no-wholesale')).toBe('true');
-      expect(JSON.parse(headers.get('cf-aig-custom-cost')!)).toMatchObject({ per_token_in: 0.30 / 1e6, per_token_out: 1.20 / 1e6, per_cache_read_token: 0.006 / 1e6 });
+      expect(JSON.parse(headers.get('cf-aig-custom-cost')!)).toMatchObject({ per_token_in: 0.03 / 1e6, per_token_out: 0.12 / 1e6, per_cache_read_token: 0.006 / 1e6 });
       expect((await rows())[1]).toMatchObject({ state: 'reserved', estimated_cost: estimatedCost(estimateInputTokens(body), 1800, BUILTIN_PRICES.engy[DEFAULT_MODELS.engy]) });
       return completion(undefined, { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 60 } });
     });
@@ -53,7 +53,7 @@ describe('primary/fallback AI admission and bounded execution', () => {
     expect(calls).toHaveBeenCalledTimes(2);
     expect(await rows()).toMatchObject([{ service_slot: 'primary', provider: 'google', state: 'uncertain', error: 'gateway_429' },
       { service_slot: 'fallback', provider: 'engy', model: DEFAULT_MODELS.engy, state: 'settled', cached_input_tokens: 60 }]);
-    expect((await rows())[0].estimated_cost).toBeGreaterThan(0);
+    expect((await rows())[0].estimated_cost).toBe(0); // Google free-tier accounting.
     expect(await getSettings(env.DB)).toMatchObject({ ai_429_streak: 0, ai_paused: 0 });
     expect(await usageStatus(env.DB)).toMatchObject({ today: 1, hour: { calls: 2, fallback_operations: 1 } });
   });
@@ -185,7 +185,9 @@ describe('primary/fallback AI admission and bounded execution', () => {
     expect(await env.DB.prepare('SELECT ai_call_count FROM items WHERE id=?').bind(id).first('ai_call_count')).toBe(1);
   });
   it('requires a second cost reservation and counts unserved primary 429 if the budget rejects fallback', async () => {
-    await env.DB.prepare('UPDATE settings SET cost_limit_1h=0.006').run();
+    // Google now reserves $0 and engy is cheaper; the paid fallback still needs
+    // its own affordable reservation. Keep this boundary below engy's estimate.
+    await env.DB.prepare('UPDATE settings SET cost_limit_1h=0.00001').run();
     const id = await item(), calls = vi.fn<Fetcher>().mockResolvedValue(http(429));
     await processItem(bindings, id, calls);
     expect(calls).toHaveBeenCalledOnce(); expect(await rows()).toHaveLength(1);

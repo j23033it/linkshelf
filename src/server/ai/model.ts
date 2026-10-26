@@ -1,6 +1,14 @@
 export const PROVIDERS = ['openai', 'google', 'deepseek', 'engy'] as const;
 export type Provider = typeof PROVIDERS[number];
-export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cache_write_per_mtok: number; output_per_mtok: number };
+export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cache_write_per_mtok: number; output_per_mtok: number;
+  accounting?: 'google_free_tier' };
+// An explicit service policy, never accepted as a user-supplied zero price.
+export const GOOGLE_FREE_TIER_PRICE: Price = { input_per_mtok: 0, cached_input_per_mtok: 0, cache_write_per_mtok: 0,
+  output_per_mtok: 0, accounting: 'google_free_tier' };
+export function isGoogleFreeTier(provider: Provider, price: Price) {
+  return provider === 'google' && price.accounting === 'google_free_tier'
+    && [price.input_per_mtok, price.cached_input_per_mtok, price.cache_write_per_mtok, price.output_per_mtok].every(n => n === 0);
+}
 export const DEFAULT_MODELS: Record<Provider, string> = {
   openai: 'gpt-6-luna', google: 'gemini-3.5-flash-lite', deepseek: 'deepseek-flash',
   engy: 'deepseek-v4.1-flash-1017',
@@ -9,11 +17,12 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
 export const BUILTIN_PRICES: Record<Provider, Record<string, Price>> = {
   openai: { 'gpt-6-luna': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.125, output_per_mtok: 0.50 } },
   google: {
-    'gemini-3.5-flash-lite': { input_per_mtok: 0.30, cached_input_per_mtok: 0.03, cache_write_per_mtok: 0.30, output_per_mtok: 2.50 },
-    'gemini-2.5-flash-lite': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.10, output_per_mtok: 0.40 },
+    'gemini-3.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
+    'gemini-2.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
   },
   deepseek: { 'deepseek-flash': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
-  engy: { 'deepseek-v4.1-flash-1017': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
+  // https://engy.ai/pricing (2026-10-26): input .03, output .12, cached .006.
+  engy: { 'deepseek-v4.1-flash-1017': { input_per_mtok: 0.03, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.03, output_per_mtok: 0.12 } },
 };
 export function validPrice(value: unknown): value is Price & Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
@@ -22,7 +31,11 @@ export function validPrice(value: unknown): value is Price & Record<string, unkn
     .every(n => Number.isFinite(n) && n >= 0.001 && n <= 1_000_000)
     && Number.isFinite(p.cached_input_per_mtok) && p.cached_input_per_mtok >= 0 && p.cached_input_per_mtok <= p.input_per_mtok;
 }
-export class AiError extends Error {}
+export type CallDiagnostics = { http_status: number | null; duration_ms: number };
+export class AiError extends Error {
+  diagnostics?: CallDiagnostics;
+  constructor(code: string, readonly unknownUsagePaths: string[] = []) { super(code); }
+}
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider);
 export type Tag = { id: string; name: string };
 export type List = { id: string; name: string; description: string };
@@ -65,6 +78,17 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
 }
 export type Tokens = { input: number; cached: number; output: number; cacheWrite?: number };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+// Exact paths only. No wildcard or "cost" name heuristic: an addition needs
+// documented, non-token accounting semantics. engy docs do not list any yet.
+export const IGNORED_USAGE_FIELDS: Record<Provider, readonly string[]> = {
+  openai: [], google: [], deepseek: [], engy: [],
+};
+export const MAX_UNKNOWN_USAGE_PATHS = 16;
+export const MAX_USAGE_PATH_LENGTH = 128;
+export function safeUsagePaths(paths: string[]): string[] {
+  return [...new Set(paths.filter(path => path.length <= MAX_USAGE_PATH_LENGTH
+    && /^usage(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(path)))].slice(0, MAX_UNKNOWN_USAGE_PATHS);
+}
 export function readUsage(provider: Provider, value: unknown): Tokens | null {
   if (!record(value)) return null;
   // Only accept fields whose accounting semantics fit the reservation. A new
@@ -73,6 +97,8 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
     ...(provider === 'deepseek' ? ['prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'] : []),
     'prompt_tokens_details.cached_tokens', 'prompt_tokens_details.cache_write_tokens',
     ...(provider === 'openai' ? ['completion_tokens_details.reasoning_tokens'] : [])]);
+  const unknownPaths: string[] = [];
+  let unrecognized = false;
   function scan(obj: Record<string, unknown>, prefix = ''): boolean {
     let valid = true;
     for (const [key, n] of Object.entries(obj)) {
@@ -81,13 +107,18 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
         if (!record(n)) valid = false;
         else if (!scan(n, path + '.')) valid = false;
       } else {
-        if (!known.has(path)) throw new AiError('usage_unrecognized');
-        if (!count(n)) valid = false;
+        if (IGNORED_USAGE_FIELDS[provider].includes(path)) continue;
+        if (!known.has(path)) {
+          unrecognized = true;
+          if (unknownPaths.length < MAX_UNKNOWN_USAGE_PATHS) unknownPaths.push(`usage.${path}`);
+        } else if (!count(n)) valid = false;
       }
     }
     return valid;
   }
-  if (!scan(value) || !count(value.prompt_tokens) || !count(value.completion_tokens)) return null;
+  const valid = scan(value);
+  if (unrecognized) throw new AiError('usage_unrecognized', safeUsagePaths(unknownPaths));
+  if (!valid || !count(value.prompt_tokens) || !count(value.completion_tokens)) return null;
   const input = value.prompt_tokens;
   let cached = 0, cacheWrite = 0, output = value.completion_tokens;
   if (provider === 'deepseek') {

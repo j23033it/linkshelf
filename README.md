@@ -388,20 +388,46 @@ another format. A primary 402 is permanent for the item; fallback engy 402 also
 pauses all AI with `ai_payment_required` until manual resume after balance review.
 This avoids repeatedly calling an unfunded fallback across items.
 engy usage accepts OpenAI prompt/completion and cached-token fields, and rejects
-unknown fields under the existing fail-closed accounting rule. Default pricing is
-the conservative DeepSeek official rate (input/write $0.30, cached $0.006, output
-$1.20 per million), also supplied as Gateway custom costs; the advertised discount
-is not assumed. Gemini free-tier usage likewise uses existing paid-tier estimates.
+unknown fields under the existing fail-closed accounting rule. The [engy price page](https://engy.ai/pricing)
+(checked 2026-10-26) lists input $0.03, output $0.12 and cached input $0.006 per
+million tokens for `deepseek-v4.1-flash-1017`. Cache writes conservatively use
+$0.03. These same rates are supplied as Gateway custom costs. Direct DeepSeek
+pricing stays unchanged.
+
+**Google is explicitly accounted as the free tier ($0)** unless a paid price
+override is saved for that model. Reservations, settlements, rolling cost totals
+and all four Gateway custom costs are zero, while tokens, daily operations,
+the 4-call item ceiling, connection-test quotas, 429 handling and global stops
+remain effective. A zero dollar cap does not block these free calls; a zero daily
+limit still does. **Linking a Google billing account can incur real charges that
+the app will not include while free-tier accounting is selected.** Configure
+positive paid rates before using a billed account. All existing `ai_model_prices`
+overrides are preserved; production has none (confirmed by the parent).
 
 Every provider call uses `src/server/ai/gateway.ts`, the provider-specific Gateway
 route, Authenticated Gateway, disabled payload logging/cache and custom token costs.
 **Google is unverified.** Its provisional OpenAI-compatible path and provider auth
 header/prefix are centralized together in `GATEWAY_ROUTES`. The settings page shows
 this status when Google is selected. The [official Google Gateway example](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/)
-uses a native `google-ai-studio/v1/models/{model}:generateContent` path with
-`x-goog-api-key`; adopting it also needs native request/response adapters. The parent
-must verify routing, authentication, schema support and usage during production preparation.
+documents the provider base `.../google-ai-studio` and native `generateContent`
+with `x-goog-api-key`. [Google's OpenAI compatibility docs](https://ai.google.dev/gemini-api/docs/openai)
+document `/v1beta/openai/chat/completions` with `Authorization: Bearer`. The current
+route combines that provider base and suffix. Neither page explicitly verifies
+this combination through Gateway, so it remains unchanged and needs a real smoke
+test. Cloudflare's separately documented OpenAI REST endpoint uses another route
+and auth contract; it is not substituted here.
 Mock compatibility is not evidence of real Google Gateway compatibility.
+Gemini 3.5/3.1 Flash-Lite explicitly receives `reasoning_effort:"minimal"` for tests
+and summaries. [Google thinking docs](https://ai.google.dev/gemini-api/docs/generate-content/thinking)
+list minimal as the 3.5 Flash-Lite default; it reduces thinking but cannot guarantee
+zero thinking. Gemini 2.5 Flash/Flash-Lite instead receive `"none"`; 2.5 Pro receives
+`"low"` because it cannot disable thinking. No blanket override is sent to other
+Google models. `reasoning_effort` is never combined with `thinking_budget`.
+Timeouts cover headers and response body: **20 seconds per connection test**,
+**30 seconds per queued summary call**, with one Gateway attempt. Three summary
+calls fit within the existing 120-second lease. [HTTP waitUntil lasts up to 30 seconds](https://developers.cloudflare.com/workers/platform/limits/)
+after disconnect/response; [Queues allow 15 minutes wall time](https://developers.cloudflare.com/queues/platform/limits/).
+Network waiting is not CPU time. Reservations and retry limits do not change.
 Per-request headers set one Gateway attempt and prevent Unified Billing fallback.
 OpenAI/Gemini use JSON schema; DeepSeek/engy use JSON object plus a Japanese prompt/example
 and one repair attempt only for invalid output. DeepSeek explicitly sets
@@ -426,8 +452,10 @@ the estimate. This is a conservative estimate, not a provider billing guarantee.
 Prices require finite input/output/cache-write values in **[0.001, 1,000,000] USD/million tokens**;
 cached input may be zero but cannot exceed ordinary input. D1 CHECK constraints,
 the settings API and runtime validation reject invalid/legacy prices. Overrides
-below built-in prices are allowed within these bounds. Zero cost caps or a zero
-daily limit block normal calls and connection tests; the existing initial-import
+below built-in prices are allowed within these bounds. The explicit Google free
+policy is separate from this validation; zero/tiny user prices remain invalid for
+every service, including paid Google overrides. Zero cost caps block paid calls;
+a zero daily limit blocks normal calls and connection tests. The initial-import
 exception below is retained.
 
 Built-in `gpt-6-luna` cache writes cost **$0.125/million** (input $0.10,
@@ -444,6 +472,31 @@ Invalid/missing usage also retains the reservation. All four rates are sent thro
 including `per_cache_write_token`. Provider caching is accounted for, not disabled.
 Connection test slots are reserved in the same conditional INSERT as costs;
 failed/uncertain calls retain their slots until the rolling windows expire.
+
+Migration `0010_ai_usage_diagnostics.sql` adds only `ai_usage.unknown_usage_paths`.
+Apply it before deploying the new Worker (parent approval required). Migrations
+0001–0009 and `wrangler.jsonc` are unchanged. No price migration is necessary.
+Unknown usage still pauses with `usage_unrecognized`. Only field paths are stored
+as JSON: at most 16 paths, each at most 128 ASCII identifier characters (2,200
+characters maximum in D1). Unsafe names are omitted without allowing the call to
+continue. Values, response content and API keys are never persisted in diagnostics.
+The usage endpoint/settings screen shows the latest anomaly's paths; old rows and
+reservation overflows may have no paths. [engy docs](https://engy.ai/docs) document
+`usage.prompt_tokens_details.cached_tokens`, but no full chat usage/cost schema.
+`IGNORED_USAGE_FIELDS` is an explicit per-provider allowlist, currently **empty**:
+even `cost`/`total_cost` and zero-valued unknown token fields still stop processing
+until observed paths and documented semantics are reviewed. Monetary values are
+not recorded or used instead of the configured token prices.
+
+The connection-test response includes `ok`, `reason`, upstream `http_status`
+(null if no HTTP response), `duration_ms` (Gateway call through body parsing), and
+`unknown_usage_paths`; failures also retain `error`. Preflight failures report
+elapsed handler time and no provider HTTP response. Each slot displays success
+or failure diagnostics, including on non-2xx app responses. Each actual AI call
+logs only five JSON fields: `service`, `model`, `http_status`, `duration_ms`,
+`reason`. No upstream body, key, usage value or item text is logged. Existing
+`/resume` clears the pause and requeues work without refunding prior reservations;
+resuming can immediately process queued items and incur fallback costs.
 
 Daily processing counts are JST operations (including failed/in-flight operations),
 not calls; a DeepSeek repair shares an operation. Imported `source=karakeep,ai_runs=0`

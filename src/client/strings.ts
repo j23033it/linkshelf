@@ -1,5 +1,12 @@
 // Provisional Japanese UI copy: keep all screen text here for the copy editor.
 export const strings = {
+  aiGoogleZeroAccounting: '無料枠として 0 円で計上します。有料の単価を保存すると、その単価で計上します。',
+  aiGooglePaidAccounting: '保存した有料の単価で計上します。',
+  aiGoogleBillingWarning: '請求先アカウントを紐付けると実際には課金されますが、無料枠の設定ではアプリの費用集計に入りません。',
+  aiGoogleFreeTestHint: '無料枠として 0 円で計上します。接続テストの回数制限は適用されます。',
+  confirmAiFreeTest: '保存済みの設定で AI 接続をテストしますか？ 無料枠として 0 円で計上しますが、請求先を紐付けた場合の実際の課金は集計できません。',
+  aiUnknownUsageFields: '未確認の使用量項目', aiTestFailed: '接続テストに失敗しました。',
+  aiTestReason: '理由コード', aiTestHttpStatus: 'AI の HTTP 状態', aiTestDuration: '所要時間', aiTestNoHttpResponse: '応答なし',
   appName: 'linkshelf', loading: '読み込み中…', working: '処理中…', retry: '再読み込み',
   lists: 'リスト', tags: 'タグ', search: '検索', saveUrl: 'URL を保存', save: '保存', cancel: 'キャンセル', close: '閉じる', back: '戻る', more: 'その他の操作',
   empty: 'アイテムはまだありません。', emptyHint: '「URL を保存」から追加すると、ここに並びます。', noResults: '見つかりませんでした。',

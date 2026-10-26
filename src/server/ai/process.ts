@@ -2,7 +2,7 @@ import type { Bindings, JobResult } from '../types';
 import { decrypt } from '../crypto';
 import type { Fetcher } from '../content/http';
 import { AiError, estimatedCost, validateSummary, type List, type Price, type Summary, type Tag } from './model';
-import { estimateInputTokens, gatewayCall, gatewayReady, MAX_OUTPUT_TOKENS, requestBody, type Message } from './gateway';
+import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, MAX_OUTPUT_TOKENS, requestBody, type Message } from './gateway';
 import { getSettings, MAX_AI_CALLS_PER_ITEM, modelPrice, reserveUsageResult, serviceConfig, settleUsage, type ServiceSlot } from './store';
 
 export const AI_LEASE_MS = 120_000;
@@ -88,7 +88,7 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
     const id = crypto.randomUUID();
     const reserved = await reserveUsageResult(db, { id, operationId, itemId, provider, model, slot,
       input, output: MAX_OUTPUT_TOKENS, cost: estimatedCost(input, MAX_OUTPUT_TOKENS, price),
-      version: settings.ai_config_version, purpose: 'summary', continuation: claimed });
+      version: settings.ai_config_version, purpose: 'summary', continuation: claimed, accounting: price.accounting });
     if (reserved !== 'reserved') {
       if (!claimed && reserved === 'primary_cooldown' && slot === 'primary' && fallbackConfigured) {
         slot = 'fallback'; call--; continue;
@@ -108,7 +108,8 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
     catch (error) {
       lastError = error instanceof AiError ? error.message : 'ai_failed';
       const switching = slot === 'primary' && !repairUsed && fallbackConfigured && canFallback(lastError);
-      const stopped = await settleUsage(db, id, null, price, lastError, !switching);
+      logAiCall(provider, model, error instanceof AiError && error.diagnostics ? error.diagnostics : { http_status: null, duration_ms: 0 }, lastError);
+      const stopped = await settleUsage(db, id, null, price, lastError, !switching, error instanceof AiError ? error.unknownUsagePaths : []);
       if (stopped) { lastError = stopped; break; }
       if (slot === 'primary' && lastError === 'gateway_429') {
         await db.prepare(`UPDATE settings SET ai_primary_cooldown_until=MAX(ai_primary_cooldown_until,?)
@@ -125,12 +126,14 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
       lastError = error instanceof AiError ? error.message : 'invalid_ai_output';
       const repairing = (provider === 'deepseek' || provider === 'engy') && !repairUsed;
       const stopped = await settleUsage(db, id, result.usage, price, lastError, !repairing);
+      logAiCall(provider, model, result.diagnostics, stopped ?? lastError);
       if (repairing) pendingOutcome = { id, price, error: stopped ?? lastError };
       if (stopped) { lastError = stopped; break; }
       if (repairing) { repairUsed = true; continue; }
       break;
     }
     const stopped = await settleUsage(db, id, result.usage, price);
+    logAiCall(provider, model, result.diagnostics, stopped ?? 'ok');
     if (stopped) { lastError = stopped; break; }
     await saveSummary(db, itemId, operationId, summary);
     return 'done';

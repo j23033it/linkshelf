@@ -8,7 +8,7 @@ import { SESSION_COOKIE, SESSION_LIFETIME } from '../src/server/auth/session';
 import type { Bindings } from '../src/server/types';
 import { getSettings, reserveUsage, usageStatus } from '../src/server/ai/store';
 import { BUILTIN_PRICES, DEFAULT_MODELS, estimatedCost } from '../src/server/ai/model';
-import { estimateInputTokens } from '../src/server/ai/gateway';
+import { AI_TEST_TIMEOUT_MS, estimateInputTokens } from '../src/server/ai/gateway';
 
 const jobs = mockQueue();
 const origin = 'http://localhost:5173', secret = btoa('b'.repeat(32));
@@ -70,6 +70,22 @@ describe('session-only AI settings and resummary API', () => {
     expect((await request('', 'PUT', { ai_provider: 'engy', ai_model: DEFAULT_MODELS.engy })).status).toBe(200);
     expect((await request('/prices', 'PUT', { provider: 'engy', model: 'custom-engy-model', input_per_mtok: 0.03, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.03, output_per_mtok: 0.12 })).status).toBe(200);
     expect(await (await request()).json()).toMatchObject({ ai_provider: 'engy', price_overrides: [{ provider: 'engy', model: 'custom-engy-model' }] });
+  });
+  it('tests Google for zero cost with zero dollar caps while retaining quotas and paid override validation', async () => {
+    await request('', 'PUT', { ...config, ai_provider: 'google', ai_model: DEFAULT_MODELS.google, cost_limit_1h: 0, cost_limit_24h: 0 });
+    await request('/key', 'PUT', { key: 'test-google-fixture-key' });
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5 } }));
+    for (let n = 0; n < 3; n++) expect((await request('/test', 'POST')).status).toBe(200);
+    expect((await request('/test', 'POST')).status).toBe(409); expect(fetch).toHaveBeenCalledTimes(3);
+    expect(await usageStatus(env.DB)).toMatchObject({ hour: { calls: 3, input_tokens: 60, output_tokens: 15, estimated_cost: 0 } });
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({ reasoning_effort: 'minimal' });
+    expect(JSON.parse(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get('cf-aig-custom-cost')!))
+      .toEqual({ per_token_in: 0, per_token_out: 0, per_cache_read_token: 0, per_cache_write_token: 0 });
+    const price = { provider: 'google', model: DEFAULT_MODELS.google, input_per_mtok: 0.3, cached_input_per_mtok: 0.03, cache_write_per_mtok: 0.3, output_per_mtok: 2.5 };
+    expect((await request('/prices', 'PUT', { ...price, input_per_mtok: 0, cached_input_per_mtok: 0 })).status).toBe(400);
+    expect((await request('/prices', 'PUT', { ...price, accounting: 'google_free_tier' })).status).toBe(400);
+    expect((await request('/prices', 'PUT', price)).status).toBe(200);
+    expect(await (await request()).json()).toMatchObject({ price_overrides: [price] });
   });
   it.each([{ ai_fallback_provider: 'invalid' }, { ai_fallback_model: '' }, { ai_fallback_model: null }])('validates fallback settings %#', async body => {
     await configured(); expect((await request('', 'PUT', body)).status).toBe(400);
@@ -230,7 +246,8 @@ describe('session-only AI settings and resummary API', () => {
     }));
     const response = await request('/test', 'POST');
     expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({ error: 'usage_unrecognized' });
+    expect(await response.json()).toMatchObject({ ok: false, error: 'usage_unrecognized', reason: 'usage_unrecognized',
+      http_status: 200, duration_ms: expect.any(Number), unknown_usage_paths: unknown ? ['usage.prompt_tokens_details.new_tokens'] : [] });
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
     const cost = estimatedCost(estimateInputTokens(body), 64, BUILTIN_PRICES.openai['gpt-6-luna']);
     expect(await env.DB.prepare('SELECT estimated_cost,state,error FROM ai_usage').first())
@@ -249,6 +266,81 @@ describe('session-only AI settings and resummary API', () => {
     expect(jobs.sendBatch).toHaveBeenCalledWith([{ body: { type: 'ai', itemId: 'waiting' } }]);
     expect(fetch).not.toHaveBeenCalled();
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 0, ai_pause_reason: null, ai_429_streak: 0 });
+  });
+  it('returns and logs only safe connection-test diagnostics on success', async () => {
+    await configured();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValue(Response.json({ choices: [{ message: { content: '{"ok":true,"private":"body-canary"}' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 20, completion_tokens: 5 } }));
+    const response = await request('/test', 'POST'), data = await response.json<{ duration_ms: number }>();
+    expect(data).toMatchObject({ ok: true, reason: 'ok', http_status: 200, duration_ms: expect.any(Number), unknown_usage_paths: [] });
+    expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get('cf-aig-request-timeout')).toBe(String(AI_TEST_TIMEOUT_MS));
+    expect(log).toHaveBeenCalledOnce();
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({ service: 'openai', model: 'gpt-6-luna', http_status: 200, duration_ms: data.duration_ms, reason: 'ok' });
+    for (const privateText of ['body-canary', 'test-api-key', 'test-token', 'content', 'messages']) {
+      expect(JSON.stringify(data)).not.toContain(privateText); expect(JSON.stringify(log.mock.calls)).not.toContain(privateText);
+    }
+  });
+  it.each([401, 429, 503])('returns provider HTTP %s while keeping upstream error bodies private', async status => {
+    await configured(); const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValue(new Response('private-error-body', { status }));
+    const response = await request('/test', 'POST'), data = await response.json();
+    expect(response.status).toBe(502);
+    expect(data).toMatchObject({ ok: false, reason: status === 429 ? 'gateway_429' : `ai_http_${status}`, http_status: status, duration_ms: expect.any(Number) });
+    expect(log).toHaveBeenCalledOnce(); expect(JSON.stringify([data, log.mock.calls])).not.toContain('private-error-body');
+  });
+  it('records bounded engy unknown paths, latches the pause and allows explicit resume without refunding', async () => {
+    await configured(); await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValue(Response.json({ choices: [{ message: { content: 'private-output' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1289, completion_tokens: 64, cost: 'private-cost-value', total_cost: 77,
+        prompt_tokens_details: { cached_tokens: 1, audio_tokens: 'private-audio-value' } } }));
+    const response = await request('/test?slot=fallback', 'POST'), data = await response.json();
+    const paths = ['usage.cost', 'usage.total_cost', 'usage.prompt_tokens_details.audio_tokens'];
+    expect(data).toMatchObject({ ok: false, reason: 'usage_unrecognized', http_status: 200, unknown_usage_paths: paths });
+    const row = await env.DB.prepare('SELECT estimated_cost,state,error,unknown_usage_paths FROM ai_usage').first();
+    expect(row).toMatchObject({ state: 'uncertain', error: 'usage_unrecognized', unknown_usage_paths: JSON.stringify(paths) });
+    expect(await (await request('/usage')).json()).toMatchObject({ ai_paused: true, pause_reason: 'usage_unrecognized', unknown_usage_paths: paths });
+    expect(log).toHaveBeenCalledOnce();
+    for (const privateText of ['private-output', 'private-cost-value', 'private-audio-value', 'engy-fixture-key']) {
+      expect(JSON.stringify([data, row, log.mock.calls])).not.toContain(privateText);
+    }
+    await request('/test?slot=fallback', 'POST'); expect(fetch).toHaveBeenCalledOnce();
+    await request('/resume', 'POST');
+    expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 0, ai_pause_reason: null });
+    expect((await env.DB.prepare('SELECT estimated_cost FROM ai_usage').first())?.estimated_cost).toBe(row?.estimated_cost);
+    vi.mocked(fetch).mockResolvedValue(Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5 } }));
+    expect((await request('/test?slot=fallback', 'POST')).status).toBe(200);
+  });
+  it('reports a network failure with no HTTP response and preserves the full reservation', async () => {
+    await configured(); const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(fetch).mockRejectedValue(new Error('private-network-detail'));
+    expect(await (await request('/test', 'POST')).json()).toMatchObject({ ok: false, reason: 'ai_network_error', http_status: null, duration_ms: expect.any(Number) });
+    expect(await env.DB.prepare('SELECT state,error FROM ai_usage').first()).toEqual({ state: 'uncertain', error: 'ai_network_error' });
+    expect(log).toHaveBeenCalledOnce(); expect(JSON.stringify(log.mock.calls)).not.toContain('private-network-detail');
+  });
+  it('reports a body timeout with the received HTTP status and retains the reserved cost', async () => {
+    await configured(); const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(10));
+    const cancel = vi.fn();
+    vi.mocked(fetch).mockResolvedValue(new Response(new ReadableStream({ cancel })));
+    const data = await (await request('/test', 'POST')).json();
+    expect(data).toMatchObject({ ok: false, reason: 'ai_timeout', http_status: 200, duration_ms: expect.any(Number) });
+    expect(cancel).toHaveBeenCalledOnce(); expect(fetch).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledOnce(); expect(JSON.parse(log.mock.calls[0][0]).reason).toBe('ai_timeout');
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(await env.DB.prepare('SELECT state,estimated_cost FROM ai_usage').first()).toEqual({ state: 'uncertain',
+      estimated_cost: estimatedCost(estimateInputTokens(body), 64, BUILTIN_PRICES.openai['gpt-6-luna']) });
+  });
+  it('reports invalid test output and admission failures without exposing model output', async () => {
+    await configured(); const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValue(Response.json({ choices: [{ message: { content: 'private-invalid-output' }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5 } }));
+    expect(await (await request('/test', 'POST')).json()).toMatchObject({ ok: false, reason: 'invalid_ai_output', http_status: 200 });
+    expect(JSON.parse(log.mock.calls[0][0]).reason).toBe('invalid_ai_output');
+    await env.DB.prepare(`UPDATE settings SET ai_paused=1,ai_pause_reason='usage_unrecognized'`).run();
+    expect(await (await request('/test', 'POST')).json()).toMatchObject({ ok: false, reason: 'ai_admission_deferred', http_status: null });
+    expect(fetch).toHaveBeenCalledOnce(); expect(log).toHaveBeenCalledOnce();
   });
   it('explicitly disables thinking for the DeepSeek connection test', async () => {
     await request('', 'PUT', { ...config, ai_provider: 'deepseek', ai_model: 'deepseek-flash' });

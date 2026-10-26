@@ -1,11 +1,13 @@
 # 段階 3 実装報告（2026-10-26）
 
+現在の診断・推論・費用計上の仕様は末尾の「本番接続テスト後の診断と費用計上」を参照。途中のレビュー記録は修正前の履歴を含む。
+
 AI 処理・費用制御・本文の Markdown 変換を実装し、非同期処理を Cloudflare Queues に統一した。commit・push・デプロイ・Cloudflare リソース操作・有料 AI API の実呼び出しは行っていない。`migration/data/` は読んでいない。作業開始時の未コミット実装を引き継いで変更した。
 
 ## キューと回復
 
 - キューは `linkshelf-jobs` の 1 個。`JOBS` バインディングで同じ Worker が送信し、`queue()` で消費する。メッセージは `{type:"fetch"|"ai",itemId}`。
-- 保存後の `waitUntil` はキュー送信だけを行う。本文取得成功後に AI メッセージを送り、手動再要約も AI を送る。取得と AI は別の呼び出しになり、残り時間の判定や短い本文専用の経路はなくした。AI の各 HTTP 呼び出しのタイムアウトは 8 秒。
+- 保存後の `waitUntil` はキュー送信だけを行う。本文取得成功後に AI メッセージを送り、手動再要約も AI を送る。取得と AI は別の呼び出しになり、残り時間の判定や短い本文専用の経路はなくした。AI の各 HTTP 呼び出しは、今回の診断修正で接続テスト 20 秒・キュー要約 30 秒に変更した（末尾参照）。
 - `max_batch_size=1`、`max_batch_timeout=0`、`max_concurrency=2`。取得と AI を同じキューで扱い、1 呼び出しの CPU に複数件の変換を積まない。キュー経由の有料 AI 呼び出しを最大 2 に抑える。HTTP からの接続テストは別枠で、全体の 1 分 3 回・1 時間 20 回の上限を設ける。DeepSeek の出力修復は同一処理内で逐次 1 回だけ行う。
 - `max_retries=2`、`retry_delay=60`。通常は初回を含む 3 配信。一時失敗は明示的に `message.retry({delaySeconds})`（通常 60 / 120 秒）、恒久失敗と上限到達は ack。アプリの取得・AI の合計 3 回という上限は D1 に保持し、配信回数や再送でリセットしない。取得の試行は claim 時、AI は失敗時・中断の回収時に数える。
 - D1 の取得 claim と AI claim を維持した。取得済み本文は重複配信で取り直さず、実行中の claim は奪わない。AI の費用予約と claim は原子的。保存用 SQL も claim を条件にし、古い応答では上書きしない。
@@ -131,3 +133,49 @@ engy の割引を前提にせず、既定単価と `cf-aig-custom-cost` は入�
 - 公式の Workers best practices / Custom Providers / engy の公開資料と、最新 workers-types `5.20261026.1` の D1 型を確認した。依存関係・ロックファイルは変更していない。
 - 実際の AiSettings を使う一時 Vite ハーネス（通信はモックのみ）で、主 Google / 予備 engy、双方の未検証表示、無料枠注意、予備変更中の接続テスト無効化、設定保存後の再有効化を Chrome のアクセシビリティツリーで確認した。T3 preview snapshot が 2 回 `Preview automation snapshot timed out after 15000ms.` となったため Chrome に切り替えた。Chrome の screenshot は `Timed out after 5000ms waiting for CDP command Page.captureScreenshot.`、接続テストの確認ダイアログ操作も timeout。見た目・狭幅レイアウト・確認ダイアログ経由の完了は未確認（API テストは成功）。一時ハーネスとサーバーは撤去する。
 - 残る確認は Google の既存互換経路と engy のカスタムプロバイダー登録・実際の `json_object` / usage。実接続で検証したとは扱わない。本番の無料 Workers CPU 上限について、今回の予備経路を含む追加測定はしていない。
+
+## 本番接続テスト後の診断と費用計上（2026-10-26）
+
+`faf639c` からの実装。Google の 8 秒 timeout と engy の `usage_unrecognized` を受け、再テストで原因の手がかりが分かるようにした。commit / push / デプロイ、Cloudflare の操作、AI API の実呼び出し、`migration/data/` の参照は実施していない。
+
+### 診断情報
+
+- 未知の usage は理由コードを従来どおり `usage_unrecognized` のまま保持し、項目パスだけを `AiError.unknownUsagePaths` → `settleUsage` → `ai_usage.unknown_usage_paths` に保存する。最大 16 項目・各 128 文字、ASCII 識別子のパスだけを許可。DB は JSON 配列・最大 2,200 文字の CHECK を持つ。危険な名前は省略しても停止する。値・本文・キーは保存しない。
+- 接続テスト応答は `ok` / `reason` / `http_status` / `duration_ms` / `unknown_usage_paths`、失敗時には従来の `error` も返す。HTTP 状態は AI の応答でありアプリ API の 502 とは区別する。HTTP 応答前の timeout / network は null、ヘッダー受信後の本文 timeout は受信した状態を保持する。所要時間は Gateway 通信開始から本文の解析まで。呼び出し前の拒否は handler 開始からの時間と null を返す。
+- API クライアントは失敗応答から安全な診断フィールドだけを `ApiError.aiTestResult` に残し、主・予備それぞれのテスト直下へ表示する。使用量画面は最新の usage 異常の項目パスを表示する。旧行や予約額の超過では項目パスが空になる。
+- 実際の AI 呼び出しごとにサービス・モデル・HTTP 状態・所要時間・理由コードだけを JSON の `console.log` に出す。本文・キー・usage の値・アイテム情報は出さない。出力検証失敗や費用超過による停止も理由に反映する。wrangler.jsonc のログ設定は変更していない。
+- `0010_ai_usage_diagnostics.sql` は診断用の列追加だけ。0001〜0009 と wrangler.jsonc は未変更。新 Worker の反映前に 0010 が必要。適用・デプロイは司令塔の承認後の作業として残す。
+
+### Google の推論・経路・待ち時間
+
+- [OpenAI 互換 API](https://ai.google.dev/gemini-api/docs/openai)と [generateContent の thinking 仕様](https://ai.google.dev/gemini-api/docs/generate-content/thinking)、[3.5 Flash-Lite の既定](https://ai.google.dev/gemini-api/docs/thinking)を確認した。`gemini-3.5-flash-lite` は thinking 有効・minimal が既定。3 系は完全無効化できないため、接続テスト・要約とも `reasoning_effort:"minimal"` を明示する。既定も minimal なので、これだけで timeout が解消するとは断定しない。3.1 Flash-Lite も minimal、2.5 Flash / Flash-Lite は none、無効化できない 2.5 Pro は low。未知の Google モデルには一律指定しない。extra_body / thinking_budget と併用しない。
+- [Cloudflare Google AI Studio](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/) は provider base `.../google-ai-studio` と native `generateContent`・`x-goog-api-key` を文書化。Google の OpenAI 互換資料は `/v1beta/openai/chat/completions` と `Authorization: Bearer` を文書化している。既存経路はこれらの組み合わせで、明らかなパス誤りは資料から特定できなかった。ただし Cloudflare はこの組み合わせを明記しておらず、native と同じ認証だとも言えない。経路変更や native adapter 追加は行わず、本番未検証の表示を維持する。別の Cloudflare OpenAI REST endpoint へも切り替えない。
+- 接続テストは 1 回 20 秒、キューの要約は 1 回 30 秒へ変更。Gateway と AbortSignal の両方に同じ値を設定し、本文読み取りも含める。最大 3 回の要約通信は 90 秒で既存の 120 秒 lease 内。[Workers](https://developers.cloudflare.com/workers/platform/limits/) の HTTP waitUntil は応答後・切断後 30 秒、[Queues](https://developers.cloudflare.com/queues/platform/limits/) の wall time は 15 分。待ち時間は CPU 時間に含まれないが、無料 Workers の CPU 上限への追加実測はしていない。Gateway の 1 attempt と既存の試行上限は維持する。timeout 時は無料枠の 0 円または有料の予約額全額を uncertain のまま保持する。
+
+### 費用計上と engy usage
+
+- Google は専用の `google_free_tier` ポリシーとして 0 円で計上する。任意の 0 単価を許す緩和にはしていない。費用予約・精算・上限・Gateway の 4 単価を 0 にし、費用上限 0 でも無料枠は予約できる。日次件数・1 アイテム最大 4 回・接続テスト 3 回/分・20 回/時・429・未知 usage 停止は引き続き有効。トークン数も保存する。
+- **Google に請求先アカウントを紐付けると実際には課金されるが、無料枠の設定ではアプリの集計には入らない。** Google 欄には無料枠 / 保存済み有料単価の状態と、この注意を追加。無料枠用の接続テスト説明・確認文も追加した。既存 strings の値は変えていない。
+- `modelPrice` は保存された上書きを先に検証する。有料の Google 上書きも入力/書き込み/出力が 0.001 以上の通常規則を使い、不正な上書きから無料枠へ逃がさない。既存の単価上書きはすべて保持する。司令塔が確認した本番 ai_model_prices は 0 行のため、組み込み値の変更だけで反映でき、単価のための移行 SQL は不要。
+- [engy 料金ページ](https://engy.ai/pricing)で `deepseek-v4.1-flash-1017` の入力 0.03・出力 0.12・キャッシュ入力 0.006 USD / 100 万トークンを確認した。書き込みは入力と同じ 0.03 を使う。Gateway にも同じ単価を渡す。DeepSeek 直結の単価は変えない。
+- [engy docs](https://engy.ai/docs)には `usage.prompt_tokens_details.cached_tokens` の説明はあるが、chat の usage 全体や `cost` / `total_cost` の仕様を確認できなかった。無視する項目は `IGNORED_USAGE_FIELDS` の完全一致リストとして明示したが、今回は全サービスで **空**。金額という名前の推測だけでは許可しない。新しいトークン項目は 0 でも停止する。金額の値は保存せず、設定単価の計算にも使わない。再テストで記録されるパスと非トークン項目である根拠を確認した後に、必要な項目だけ許可する。
+
+### 検証
+
+- `npm run typecheck`：成功。
+- `npm test`：24 ファイル、448 件成功（既存 419 件から 29 件追加）。途中の 1 回は Vitest の Cloudflare pool 起動が `fetch failed` / `bad port` で失敗した。再実行は全件成功。テストの設定・しきい値を緩めて回避していない。
+- `npm run build`：成功。
+- `npm run check`：成功。`wrangler deploy --dry-run` のみで、実反映なし。
+- `git diff --check`：成功。
+- 新規テスト：`ai-diagnostics.test.ts`（8 件）、`ai-pricing.test.ts`（9 件）、`client-ai-diagnostics.test.ts`（3 件）。既存 `ai-api.test.ts` に診断・無料枠・timeout 9 件を追加。`ai-processing.test.ts` に未知パス保存・ログの確認を追加。`ai-fallback.test.ts` の単価と予備予算不足の境界額を新仕様に合わせた。
+- `browser-ai-diagnostics-regression.ts` は実際の AiSettings + API クライアントに全通信 fixture を渡し、停止からの再開・成功・非 2xx 失敗・項目パス・キー非表示・連打防止・Google の費用表示を最終 8 条件で確認。T3 preview evaluate の幅 1,279 px で初期 7 条件を確認し、Google 表示を追加した最終版は viewport 427 px / 内容幅 374 px で確認して横はみ出しなし。snapshot は 2 回 `Preview automation snapshot timed out after 15000ms.` で画像を取得できず、スクリーンショットでの見た目は未確認。ブラウザーのテスト用タブと dev サーバーは終了した。
+
+変更ファイル：`src/server/ai/{model,gateway,store,process,routes}.ts`、`src/client/{api.ts,ai-settings.tsx,strings.ts}`、`migrations/0010_ai_usage_diagnostics.sql`、`tests/{ai-diagnostics.test.ts,ai-pricing.test.ts,client-ai-diagnostics.test.ts,browser-ai-diagnostics-regression.ts,ai-api.test.ts,ai-fallback.test.ts,ai-processing.test.ts}`、`README.md`、`docs/requirements.md`（4.6）、`docs/design/screens.md`（⑦）、本報告。
+
+### 本番で確認する点
+
+1. 承認後に 0010 を適用してから新 Worker を反映する。単価上書きは変更せず、無料枠表示・engy 単価を確認する。
+2. 設定画面の「再開」で usage_unrecognized を解除できる。再開は backlog をキューへ送り、予備の費用が発生する可能性がある。旧 usage と確保済み費用は消さない。
+3. Google の接続テストを 1 回行い、reason / HTTP 状態 / duration_ms を確認する。0 円計上でもトークン数とテスト枠が増えること、主以外を自動テストしないことを確認する。再 timeout なら応答前（null）か Gateway の HTTP エラーかを区別し、経路・認証の本番動作は別途確認する。
+4. engy は未確認の usage が再び返れば、安全側に停止する。そのときの unknown_usage_paths だけを共有し、値や本文やキーは共有しない。cost 系も仕様を確認するまでは無視しない。
+5. wrangler tail でサービス・モデル・HTTP 状態・時間・理由の 5 項目だけを確認する。今回この操作自体は実施していない。

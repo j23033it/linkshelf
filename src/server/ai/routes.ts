@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { decrypt, encrypt } from '../crypto';
-import { AiError, BUILTIN_PRICES, estimatedCost, isProvider, validPrice, type Price } from './model';
-import { estimateInputTokens, gatewayCall, gatewayReady, requestBody } from './gateway';
+import { AiError, BUILTIN_PRICES, estimatedCost, isProvider, validPrice, type CallDiagnostics, type Price } from './model';
+import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, requestBody } from './gateway';
 import { getSettings, modelPrice, reserveUsage, serviceConfig, settleUsage, usageStatus } from './store';
 import { enqueueJob, requeuePending } from '../jobs';
 
@@ -101,33 +101,41 @@ aiRoutes.post('/resume', async c => {
   return c.json({ ok: true, ...await usageStatus(c.env.DB) });
 });
 aiRoutes.post('/test', async c => {
+  const started = Date.now();
+  const failed = (code: string, status: 400 | 409 | 502, diagnostics: CallDiagnostics = { http_status: null, duration_ms: Math.max(0, Date.now() - started) }, unknownUsagePaths: string[] = []) =>
+    c.json({ ok: false, error: code, reason: code, ...diagnostics, unknown_usage_paths: unknownUsagePaths }, status);
   const slot = c.req.query('slot') ?? 'primary';
-  if (slot !== 'primary' && slot !== 'fallback') return c.json({ error: 'invalid_ai_settings' }, 400);
+  if (slot !== 'primary' && slot !== 'fallback') return failed('invalid_ai_settings', 400);
   const settings = (await getSettings(c.env.DB))!;
   const { provider, model, encryptedKey } = serviceConfig(settings, slot);
-  if (!provider || !model || !encryptedKey || !gatewayReady(c.env)) return c.json({ error: 'ai_not_configured' }, 409);
+  if (!provider || !model || !encryptedKey || !gatewayReady(c.env)) return failed('ai_not_configured', 409);
   const price: Price | null = await modelPrice(c.env.DB, provider, model);
-  if (!price) return c.json({ error: 'unknown_model_price' }, 409);
+  if (!price) return failed('unknown_model_price', 409);
   let key: string;
   try { key = await decrypt(encryptedKey, c.env.ENCRYPTION_KEY); }
-  catch { return c.json({ error: 'api_key_unavailable' }, 409); }
+  catch { return failed('api_key_unavailable', 409); }
   const body = requestBody(provider, model, [{ role: 'user', content: '接続確認です。JSONで {"ok":true} だけ返してください。' }], 64, true);
   const input = estimateInputTokens(body), id = crypto.randomUUID();
   if (!await reserveUsage(c.env.DB, { id, operationId: id, itemId: null, provider, slot,
     model, input, output: 64, cost: estimatedCost(input, 64, price),
-    version: settings.ai_config_version, purpose: 'test' })) return c.json({ error: 'ai_admission_deferred' }, 409);
+    version: settings.ai_config_version, purpose: 'test', accounting: price.accounting })) return failed('ai_admission_deferred', 409);
   let result;
-  try { result = await gatewayCall(c.env, provider, key, body, price); }
+  try { result = await gatewayCall(c.env, provider, key, body, price, undefined, 'test'); }
   catch (error) {
     const code = error instanceof AiError ? error.message : 'ai_failed';
-    await settleUsage(c.env.DB, id, null, price, code);
-    return c.json({ error: code }, 502);
+    const paths = error instanceof AiError ? error.unknownUsagePaths : [];
+    const diagnostics = error instanceof AiError && error.diagnostics ? error.diagnostics : { http_status: null, duration_ms: Math.max(0, Date.now() - started) };
+    logAiCall(provider, model, diagnostics, code);
+    await settleUsage(c.env.DB, id, null, price, code, true, paths);
+    return failed(code, 502, diagnostics, paths);
   }
   let ok = false;
   try { ok = result.complete && typeof result.content === 'string' && JSON.parse(result.content).ok === true; } catch { /* Invalid test output. */ }
   const stopped = await settleUsage(c.env.DB, id, result.usage, price, ok ? null : 'invalid_ai_output');
-  if (stopped) return c.json({ error: stopped }, 502);
-  return ok ? c.json({ ok: true }) : c.json({ error: 'invalid_ai_output' }, 502);
+  const reason = stopped ?? (ok ? 'ok' : 'invalid_ai_output');
+  logAiCall(provider, model, result.diagnostics, reason);
+  if (stopped || !ok) return failed(reason, 502, result.diagnostics);
+  return c.json({ ok: true, reason, ...result.diagnostics, unknown_usage_paths: [] });
 });
 
 export const resummarizeRoutes = new Hono<AppEnv>();

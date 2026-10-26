@@ -1,8 +1,20 @@
 import { useRef, useState } from 'preact/hooks';
 import { strings as s } from './strings';
 import { latestRead } from './reads';
+export type AiTestResult = { ok: boolean; reason: string; http_status: number | null; duration_ms: number; unknown_usage_paths: string[] };
+export function readAiTestResult(data: unknown): AiTestResult | undefined {
+  if (!data || typeof data !== 'object') return;
+  const d = data as Record<string, unknown>;
+  if (typeof d.ok !== 'boolean' || typeof d.reason !== 'string' || !/^[a-z0-9_]{1,64}$/.test(d.reason)
+    || !(d.http_status === null || (Number.isInteger(d.http_status) && Number(d.http_status) >= 100 && Number(d.http_status) <= 599))
+    || typeof d.duration_ms !== 'number' || !Number.isSafeInteger(d.duration_ms) || d.duration_ms < 0
+    || !Array.isArray(d.unknown_usage_paths)) return;
+  return { ok: d.ok, reason: d.reason, http_status: d.http_status as number | null, duration_ms: d.duration_ms,
+    unknown_usage_paths: d.unknown_usage_paths.filter((p): p is string => typeof p === 'string' && p.length <= 128
+      && /^usage(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(p)).slice(0, 16) };
+}
 export class ApiError extends Error {
-  constructor(readonly code: string, readonly status: number) { super(code); }
+  constructor(readonly code: string, readonly status: number, readonly aiTestResult?: AiTestResult) { super(code); }
 }
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? s.errors[error.code] ?? s.error : s.error;
@@ -14,7 +26,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
-    throw new ApiError((data as { error: string }).error, response.status);
+    throw new ApiError((data as { error: string }).error, response.status,
+      path.startsWith('/api/settings/ai/test') ? readAiTestResult(data) : undefined);
   }
   return data as T;
 }

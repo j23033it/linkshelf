@@ -1,4 +1,4 @@
-import { BUILTIN_PRICES, japanDayStart, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
+import { BUILTIN_PRICES, GOOGLE_FREE_TIER_PRICE, japanDayStart, safeUsagePaths, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
 
 export const MAX_AI_CALLS_PER_ITEM = 4;
 export const MIGRATION_EXEMPT_BUDGET_USD = 1;
@@ -19,15 +19,19 @@ export function serviceConfig(settings: Settings, slot: ServiceSlot) {
 }
 export const getSettings = (db: D1Database) => db.prepare('SELECT * FROM settings WHERE id=1').first<Settings>();
 export async function modelPrice(db: D1Database, provider: Provider, model: string): Promise<Price | null> {
-  const price = await db.prepare(`SELECT input_per_mtok,cached_input_per_mtok,cache_write_per_mtok,output_per_mtok FROM ai_model_prices
-    WHERE provider=? AND model=?`).bind(provider, model).first<Price>()
-    ?? (Object.hasOwn(BUILTIN_PRICES[provider], model) ? BUILTIN_PRICES[provider][model] : null);
+  const override = await db.prepare(`SELECT input_per_mtok,cached_input_per_mtok,cache_write_per_mtok,output_per_mtok FROM ai_model_prices
+    WHERE provider=? AND model=?`).bind(provider, model).first<Price>();
+  // A stored override always wins and must pass the ordinary paid-price rules.
+  if (override) return validPrice(override) ? override : null;
+  if (provider === 'google') return GOOGLE_FREE_TIER_PRICE;
+  const price = Object.hasOwn(BUILTIN_PRICES[provider], model) ? BUILTIN_PRICES[provider][model] : null;
   return validPrice(price) ? price : null;
 }
 export type Reservation = {
   id: string; operationId: string; itemId: string | null; provider: Provider; model: string;
   input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test'; continuation?: boolean;
   slot?: ServiceSlot;
+  accounting?: 'google_free_tier';
 };
 // Each statement is conditional, and batch executes in one SQLite transaction.
 // No read-then-write budget decisions in JS; concurrent admissions serialize in D1.
@@ -50,8 +54,8 @@ const candidate = `WITH candidate AS (
   WHERE created_at>=?10 AND purpose='summary' AND exempt_limits=0
 )`;
 // Count active reservations even when a rolling window passes during a request.
-const costsFit = `candidate.cost_limit_1h>0 AND candidate.cost_limit_24h>0
-  AND budget.hour+?8<=candidate.cost_limit_1h AND budget.day+?8<=candidate.cost_limit_24h`;
+const costsFit = `(?15=1 OR (candidate.cost_limit_1h>0 AND candidate.cost_limit_24h>0
+  AND budget.hour+?8<=candidate.cost_limit_1h AND budget.day+?8<=candidate.cost_limit_24h))`;
 // Successful admissions (including uncertain/failed calls) are the test slots.
 // This predicate runs inside the same INSERT as the budget reservation.
 const testsFit = `(?12!='test' OR (daily_limit>0
@@ -65,9 +69,10 @@ const slotFits = `(?12='test' OR ?13=1 OR ?14!='primary' OR ai_primary_cooldown_
   OR ai_fallback_provider IS NULL OR ai_fallback_model IS NULL OR ai_fallback_api_key_encrypted IS NULL)`;
 type AdmissionResult = 'reserved' | 'primary_cooldown' | 'item_call_limit' | 'deferred';
 export async function reserveUsageResult(db: D1Database, r: Reservation, now = Date.now()): Promise<AdmissionResult> {
-  if (!Number.isFinite(r.cost) || r.cost <= 0) return 'deferred';
+  const freeTier = r.provider === 'google' && r.accounting === 'google_free_tier' && r.cost === 0;
+  if (!Number.isFinite(r.cost) || (r.cost <= 0 && !freeTier)) return 'deferred';
   const args = [r.id, r.itemId, r.operationId, r.provider, r.model, r.input, r.output, r.cost,
-    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary'];
+    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary', Number(freeTier)];
   const inserted = db.prepare(`${candidate} INSERT INTO ai_usage
     (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits,service_slot)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt,?14 FROM candidate,budget,daily
@@ -104,17 +109,18 @@ export async function reserveUsage(db: D1Database, r: Reservation, now = Date.no
   return await reserveUsageResult(db, r, now) === 'reserved';
 }
 
-export async function settleUsage(db: D1Database, id: string, usage: Tokens | null, price: Price, error: string | null = null, trackOutcome = true) {
+export async function settleUsage(db: D1Database, id: string, usage: Tokens | null, price: Price, error: string | null = null, trackOutcome = true, unknownUsagePaths: string[] = []) {
   const cost = usage ? tokenCost(usage, price) : null;
   const results = await db.batch<{ error: string | null }>([
     db.prepare(`UPDATE ai_usage SET input_tokens=COALESCE(?,input_tokens),output_tokens=COALESCE(?,output_tokens),
       cached_input_tokens=?,cache_write_tokens=?,unknown_tokens=0,
+      unknown_usage_paths=CASE WHEN ?5='usage_unrecognized' THEN ?9 ELSE unknown_usage_paths END,
       estimated_cost=CASE WHEN ?5='usage_unrecognized' OR ?6>estimated_cost THEN estimated_cost ELSE COALESCE(?6,estimated_cost) END,
       state=CASE WHEN ?5='usage_unrecognized' OR ?6>estimated_cost THEN 'uncertain' ELSE ?7 END,
       error=CASE WHEN ?5='usage_unrecognized' OR ?6>estimated_cost THEN 'usage_unrecognized' ELSE ?5 END
       WHERE id=?8 AND state IN ('reserved','uncertain') AND COALESCE(error,'')!='usage_unrecognized' RETURNING error`)
       .bind(usage?.input ?? null, usage?.output ?? null, usage?.cached ?? 0, usage?.cacheWrite ?? 0,
-        error, cost, usage ? 'settled' : 'uncertain', id),
+        error, cost, usage ? 'settled' : 'uncertain', id, JSON.stringify(safeUsagePaths(unknownUsagePaths))),
     db.prepare(`UPDATE settings SET ai_429_streak=CASE WHEN ai_pause_reason IN ('gateway_429','usage_unrecognized') THEN ai_429_streak
       WHEN ?='gateway_429' THEN ai_429_streak+1 ELSE 0 END WHERE id=1 AND ?=1`)
       .bind(error, Number(trackOutcome)),
@@ -134,7 +140,7 @@ export async function settleUsage(db: D1Database, id: string, usage: Tokens | nu
 }
 
 export async function usageStatus(db: D1Database, now = Date.now()) {
-  const [hour, day, today, settings] = await Promise.all([
+  const [hour, day, today, settings, unknownUsage] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
@@ -148,10 +154,13 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
     db.prepare(`SELECT COUNT(DISTINCT operation_id) AS processed,COUNT(DISTINCT CASE WHEN exempt_limits=0 THEN operation_id END) AS limited
       FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(japanDayStart(now)).first<{ processed: number; limited: number }>(),
     getSettings(db),
+    db.prepare(`SELECT unknown_usage_paths FROM ai_usage WHERE error='usage_unrecognized'
+      ORDER BY created_at DESC,rowid DESC LIMIT 1`).first<{ unknown_usage_paths: string | null }>(),
   ]);
   return { hour, day, today: today?.processed ?? 0, today_limited: today?.limited ?? 0,
     daily_limit: settings!.daily_limit, daily_limit_reached: (today?.limited ?? 0) >= settings!.daily_limit,
     ai_paused: !!settings!.ai_paused, pause_reason: settings!.ai_pause_reason,
+    unknown_usage_paths: unknownUsage?.unknown_usage_paths ? safeUsagePaths(JSON.parse(unknownUsage.unknown_usage_paths)) : [],
     cost_limit_1h: settings!.cost_limit_1h, cost_limit_24h: settings!.cost_limit_24h,
     next_day_at: japanDayStart(now) + 86400000 };
 }
