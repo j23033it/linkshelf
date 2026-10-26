@@ -179,3 +179,7 @@ engy の割引を前提にせず、既定単価と `cf-aig-custom-cost` は入�
 3. Google の接続テストを 1 回行い、reason / HTTP 状態 / duration_ms を確認する。0 円計上でもトークン数とテスト枠が増えること、主以外を自動テストしないことを確認する。再 timeout なら応答前（null）か Gateway の HTTP エラーかを区別し、経路・認証の本番動作は別途確認する。
 4. engy は未確認の usage が再び返れば、安全側に停止する。そのときの unknown_usage_paths だけを共有し、値や本文やキーは共有しない。cost 系も仕様を確認するまでは無視しない。
 5. wrangler tail でサービス・モデル・HTTP 状態・時間・理由の 5 項目だけを確認する。今回この操作自体は実施していない。
+
+## 本番の接続テストを受けた修正（2026-10-26）
+
+本番の再テストで Gemini は成功（HTTP 200・8,501 ms）、engy は HTTP 200 だが `usage.completion_tokens_details.reasoning_tokens` が未知の項目として停止した。OpenAI 形式の標準の項目なので、engy・DeepSeek でも既知として受け入れる。`completion_tokens` の内数として扱い、内数になり得ない値なら上乗せ、`total_tokens - prompt_tokens` が大きければそれを出力にする（多めに数える側）。`cost` など他の未知の項目では引き続き停止する。

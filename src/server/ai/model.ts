@@ -96,7 +96,8 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
   const known = new Set(['prompt_tokens', 'completion_tokens', 'total_tokens',
     ...(provider === 'deepseek' ? ['prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'] : []),
     'prompt_tokens_details.cached_tokens', 'prompt_tokens_details.cache_write_tokens',
-    ...(provider === 'openai' ? ['completion_tokens_details.reasoning_tokens'] : [])]);
+    // OpenAI-style reasoning tokens (engy / DeepSeek report them too); see the output rule below.
+    ...(provider === 'google' ? [] : ['completion_tokens_details.reasoning_tokens'])]);
   const unknownPaths: string[] = [];
   let unrecognized = false;
   function scan(obj: Record<string, unknown>, prefix = ''): boolean {
@@ -130,6 +131,14 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
     cacheWrite = value.prompt_tokens_details.cache_write_tokens;
   }
   if (provider === 'google' && count(value.total_tokens)) output = Math.max(output, value.total_tokens - input);
+  // Reasoning is normally inside completion_tokens. If the numbers show it is not
+  // (reasoning > completion, or total exceeds prompt + completion), count it on top.
+  if (provider !== 'google' && record(value.completion_tokens_details) && 'reasoning_tokens' in value.completion_tokens_details) {
+    const reasoning = value.completion_tokens_details.reasoning_tokens;
+    if (!count(reasoning)) return null;
+    if (reasoning > output) output += reasoning;
+  }
+  if (provider !== 'google' && count(value.total_tokens)) output = Math.max(output, value.total_tokens - input);
   if (cached + cacheWrite > input) return null;
   return { input, cached, output, ...(cacheWrite ? { cacheWrite } : {}) };
 }

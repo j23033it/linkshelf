@@ -40,9 +40,22 @@ describe('bounded AI diagnostics and documented thinking options', () => {
   });
   it('accepts the documented engy cached token path but rejects new token and monetary fields even at zero', () => {
     expect(readUsage('engy', { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } })).toEqual({ input: 10, cached: 4, output: 2 });
-    for (const extra of [{ new_tokens: 0 }, { cost: 0 }, { total_cost: 0 }, { completion_tokens_details: { reasoning_tokens: 0 } }]) {
+    for (const extra of [{ new_tokens: 0 }, { cost: 0 }, { total_cost: 0 }, { completion_tokens_details: { future_tokens: 0 } }]) {
       expect(() => readUsage('engy', { prompt_tokens: 10, completion_tokens: 2, ...extra })).toThrow('usage_unrecognized');
     }
+  });
+  it('accepts reasoning_tokens for engy/DeepSeek as included in completion, and counts them on top when they cannot be', () => {
+    for (const provider of ['engy', 'deepseek', 'openai'] as const) {
+      expect(readUsage(provider, { prompt_tokens: 1289, completion_tokens: 64, total_tokens: 1353, completion_tokens_details: { reasoning_tokens: 0 } }))
+        .toEqual({ input: 1289, cached: 0, output: 64 });
+      expect(readUsage(provider, { prompt_tokens: 100, completion_tokens: 50, completion_tokens_details: { reasoning_tokens: 30 } }))
+        .toEqual({ input: 100, cached: 0, output: 50 });
+      expect(readUsage(provider, { prompt_tokens: 100, completion_tokens: 50, completion_tokens_details: { reasoning_tokens: 80 } }))
+        .toEqual({ input: 100, cached: 0, output: 130 });
+      expect(readUsage(provider, { prompt_tokens: 100, completion_tokens: 50, total_tokens: 200 })).toEqual({ input: 100, cached: 0, output: 100 });
+      expect(readUsage(provider, { prompt_tokens: 100, completion_tokens: 50, completion_tokens_details: { reasoning_tokens: -1 } })).toBeNull();
+    }
+    expect(() => readUsage('google', { prompt_tokens: 1, completion_tokens: 1, completion_tokens_details: { reasoning_tokens: 0 } })).toThrow('usage_unrecognized');
   });
   it('uses the documented provider base plus Google OpenAI suffix/Bearer with one attempt and no payload logging', async () => {
     const calls = vi.fn<Fetcher>().mockResolvedValue(Response.json({ choices: [{ message: { content: '{}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2 } }));
