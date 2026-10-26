@@ -42,13 +42,15 @@ function searchConditions(query: string, values: (string | number)[]) {
 export class LibraryError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message); }
 }
-export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; cursor?: string; limit?: number } = {}) {
-  const { q = '', tag, list, cursor, limit = 20 } = options;
+export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; cursor?: string; limit?: number } = {}) {
+  const { q = '', tag, list, status, cursor, limit = 20 } = options;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new LibraryError('invalid_limit');
   if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) throw new LibraryError('invalid_search');
+  if (status !== undefined && status !== 'failed') throw new LibraryError('invalid_status');
   const values: (string | number)[] = [], where = searchConditions(q, values);
   if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
   if (list !== undefined) { where.push('i.id IN (SELECT li.item_id FROM list_items li WHERE li.list_id=?)'); values.push(list); }
+  if (status === 'failed') where.push(`(i.status='failed' OR i.fetch_status='failed')`);
   if (cursor !== undefined) {
     let decoded: unknown;
     try { decoded = JSON.parse(atob(cursor)); } catch { throw new LibraryError('invalid_cursor'); }
@@ -64,8 +66,8 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
     next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
 }
 libraryRoutes.get('/items', async c => {
-  const { q, tag, list, cursor } = c.req.query();
-  try { return c.json(await listItems(c.env.DB, { q, tag, list, cursor })); }
+  const { q, tag, list, status, cursor } = c.req.query();
+  try { return c.json(await listItems(c.env.DB, { q, tag, list, status, cursor })); }
   catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.delete('/items/:id', async c => {

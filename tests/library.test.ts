@@ -85,6 +85,20 @@ describe('library APIs', () => {
     expect((await request('/items/missing/classification', 'PUT', { tags: [], list_ids: [] })).status).toBe(404);
     expect((await request('/lists', 'POST', { name: '', icon: '📖', description: '' })).status).toBe(400);
   });
+  it('filters only AI-summary or content-fetch failures with status=failed', async () => {
+    await insert('ai-failed', 101, '要約に失敗した資料'); await env.DB.prepare("UPDATE items SET status='failed' WHERE id='ai-failed'").run();
+    await insert('fetch-failed', 102, '本文を取得できなかった資料'); await env.DB.prepare("UPDATE items SET fetch_status='failed' WHERE id='fetch-failed'").run();
+    await insert('done', 103); await env.DB.prepare("UPDATE items SET status='done' WHERE id='done'").run();
+    await insert('pending', 104);
+    expect((await page('/items?status=failed')).items.map(i => i.id)).toEqual(['fetch-failed', 'ai-failed']);
+    expect((await request('/items?status=bad')).status).toBe(400);
+    const list = await (await request('/lists', 'POST', { name: '失敗', icon: '📖', description: '' })).json() as { id: string };
+    await request('/items/ai-failed/classification', 'PUT', { tags: ['失敗'], list_ids: [list.id] });
+    expect((await page('/items?status=failed&tag=' + encodeURIComponent('失敗'))).items.map(i => i.id)).toEqual(['ai-failed']);
+    expect((await page('/items?status=failed&list=' + list.id)).items.map(i => i.id)).toEqual(['ai-failed']);
+    expect((await page('/items?status=failed&q=' + encodeURIComponent('要約に失敗'))).items.map(i => i.id)).toEqual(['ai-failed']);
+    expect((await page('/items?status=failed&q=' + encodeURIComponent('本文を取得'))).items.map(i => i.id)).toEqual(['fetch-failed']);
+  });
   it('deletion cascades classifications/FTS, keeps usage and lists, and returns 404 on repeat', async () => {
     await insert('a');
     await request('/items/a/classification', 'PUT', { tags: ['消去対象'], list_ids: [] });

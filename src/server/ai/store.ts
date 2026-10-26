@@ -140,7 +140,7 @@ export async function settleUsage(db: D1Database, id: string, usage: Tokens | nu
 }
 
 export async function usageStatus(db: D1Database, now = Date.now()) {
-  const [hour, day, today, settings, unknownUsage] = await Promise.all([
+  const [hour, day, today, settings, unknownUsage, failed] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
@@ -156,8 +156,10 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
     getSettings(db),
     db.prepare(`SELECT unknown_usage_paths FROM ai_usage WHERE error='usage_unrecognized'
       ORDER BY created_at DESC,rowid DESC LIMIT 1`).first<{ unknown_usage_paths: string | null }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status='failed' OR fetch_status='failed'`).first<{ n: number }>(),
   ]);
   return { hour, day, today: today?.processed ?? 0, today_limited: today?.limited ?? 0,
+    failed_items: failed?.n ?? 0,
     daily_limit: settings!.daily_limit, daily_limit_reached: (today?.limited ?? 0) >= settings!.daily_limit,
     ai_paused: !!settings!.ai_paused, pause_reason: settings!.ai_pause_reason,
     unknown_usage_paths: unknownUsage?.unknown_usage_paths ? safeUsagePaths(JSON.parse(unknownUsage.unknown_usage_paths)) : [],

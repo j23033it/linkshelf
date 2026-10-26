@@ -42,6 +42,14 @@ async function item(id: string, source = 'web') {
 describe('session-only AI settings and resummary API', () => {
   beforeEach(async () => { jobs.send.mockClear(); jobs.sendBatch.mockClear(); cookie = await session(); vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('External requests disabled')); });
   afterEach(() => vi.restoreAllMocks());
+  it('counts items with a failed summary or content fetch in usage status', async () => {
+    await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,fetch_status) VALUES
+      ('ai-fail','https://example.com/ai-fail','https://example.com/ai-fail','web','web',1,'failed','done'),
+      ('fetch-fail','https://example.com/fetch-fail','https://example.com/fetch-fail','web','web',2,'pending','failed'),
+      ('both-fail','https://example.com/both-fail','https://example.com/both-fail','web','web',3,'failed','failed'),
+      ('ok','https://example.com/ok','https://example.com/ok','web','web',4,'done','done')`).run();
+    expect((await usageStatus(env.DB)).failed_items).toBe(3);
+  });
   it('stores independent primary and fallback settings, encrypted keys and last4 without exposing either secret', async () => {
     await configured();
     expect((await request('', 'PUT', { ai_fallback_provider: 'engy', ai_fallback_model: DEFAULT_MODELS.engy })).status).toBe(200);

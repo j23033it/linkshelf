@@ -135,6 +135,7 @@
 | F-37 | リストの作成・名前・説明・アイコン（絵文字）の変更・削除は利用者が行う。説明は AI の振り分け基準になる。AI はリストを新しく作らない。リストを削除しても中のアイテムは消えない |
 | F-38 | **タグとリストは基本的に AI が付ける。** 利用者が付ける操作は前面に出さず、詳細画面の ⋯ メニュー「タグ・リストを修正」からだけ直せる。保存時にタグやリストは選ばせない |
 | F-39 | 画面下のタブバー（ホーム / リスト / タグ / 設定）と検索ボタンから、リスト別・タグ別の一覧や検索結果を開ける（画面は `design/screens.md`） |
+| — | 自動要約に失敗したアイテム（AI 要約失敗・本文取得失敗）だけの一覧を `/failed` で開ける。ホームの通知から移動する。AI は呼ばない |
 | — | 条件で自動的に集めるリスト（スマートリスト）は作らない |
 | — | 既読・アーカイブ機能は作らない |
 
@@ -142,7 +143,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 **段階 4 の実装契約**
 
-- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags` だけ。`content_text` と `detail_summary` は返さない
+- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags` だけ。`content_text` と `detail_summary` は返さない
 - `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at` を返す
 - 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
 - 削除・タグ・リストの手動修正：`DELETE /api/items/:id`、`PUT /api/items/:id/classification`（`{tags, list_ids}`）。手動修正は `items.tags_manual` / `items.lists_manual` を立て、以後の再要約では AI がタグ・リストを変更しない（明示的に外した分類も戻らない）。再び AI に任せる操作は段階 4 では用意しない。手動で入れたリストは `added_by='user'`

@@ -12,6 +12,8 @@ export const strings = {
   empty: 'アイテムはまだありません。', emptyHint: '「URL を保存」から追加すると、ここに並びます。', noResults: '見つかりませんでした。',
   loadMore: 'もっと見る', end: 'すべて表示しました', count: (n: number) => `${n} 件`,
   waiting: '要約待ち', processing: '要約中', paused: '停止中', failed: '要約失敗', fetchFailed: '本文未取得', fetching: '本文の取得待ち',
+  failedItems: '失敗したアイテム', failedNotice: (n: number) => `要約や本文取得に失敗したアイテムが ${n} 件あります。`, showFailed: '一覧を見る',
+  failedHint: '記事を開いてメニューから「再要約」できます。本文未取得のアイテムは再要約できません。', noFailedItems: '失敗したアイテムはありません。',
   pauseBanner: 'AI 処理を停止しています。設定で使用量を確認してください。', pauseReason: '停止理由',
   searchPlaceholder: 'タイトル・要約・本文・引用を検索', searchHint: 'スペースで区切ると、すべての語を含むアイテムを探します。', searchStart: 'キーワードを入力して検索',
   tagSearch: 'タグを検索', byCount: '件数順', byName: '名前順', frequentTags: 'よく使うタグ',

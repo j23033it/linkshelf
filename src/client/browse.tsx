@@ -32,7 +32,7 @@ export function ListEditor({ list, close, changed }: { list: List | null; close:
 }
 
 export function Browse({ url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh }: { url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void }) {
-  const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search';
+  const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search', isFailed = path.pathname === '/failed';
   const tagName = path.pathname.startsWith('/tags/') ? decodeURIComponent(path.pathname.slice(6)) : null;
   const listId = path.pathname.startsWith('/lists/') ? path.pathname.slice(7) : null;
   const [tagQuery, setTagQuery] = useState(''), [sort, setSort] = useState<'count' | 'name'>('count');
@@ -50,6 +50,7 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   function load(cursor: string | null) {
     const params = new URLSearchParams();
     if (tagName !== null) params.set('tag', tagName); if (listId) params.set('list', listId);
+    if (isFailed) params.set('status', 'failed');
     if (isSearch) params.set('q', path.searchParams.get('q') ?? ''); if (cursor) params.set('cursor', cursor);
     return reader.run(() => api<Page>('/api/items?' + params), page => {
       setItems(current => cursor ? [...current, ...page.items.filter(item => !current.some(i => i.id === item.id))] : page.items);
@@ -68,19 +69,22 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
     observer.observe(sentinel.current); return () => observer.disconnect();
   }, [next, loading, reader.error]);
   const list = lists.find(list => list.id === listId), tag = tags.find(tag => tag.name === tagName);
-  const title = isTags ? s.tags : isLists ? s.lists : isSearch ? s.search : tagName !== null ? '# ' + tagName : listId ? (list ? list.icon + ' ' + list.name : s.lists) : s.home;
+  const title = isTags ? s.tags : isLists ? s.lists : isSearch ? s.search : isFailed ? s.failedItems : tagName !== null ? '# ' + tagName : listId ? (list ? list.icon + ' ' + list.name : s.lists) : s.home;
+  const failedItems = usage?.failed_items ?? 0;
   const filteredTags = tags.filter(tag => tag.name.toLocaleLowerCase().includes(tagQuery.toLocaleLowerCase())).sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, 'ja') : b.count - a.count || a.name.localeCompare(b.name, 'ja'));
   return <section class="browse page" ref={pane} aria-label={title}>
     {(tagName !== null || listId) && <a class="back-link" href={tagName !== null ? '/tags' : '/lists'} onClick={e => { e.preventDefault(); navigate(tagName !== null ? '/tags' : '/lists'); }}><Icon name="back" />{tagName !== null ? s.tags : s.lists}</a>}
     <div class="page-heading"><h1>{title} {(tag || list) && <small>{s.count((tag ?? list)!.count)}</small>}</h1><button class="text-button" disabled={loading || refreshing} onClick={refresh}>{s.retry}</button>{isLists && <button class="text-button" onClick={() => setEditing(null)}><Icon name="add" />{s.newList}</button>}</div>
+    {isFailed && <p class="muted">{s.failedHint}</p>}
     {isSearch && <form class="search-form" onSubmit={event => { event.preventDefault(); navigate('/search?q=' + encodeURIComponent(search)); }}><label class="sr-only" for="keyword">{s.search}</label><div class="search-field"><Icon name="search" /><input id="keyword" autoFocus type="search" value={search} maxLength={300} placeholder={s.searchPlaceholder} onInput={e => setSearch(e.currentTarget.value)} /><button type="submit">{s.search}</button></div><p class="muted">{s.searchHint}</p></form>}
     {url === '/' && (usage?.ai_paused || usage?.daily_limit_reached) && <div class="banner" role="status"><div>{usage.ai_paused ? s.pauseBanner : s.aiDailyReached}{usage.pause_reason && <small>{s.pauseReason}: {s.errors[usage.pause_reason] ?? usage.pause_reason}</small>}</div>{usage.ai_paused && <button class="text-button" disabled={resume.busy} onClick={() => { if (confirm(s.confirmResume)) void resume.run(async () => { await api('/api/settings/ai/resume', 'POST'); changed(); }); }}>{s.aiResume}</button>}</div>}
+    {url === '/' && failedItems > 0 && <div class="banner" role="status"><div>{s.failedNotice(failedItems)}</div><button class="text-button" onClick={() => navigate('/failed')}>{s.showFailed}</button></div>}
     <ErrorMessage error={reader.error || metadataError || resume.error} />
     {isTags && <><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}</>}
     {isLists && <><div class="rows">{lists.map(list => <div class="list-row" key={list.id}><a class="collection-row" href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }} onContextMenu={e => { e.preventDefault(); setEditing(list); }}><div><span>{list.icon} {list.name}</span><small class="list-description">{list.description}</small></div><span class="muted">{list.count} ›</span></a><button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button></div>)}</div><p class="muted">{s.listHint}</p></>}
     {!isLists && !isTags && <><div class="item-list">{items.map(item => <ItemCard key={item.id} item={item} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />)}</div>
       {(loading || !loaded) && !reader.error && <p class="empty" role="status">{s.loading}</p>}
-      {loaded && !items.length && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isSearch ? search.trim() ? s.noResults : s.searchStart : s.empty}</p>{!isSearch && <p class="muted">{s.emptyHint}</p>}</div>}
+      {loaded && !items.length && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isFailed ? s.noFailedItems : isSearch ? search.trim() ? s.noResults : s.searchStart : s.empty}</p>{!isSearch && !isFailed && <p class="muted">{s.emptyHint}</p>}</div>}
       {next && <div ref={sentinel} class="load-more"><button disabled={loading} onClick={() => void load(next)}>{loading ? s.loading : s.loadMore}</button></div>}
       {loaded && items.length > 0 && !next && <p class="list-end">{s.end}</p>}
     </>}

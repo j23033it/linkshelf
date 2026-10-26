@@ -56,7 +56,7 @@ export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | 
 export type Item = CardItem & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
   quoted_content: { post_id: string; url: string; author: { name: string; screen_name: string }; text: string }[];
   thread_partial: boolean; lists: ListRef[]; published_at: number | null; tags_manual: boolean; lists_manual: boolean };
-export type Usage = { ai_paused: boolean; pause_reason: string | null; daily_limit_reached: boolean };
+export type Usage = { ai_paused: boolean; pause_reason: string | null; daily_limit_reached: boolean; failed_items?: number };
 export const date = (value: number, full = false) => new Date(value).toLocaleDateString('ja-JP', full ? { year: 'numeric', month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric' });
 export function safeUrl(value: string) { try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } }
 export function domain(value: string) { try { return new URL(value).hostname; } catch { return ''; } }
