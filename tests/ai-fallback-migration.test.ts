@@ -35,6 +35,6 @@ describe('0008 AI fallback migration', () => {
     await db.prepare('DELETE FROM settings').run();
     await db.prepare('INSERT INTO settings(id) VALUES(1)').run();
     expect(await db.prepare('SELECT ai_provider,ai_model,ai_fallback_provider,ai_fallback_model FROM settings').first())
-      .toEqual({ ai_provider: 'google', ai_model: DEFAULT_MODELS.google, ai_fallback_provider: 'engy', ai_fallback_model: DEFAULT_MODELS.engy });
+      .toEqual({ ai_provider: 'google', ai_model: 'gemini-2.5-flash-lite', ai_fallback_provider: 'engy', ai_fallback_model: DEFAULT_MODELS.engy });
   });
 });

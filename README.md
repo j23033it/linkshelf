@@ -349,7 +349,7 @@ prices, pause/counters and FxTwitter cooldown. It adds independent fallback fiel
 Migrations 0001–0007 are unchanged. Production currently needs both 0007 and 0008;
 application remains the parent's authorized deployment step.
 
-New setups default to primary Google `gemini-2.5-flash-lite` and fallback engy
+New setups default to primary Google `gemini-3.5-flash-lite` and fallback engy
 `deepseek-v4.1-flash-1017`; keys start unset. Either slot can select OpenAI, Google,
 DeepSeek or engy; fallback may be disabled. Google free-tier content may be used
 for service improvement; its notice is shown beside the provider selector.

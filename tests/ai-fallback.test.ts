@@ -185,7 +185,7 @@ describe('primary/fallback AI admission and bounded execution', () => {
     expect(await env.DB.prepare('SELECT ai_call_count FROM items WHERE id=?').bind(id).first('ai_call_count')).toBe(1);
   });
   it('requires a second cost reservation and counts unserved primary 429 if the budget rejects fallback', async () => {
-    await env.DB.prepare('UPDATE settings SET cost_limit_1h=0.0025').run();
+    await env.DB.prepare('UPDATE settings SET cost_limit_1h=0.006').run();
     const id = await item(), calls = vi.fn<Fetcher>().mockResolvedValue(http(429));
     await processItem(bindings, id, calls);
     expect(calls).toHaveBeenCalledOnce(); expect(await rows()).toHaveLength(1);

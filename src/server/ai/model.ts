@@ -2,13 +2,16 @@ export const PROVIDERS = ['openai', 'google', 'deepseek', 'engy'] as const;
 export type Provider = typeof PROVIDERS[number];
 export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cache_write_per_mtok: number; output_per_mtok: number };
 export const DEFAULT_MODELS: Record<Provider, string> = {
-  openai: 'gpt-6-luna', google: 'gemini-2.5-flash-lite', deepseek: 'deepseek-flash',
+  openai: 'gpt-6-luna', google: 'gemini-3.5-flash-lite', deepseek: 'deepseek-flash',
   engy: 'deepseek-v4.1-flash-1017',
 };
 // USD / million tokens, reviewed 2026-10-26. DeepSeek uses peak pricing.
 export const BUILTIN_PRICES: Record<Provider, Record<string, Price>> = {
   openai: { 'gpt-6-luna': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.125, output_per_mtok: 0.50 } },
-  google: { 'gemini-2.5-flash-lite': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.10, output_per_mtok: 0.40 } },
+  google: {
+    'gemini-3.5-flash-lite': { input_per_mtok: 0.30, cached_input_per_mtok: 0.03, cache_write_per_mtok: 0.30, output_per_mtok: 2.50 },
+    'gemini-2.5-flash-lite': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.10, output_per_mtok: 0.40 },
+  },
   deepseek: { 'deepseek-flash': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
   engy: { 'deepseek-v4.1-flash-1017': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
 };
