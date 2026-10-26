@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>linkshelf</title><link rel="stylesheet" href="style.css"></head>
+<body data-title="optionsTitle"><main>
+  <h1 data-i18n="optionsTitle"></h1>
+  <form id="settings">
+    <label for="target" data-i18n="targetLabel"></label>
+    <select id="target" disabled><option value="production" data-i18n="productionLabel"></option><option value="local" data-i18n="localLabel"></option></select>
+    <p id="origin"></p>
+    <label for="token" data-i18n="tokenLabel"></label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-help token-warning" disabled>
+    <p id="token-help" data-i18n="tokenHelp"></p>
+    <p class="note" id="token-warning" data-i18n="tokenWarning"></p>
+    <p class="note" data-i18n="localHelp"></p>
+    <button id="save" type="submit" data-i18n="saveSettings" disabled></button>
+  </form>
+  <p id="result" role="status" aria-live="polite"></p>
+  <a id="app-settings" target="_blank" rel="noopener noreferrer" data-i18n="openAppSettings"></a>
+</main><script type="module" src="options.js"></script></body>
+</html>

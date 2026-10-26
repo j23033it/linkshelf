@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "linkshelf",
+  "description": "__MSG_appDescription__",
+  "version": "0.1.0",
+  "default_locale": "ja",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["https://linkshelf.0030514.xyz/*"],
+  "optional_host_permissions": ["http://localhost:5173/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "__MSG_saveCommand__", "default_popup": "popup.html", "default_icon": "icons/icon-192.png" },
+  "icons": { "128": "icons/icon-192.png" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "commands": { "save-current-tab": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "__MSG_saveCommand__" } },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'" }
+}

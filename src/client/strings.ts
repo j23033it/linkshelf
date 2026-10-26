@@ -21,7 +21,7 @@ export const strings = {
   classificationHint: 'タグとリストは AI が付けます。修正はアイテムの詳細画面の … から行えます。',
   duplicate: '保存済みです。', openExisting: '保存済みのアイテムを開く', url: 'URL', urlPlaceholder: 'https://…', saveHint: '保存後に本文を取得し、AI が要約・分類します。',
   export: 'データの書き出し', exportJson: 'すべてのアイテムを JSON で書き出す', exportHint: '本文・要約・タグ・リストを含みます。認証情報は含みません。',
-  iosGuide: 'iOS ショートカットの設定手順', mcpGuide: 'Codex への MCP 登録手順', guidesPending: '連携機能は今後の段階で提供します。手順には現在の対応状況を記載しています。',
+  iosGuide: 'iOS ショートカットの設定手順', mcpGuide: 'Codex への MCP 登録手順', guidesPending: 'Chrome 拡張は配布フォルダの README に従って導入してください。',
   confirmAiTest: '保存済みの設定で AI 接続をテストしますか？ AI の呼び出し費用が発生します。',
   updateReady: '新しいバージョンがあります。', update: '更新する', offline: 'ネットワークに接続できません。再接続してお試しください。',
   removed: '削除しました。', notFound: 'ページが見つかりませんでした。',

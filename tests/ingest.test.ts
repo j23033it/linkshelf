@@ -70,6 +70,29 @@ describe('ingestion authentication, D1 uniqueness and background retrieval', () 
     expect(repeat.response.status).toBe(200); await waitOnExecutionContext(repeat.ctx);
     expect(await stored(id)).toMatchObject({ source: 'extension', fetch_attempts: 0 });
   });
+  it('accepts an extension Origin with Bearer, returns duplicates, and still rejects missing/wrong-purpose tokens', async () => {
+    const extensionOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+    const token = await bearer('extension'), mcp = await bearer('mcp');
+    const body = { url: 'https://example.com/from-extension' };
+    const first = await request('/api/ingest', { origin: extensionOrigin, bearer: token, body });
+    expect(first.response.status).toBe(201);
+    const saved = await first.response.json() as Saved;
+    await waitOnExecutionContext(first.ctx);
+    const repeat = await request('/api/ingest', { origin: extensionOrigin, bearer: token, body });
+    expect(repeat.response.status).toBe(200);
+    expect(await repeat.response.json()).toMatchObject({ id: saved.id, duplicate: true });
+    await waitOnExecutionContext(repeat.ctx);
+    expect(first.response.headers.has('Access-Control-Allow-Origin')).toBe(false);
+    // The host-permitted service worker does not need CORS. Do not enable arbitrary web origins.
+    for (const [credential, expected] of [[undefined, 401], [randomToken(), 401], [mcp, 403]] as const) {
+      const result = await request('/api/ingest', { origin: extensionOrigin, bearer: credential, body });
+      expect(result.response.status).toBe(expected);
+      expect(await result.response.json()).toMatchObject({ error: expected === 401 ? 'unauthorized' : 'token_scope_forbidden' });
+      await waitOnExecutionContext(result.ctx);
+    }
+    expect(jobs.send).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it('preserves a successful save and pending backlog when queue sending fails', async () => {
     jobs.send.mockRejectedValueOnce(new Error('queue unavailable'));
     const { response, ctx } = await request('/api/ingest', { bearer: await bearer('ios'), body: { url: 'https://example.com/lost-send' } });

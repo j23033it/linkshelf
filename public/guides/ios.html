@@ -15,7 +15,8 @@
   h2 { font-size: 17px; margin: 28px 0 8px; }
   p, li { overflow-wrap: anywhere; }
   .note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; color: var(--muted); font-size: 13px; }
-  code { background: var(--card); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-family: ui-monospace, monospace; font-size: 13px; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; overflow: auto; font-size: 13px; }
+  code { font-family: ui-monospace, monospace; }
   a { color: var(--accent); }
   ol, ul { padding-left: 22px; }
   li { margin: 6px 0; }
@@ -26,36 +27,62 @@
 <main>
   <a class="back" href="/">← linkshelf に戻る</a>
   <h1>iOS ショートカットの設定手順</h1>
-  <p>iPhone の共有メニューから linkshelf に URL を保存するための手順です。ショートカットは共有シートから呼び出し、linkshelf の保存 API に URL を送ります。</p>
-  <p class="note">この手順は現在の実装（<code>POST /api/ingest</code>）に対応しています。ショートカットは自分専用の端末で作成し、発行したトークンは他人と共有しないでください。</p>
+  <p>Safari や X アプリの共有メニューから、見ている URL を保存します。ショートカットは自分の iPhone で作成します。</p>
+  <p class="note">2026-10-26 確認。最新の iOS は 27 系ですが、Apple のショートカット ユーザガイドは iOS 26 表示でした。以下は同ガイドの名称を基にしています。iOS 27 の実機では未確認のため、表記が違う場合があります。</p>
 
   <h2>1. iPhone 用トークンを発行する</h2>
   <ol>
-    <li>linkshelf の「設定」→「連携用 API トークン」を開きます。</li>
+    <li>linkshelf にログインし、<a href="/settings">「設定」</a>→「連携用 API トークン」を開きます。</li>
     <li>「iPhone 用」の「発行」を押し、表示されたトークンをコピーします。トークンは一度しか表示されません。</li>
   </ol>
+  <p class="note">トークンはショートカット内に平文で保存されます。iCloud 同期を有効にしていると他の端末にも同期されます。ショートカットを他人に共有するとトークンも渡るので、共有しないでください。漏れた場合は「iPhone 用」を再発行し、古いトークンを無効にします。</p>
 
   <h2>2. ショートカットを作る</h2>
   <ol>
-    <li>iPhone の「ショートカット」アプリで新しいショートカットを作ります。</li>
-    <li>共有シートに表示する設定をオンにし、入力の種類を「URL」にします。</li>
-    <li>「URL の内容を取得」アクションを追加します。<br>
-      URL：<code>https://linkshelf.0030514.xyz/api/ingest</code><br>
-      方法：<code>POST</code><br>
-      本文：JSON <code>{"url": "ショートカットの入力"}</code><br>
-      ヘッダー：<code>Authorization: Bearer 発行したトークン</code>、<code>Content-Type: application/json</code>
-    </li>
-    <li>アクションの「入力」には、共有シートから渡された URL を指定します。</li>
-    <li>ショートカットの名前を「linkshelf に保存」などにします。</li>
+    <li>「ショートカット」App で「＋」を押し、名前を「linkshelf に保存」にします。</li>
+    <li>エディタの「詳細」（情報ボタン）を開き、「共有シートに表示」をオンにして「完了」を押します。</li>
+    <li>先頭にできた入力欄の「すべて」（または現在の入力の種類）を押し、「URL」と「テキスト」だけをオンにします。入力がないときは「続ける」を「停止して応答」にし、「URL を共有してください」と入力します。</li>
+    <li>「テキスト」アクションを追加し、欄に変数「ショートカットの入力」を挿入します。文字として打ち込まず、変数の選択から挿入してください。URL と共有テキストを、送信するテキストに揃えます。</li>
+    <li>「URL」アクションを追加し、<code>https://linkshelf.0030514.xyz/api/ingest</code> を入力します。</li>
+    <li>「URLの内容を取得」アクションを追加し、対象を直前の「URL」にします。「表示を増やす」を開き、「方法」を <code>POST</code> にします。</li>
+    <li>「ヘッダ」に、キー <code>Authorization</code>、値 <code>Bearer 発行したトークン</code> を追加します。<code>Bearer</code> の後に半角スペースを 1 つ置きます。<code>Content-Type</code> に <code>application/json</code> も指定します。</li>
+    <li>「本文を要求」で <code>JSON</code> を選び、テキスト型の項目を 1 つ追加します。キーは <code>text</code>、値には手順 4 の「テキスト」の出力を変数として挿入します。「URL」や「URLの内容を取得」の出力を選ばないでください。</li>
   </ol>
+  <pre><code>POST https://linkshelf.0030514.xyz/api/ingest
+Authorization: Bearer （発行したトークン）
+Content-Type: application/json
 
-  <h2>3. 使う</h2>
+{"text": "（共有シートから受け取ったテキスト）"}</code></pre>
+  <p>X は URL を含む文章を渡すことがあります。<code>text</code> で送ると、その中の最初の HTTP(S) URL が使われます。URL だけを送る場合は <code>{"url": "…"}</code> も使えます。JSON 全体を文字として貼るのではなく、上のキーと変数を項目として設定します。</p>
+
+  <h2>3. 結果を通知する</h2>
+  <p>「URLの内容を取得」の出力は JSON の辞書です。「辞書の値を取得」と「もし」（「次の場合」と表示される場合もあります）で次の順に分岐し、各分岐に「通知を表示」を置きます。</p>
+  <p><code>ok</code> と <code>duplicate</code> は、比較する変数の種類を<strong>「テキスト」</strong>に揃えます。「もし」の入力欄をタップし、対象の「辞書の値を取得」の出力を変数として選びます。その変数をタップして変数エディタを開き、「種類」の行から「テキスト」を選びます。続いて「条件」をタップして<strong>「次と等しい」</strong>を選び、比較欄に下記の値を半角・小文字で入力します。引用符は付けません。</p>
+  <p>同じ値を <code>true</code> と <code>1</code> のどちらでも判定するには、「もし」の追加ボタン（＋）→「条件」で条件をもう 1 つ追加します。両方とも同じ変数を入力にして種類を「テキスト」に揃え、「次と等しい」の比較欄をそれぞれ <code>true</code>、<code>1</code> にします。「任意」または「すべて」の欄は<strong>「任意」</strong>にします。<code>false</code> と <code>0</code> の比較も同じ操作です。</p>
   <ol>
-    <li>Safari や X アプリの共有メニューから「linkshelf に保存」を選びます。</li>
-    <li>保存が終わると、本文の取得と AI の要約がバックグラウンドで始まります。完了まではホームに「要約待ち」と表示されます。</li>
-    <li>同じ URL を保存した場合は重複せず、既存のアイテムがそのまま残ります。</li>
+    <li>「辞書の値を取得」で、<strong>「URLの内容を取得」の出力</strong>からキー <code>error</code> を取得します。「もし」で「値がある」場合に「通知を表示」へ「保存失敗：」とその値を入れます。</li>
+    <li>「その他の場合」に、同じ通信の出力からキー <code>ok</code> を取得するアクションを置きます。「もし」で、その出力をテキストとして <code>true</code> または <code>1</code> と比較します。この「もし」の「その他の場合」には「応答を確認できません。本体を確認してください」と通知を置きます。</li>
+    <li><code>ok</code> の条件に一致した分岐に、同じ通信の出力からキー <code>duplicate</code> を取得するアクションを置きます。「もし」で、その出力をテキストとして <code>true</code> または <code>1</code> と比較し、一致した分岐で「保存済みです」と通知します。</li>
+    <li><code>duplicate</code> の「その他の場合」に、もう 1 つ「もし」を置きます。入力には<strong>手順 3 で取得した <code>duplicate</code> の値</strong>を選び、テキストとして <code>false</code> または <code>0</code> と比較します。一致した分岐で「保存しました」、その「その他の場合」で「応答を確認できません。本体を確認してください」と通知します。値が空や想定外のときは成功としません。</li>
   </ol>
-  <p class="note">本文を取得できないページや X のポスト以外の URL も保存できます。その場合は詳細画面に「本文未取得」と表示されます。</p>
+  <p>入れ子の「もし」は、それぞれの「その他の場合」と終了マーカーの間に置きます。<code>duplicate</code> の判定全体が <code>ok</code> の一致した分岐に入り、<code>ok</code> の判定全体が <code>error</code> の「その他の場合」に入る構成です。</p>
+  <p>辞書を選ぶ際は、いずれも<strong>元の「URLの内容を取得」の出力</strong>を指定します。直前の <code>error</code> や <code>ok</code> の値を辞書に指定しないでください。</p>
+  <ul>
+    <li>新規：HTTP <code>201</code>、<code>ok: true</code>、<code>duplicate: false</code>。</li>
+    <li>重複：HTTP <code>200</code>、<code>ok: true</code>、<code>duplicate: true</code>。保存件数は増えません。</li>
+    <li>失敗：HTTP <code>4xx / 5xx</code> と <code>error</code>。<code>unauthorized</code> はトークンを、<code>token_scope_forbidden</code> は「iPhone 用」かを、<code>invalid_url</code> は共有内容を確認します。</li>
+  </ul>
+  <p class="note">この手順では HTTP ステータスを直接取得せず、応答の JSON で見分けます。通信や HTTP エラーでアクション自体が停止する場合は、後続の通知が出ません。ショートカット App のエラーを確認してください。変数の種類の変更・テキストの比較・複数条件の設定は Apple 公式ガイドに基づきますが、iOS 27 での真偽値からテキストへの変換結果・条件欄の表示・エラー時の停止と通知は実機未確認です。応答を確認できない場合は本体の一覧を確認します。自動の繰り返し・再試行は追加しません。</p>
+
+  <h2>4. 使う・確認する</h2>
+  <ol>
+    <li>Safari のページ、または X のポストで共有ボタンを押し、共有シートを下にスクロールして「linkshelf に保存」を選びます。通信先への接続を求められたら、<code>linkshelf.0030514.xyz</code> であることを確認して許可します。</li>
+    <li>通知と本体の一覧で保存を確認します。同じ URL をもう一度共有すると「保存済みです」になります。</li>
+    <li>ショートカットが出ない場合は「共有シートに表示」と入力の種類を確認します。エラー通知が出ない場合は App で開き、通信アクションの結果や通知の許可を確認します。</li>
+  </ol>
+  <p class="note">保存成功は本文取得・AI 要約の完了を意味しません。通信失敗でも保存済みの場合があるため、再実行前に本体で確認してください。AI の設定がない場合、AI は呼ばれません。</p>
+  <h2>確認した公式資料</h2>
+  <p>Apple「ショートカット ユーザガイド」（2026-10-26）：<a href="https://support.apple.com/ja-jp/guide/shortcuts/apd163eb9f95/ios">共有シートへの表示</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apd8195f96d6/ios">入力の種類</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apd58d46713f/ios">POST と JSON の送信</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apdf01294032/ios">辞書の値を取得</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apd83dcd1b51/ios">条件分岐</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apda36b9018b/ios">変数の種類の変更</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apd2175adcab/ios">通知を表示</a>・<a href="https://support.apple.com/ja-jp/guide/shortcuts/apdb3a4240b0/ios">iCloud 同期</a>。OS の最新版は<a href="https://support.apple.com/ja-jp/100100">Apple のセキュリティリリース</a>で確認しました。</p>
 </main>
 </body>
 </html>

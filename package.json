@@ -14,7 +14,8 @@
     "check": "wrangler deploy --dry-run",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "types": "wrangler types",
-    "icons": "node scripts/generate-icons.mjs"
+    "icons": "node scripts/generate-icons.mjs",
+    "extension:zip": "node scripts/zip-extension.mjs"
   },
   "dependencies": {
     "@simplewebauthn/browser": "^14.0.0",

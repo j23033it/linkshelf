@@ -1,8 +1,8 @@
 # linkshelf
 
-Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–5 provide authentication,
+Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–6 provide authentication,
 URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls, and the bookmark,
-search, settings, login and PC screens, plus an authenticated MCP server. The Chrome extension remains for a later stage.
+search, settings, login and PC screens, an authenticated MCP server, a Chrome extension and an iOS Shortcut guide.
 
 ## Local development (Node 24)
 
@@ -59,6 +59,27 @@ changes. `npm run icons` regenerates the temporary PNG icons from `public/icon.s
 `build` stamps the service worker with a hash of the built shell and worker template,
 so each changed shell gets a new cache. The service worker is registered only in production
 builds and caches public HTML/JS/CSS/icons, never `/api` or `/mcp` responses.
+
+## Stage 6: Chrome extension and iPhone sharing
+
+Load [`extension/`](extension/README.md) as an unpacked Manifest V3 extension; no build or
+extra package is needed. Issue a **Chrome extension** token in `/settings`, paste it
+into the extension options and save. Toolbar clicks save the active HTTP(S) tab with
+a popup; `Alt+Shift+S` uses only the badge. Change the key at
+`chrome://extensions/shortcuts`. Badges: saved `✓`, duplicate `=`, error `!`, cleared
+after four seconds. Duplicate popups link to the existing item.
+
+Required permissions are `activeTab`, `storage` and the production host only.
+The optional localhost permission is requested only when saving local-development
+settings. Destinations are fixed to production or `http://localhost:5173`, with
+separate plaintext tokens in `chrome.storage.local` (never sync). Pending saves are
+coalesced; requests time out after 15 seconds and are never automatically retried.
+`npm run extension:zip` packages an allowlist into ignored `dist/extension/`.
+
+The [iPhone guide](public/guides/ios.html), available at `/guides/ios.html`, describes
+share-sheet URL/text input, issuing an **iPhone** token, JSON POST, result notifications
+and plaintext/iCloud/sharing risks. Apple sources and the iOS 27 verification limits
+are recorded there. Design and validation: [`docs/stage6-implementation.md`](docs/stage6-implementation.md).
 
 Tests run in workerd with an isolated local D1, applying the real SQL migrations.
 They test setup gating, WebAuthn challenge lifecycle, session issuance/refresh/revocation,
