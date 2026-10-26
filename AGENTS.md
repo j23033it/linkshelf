@@ -11,7 +11,7 @@ karakeep の置き換えとして作る、自分専用のブックマーク Web 
 
 ## 守ること
 
-- **デプロイ前に必ずユーザーに確認する。** 本番への反映（`wrangler deploy`、`main` への push による自動デプロイ、インデックスページ `C:/Users/taiki/Documents/Personal Lab` の更新を含む）は、ユーザーの了承なしに行わない。ユーザーから伝えたいことがある
+- **デプロイ前に必ずユーザーに確認する。** 本番への反映（`wrangler deploy`、`main` への push による自動デプロイ、インデックスページ `C:/Users/taiki/Documents/Personal Lab` の更新を含む）は、ユーザーの了承なしに行わない。デプロイ先はユーザー指定のドメイン `linkshelf.0030514.xyz`（Cloudflare のカスタムドメイン）
 - GitHub リポジトリの作成や push など外部への操作も、事前にユーザーに確認する
 - `migration/data/` には karakeep のエクスポート（個人データ）がある。git に入れない（`.gitignore` 済み）。中の HTML は第三者由来なので、そのまま画面に埋め込まない
 - Secret（`SETUP_SECRET`、API キー暗号化の鍵など）の値をリポジトリやドキュメントに書かない

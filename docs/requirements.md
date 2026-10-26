@@ -5,7 +5,7 @@
 
 ## 0. 開発の進め方
 
-- **デプロイ（`wrangler deploy` など本番環境への反映）の前に、必ずユーザーに一度確認する。** ユーザーから伝えたいことがあるため、確認なしにデプロイしない
+- **デプロイ（`wrangler deploy` など本番環境への反映）の前に、必ずユーザーに一度確認する。** 確認なしにデプロイしない。デプロイ先はユーザー指定のドメイン `linkshelf.0030514.xyz`（10 章）
 - ユーザーは音声入力で指示するため、誤字・誤変換は文脈から推測して対応する
 
 ## 1. 目的
@@ -270,7 +270,8 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 元の保存日時（`createdAt`）を `created_at` として引き継ぎ、ホームの並び順を保つ
 - karakeep のタグは残し、新しいアプリの最初のタグ一覧として使う（F-24 の「既存タグを優先」の土台になる）
 - 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す。初回処理は 1 日の件数の上限と費用の上限を適用せず一気に処理する（約 200 件）。移行が終わったら通常の上限（1 日 100 件、費用の上限）に戻る
-- 取り込み後に件数と重複を確認し、`requeuePending` を最大 100 件ずつ呼んでキューへ送る。移行スクリプト内で AI を直接呼び出さない
+- 取り込み後に件数・重複・全タグとリスト所属・保存日時を確認する。ログイン済みの設定画面から管理API `POST /api/settings/ai/migration/requeue` を呼び、移行分だけを `requeuePending` で最大25件ずつキューへ送る。完全一致Originが必須で、全セッション共通60秒に1回、`limit` は1〜25の整数。停止理由は解除しない。Cronは従来どおり最大100件。同時実行2を維持し、手動送信は60秒以上空ける。スクリプト/API内で本文取得やAIを直接呼ばない
+- `migration/import-karakeep.ts` が展開済みJSONからdry-runまたは分割SQLを生成する。出力は `migration/data/` 配下のみ。新規行は両retryableフラグを0にして入り、全所属の挿入後に解放する。再実行しても既存の本文・AI状態を上書きしない。検証・バックアップ・本番の承認後の手順は `migration/README.md` を参照。FTS5を含む全体exportは非対応のため、通常テーブルごとのexportとmigrationを退避し、FTSは復元時に再構築する
 
 ### 8.2 受け取ったエクスポートの内容（karakeep-data-2026-10-26.zip）
 
@@ -288,8 +289,8 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | 項目 | 扱い |
 |---|---|
 | URL | `content.url` を使い、F-05 の正規化（`?s=12` などの除去）をして重複を除く |
-| 種別 | x.com / twitter.com は `x`、それ以外は `web` |
-| 本文（X） | 取り込み時に FxTwitter で取り直す（セルフスレッド・引用を取るため）。失敗したら karakeep の `content.description` を本文の代わりにする |
+| 種別 | F-05と同じ `src/shared/url.ts` で判定する。対応するXポストURLは `x`、それ以外は `web` |
+| 本文（X） | `content.description` をテキスト化して仮の `content_text` に保持し、`fetch_status=pending` とする。取り込み後にキューでFxTwitter等から取り直す。成功時は置換、最終失敗時は説明文があれば `fetch_status=done,fetch_error=karakeep_description_fallback,thread_partial=1` としてAIへ渡す。説明文がなければ失敗状態を残す |
 | 本文（Web） | karakeep の `content.htmlContent` からテキストだけを取り出して使う（HTML はそのまま表示しない。第三者の HTML のため）。空なら取り込み時に取り直す |
 | 元タイトル | `content.title`（なければ `title`）を `source_title` にする |
 | 投稿者 | `content.author` |
@@ -298,6 +299,9 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | テキスト 1 件 | 取り込まない。本文は `migration/data/excluded-text-bookmark.md` に残してある（git 管理外） |
 | 画像などの保存ファイル（assets） | 取り込まない。zip は手元にバックアップとして残す |
 | `source` | `karakeep` |
+| AI状態 | `status=pending,ai_runs=0`。初回だけアプリの件数・費用制限を免除し、429・使用量不明停止は維持する |
+
+実装・ローカル検証: `docs/stage7-implementation.md`。正規化後のリンク200件（X175・Web25）、重複0件、タグ所属366件・リスト所属5件。Web本文25件、Xの仮本文172件。SQLの再実行と元保存日時の全件照合で不一致0件を確認する。
 
 ## 9. 未決事項
 
