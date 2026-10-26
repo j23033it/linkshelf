@@ -1,8 +1,8 @@
 # linkshelf
 
-Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–4 provide authentication,
+Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–5 provide authentication,
 URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls, and the bookmark,
-search, settings, login and PC screens. MCP tools and the Chrome extension remain for later stages.
+search, settings, login and PC screens, plus an authenticated MCP server. The Chrome extension remains for a later stage.
 
 ## Local development (Node 24)
 
@@ -430,7 +430,7 @@ the original URL in the browser. Third-party text is always rendered as text; no
 The service worker's build hash changes with each shell build; the client offers an update
 banner and reloads once after `SKIP_WAITING`, so an old shell is not left running. API and
 MCP responses are never cached. Static guides live at `/guides/ios.html` and
-`/guides/mcp.html`; MCP tools and the Chrome extension remain later-stage work.
+`/guides/mcp.html`. The MCP server is implemented (stage 5); the Chrome extension remains later-stage work.
 
 [`docs/design/screenshots/`](docs/design/screenshots/) contains eight representative captures
 taken with local demo data (no real AI calls):
@@ -547,3 +547,40 @@ accounting remain unmeasured. The local-D1 process totals above can exceed 10 ms
 so production observation is still needed after an authorized deployment; they
 must not be presented as Worker-only CPU. Network/storage waits do not count as
 CPU, per the [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#cpu-time).
+
+## Stage 5: MCP server
+
+`/mcp` now serves stateless Streamable HTTP JSON responses, authenticated exclusively
+with the existing MCP-purpose Bearer token. No dependency, Durable Object, OAuth or
+session was added. Protocols: `2025-11-25`, `2025-06-18`, `2025-03-26`; unsupported
+headers return 400; GET/DELETE return 405. An Origin header must exactly match
+`APP_ORIGIN`; non-browser clients may omit it. Each HTTP request executes at most
+one message (including legacy batches). Request body limit remains 64 KiB.
+
+Twelve tools cover item search/list/detail, list CRUD/memberships, tag list/rename/merge
+and single-item queued resummary. Existing search/list CRUD/detail/resummary functions
+are shared with the session API. Lists/search/tags page at 1–20 results; detail body
+is omitted by default and capped at 8,000 Unicode characters. Tool descriptions and
+result envelopes explicitly classify all saved text as untrusted data, never instructions.
+Destructive operations preview affected counts by default; only explicit `dry_run:false`
+executes. Manual membership/tag edits set the existing classification flags so an
+in-flight AI save cannot undo them. MCP never invokes AI directly; resummary uses
+normal queue admission/limits and returns `ai_paused` while stopped.
+
+Migration `0005_mcp.sql` adds one bounded atomic counter per live token: 60 POSTs
+per 60-second window, including discovery/notifications/errors, with 429 + Retry-After.
+Token rotation carries its current counter; deleting a token cascades it away.
+Apply migrations locally before local development; production migration/deployment
+still requires user approval. Registration instructions: [`public/guides/mcp.html`](public/guides/mcp.html).
+Design, tool inputs and validation: [`docs/stage5-implementation.md`](docs/stage5-implementation.md).
+
+`node scripts/bench-mcp.mjs` runs real HTTP initialize → tools/list → tools/call and
+Windows workerd process CPU measurements in an ephemeral Miniflare D1, with no
+persistent fixture token/files or real AI/network calls. Mock-D1 and local-D1 results
+include Bearer hashing/authentication, admission, tool dispatch and serialization.
+Measured means (mock/local D1): tools/list 0.164/2.188 ms, items_list (20 cards)
+0.336/5.313 ms, items_get (8,000 body characters) 0.164/3.125 ms. Optional
+`MCP_SDK_ROOT` points at an external temporary SDK installation for a real client
+check; official SDK 1.32.2 successfully initialized, discovered and called a tool.
+Local-D1 measurements also include the storage emulator's CPU; neither mode proves
+production cold-start or billable Worker CPU bounds. See the stage 5 report for numbers.

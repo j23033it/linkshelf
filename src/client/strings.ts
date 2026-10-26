@@ -41,6 +41,7 @@ export const strings = {
   confirmLogoutAll: 'すべてのデバイスからログアウトしますか？',
   saved: '保存しました。', passkeyAdded: 'パスキーを追加しました。', passkeyRemoved: 'パスキーを削除しました。',
   error: '処理できませんでした。もう一度お試しください。',
+  fetchErrorFallback: '本文を取得できませんでした。', aiErrorFallback: '要約できませんでした。',
   aiSettings: 'AI の設定', aiProvider: 'AI サービス', aiModel: 'モデル', aiDaily: '1 日の処理件数の上限（日本時間）',
   aiGoogleUnverified: 'Google は未検証です。接続先と認証方式は、本番の準備時に確認が必要です。',
   aiHourLimit: '直近 1 時間の費用上限（USD）', aiDayLimit: '直近 24 時間の費用上限（USD）', saveAiSettings: 'AI の設定を保存',

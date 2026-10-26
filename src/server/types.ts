@@ -33,5 +33,5 @@ export interface Passkey {
   last_used_at: number | null;
 }
 
-export type AppEnv = { Bindings: Bindings; Variables: { session: Session; tokenPurpose: TokenPurpose } };
+export type AppEnv = { Bindings: Bindings; Variables: { session: Session; tokenPurpose: TokenPurpose; tokenId: string } };
 export type TokenPurpose = 'ios' | 'extension' | 'mcp';

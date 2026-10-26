@@ -9,13 +9,18 @@ export const itemFields = `i.id,i.url,i.canonical_url,i.kind,i.source_title,i.au
   i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual`;
 const tagsSql = `(SELECT json_group_array(json_object('id',t.id,'name',t.name)) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)`;
 const listsSql = `(SELECT json_group_array(json_object('id',l.id,'name',l.name,'icon',l.icon,'added_by',li.added_by)) FROM list_items li JOIN lists l ON l.id=li.list_id WHERE li.item_id=i.id)`;
-export function decodeItem(row: Record<string, unknown>) {
+export function decodeItem(row: Record<string, unknown>): Record<string, unknown> {
   return { ...row, thread_partial: !!row.thread_partial, tags_manual: !!row.tags_manual, lists_manual: !!row.lists_manual,
     ...Object.fromEntries(['quoted_content', 'thread_post_ids', 'image_urls', 'tags', 'lists'].map(key => [key, JSON.parse(String(row[key] ?? '[]'))])),
     detail_summary: row.detail_summary ? JSON.parse(String(row.detail_summary)) : null };
 }
-export async function detail(db: D1Database, id: string) {
-  const row = await db.prepare(`SELECT ${itemFields},${tagsSql} AS tags,${listsSql} AS lists FROM items i WHERE i.id=?`).bind(id).first();
+export async function detail(db: D1Database, id: string, bodyLimit?: number) {
+  // MCP can request a bounded body without loading quotes or the full text.
+  const fields = bodyLimit === undefined ? itemFields : itemFields
+    .replace('i.content_text', 'substr(i.content_text,1,?) AS content_text,length(i.content_text) AS body_length')
+    .replace('i.quoted_content', 'NULL AS quoted_content');
+  const row = await db.prepare(`SELECT ${fields},${tagsSql} AS tags,${listsSql} AS lists FROM items i WHERE i.id=?`)
+    .bind(...(bodyLimit === undefined ? [id] : [bodyLimit, id])).first();
   return row ? decodeItem(row) : null;
 }
 
@@ -34,26 +39,34 @@ function searchConditions(query: string, values: (string | number)[]) {
     return `(${fields.map(field => `i.${field} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
   });
 }
-libraryRoutes.get('/items', async c => {
-  const q = c.req.query('q') ?? '', tag = c.req.query('tag'), list = c.req.query('list');
-  if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) return c.json({ error: 'invalid_search' }, 400);
+export class LibraryError extends Error {
+  constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message); }
+}
+export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; cursor?: string; limit?: number } = {}) {
+  const { q = '', tag, list, cursor, limit = 20 } = options;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new LibraryError('invalid_limit');
+  if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) throw new LibraryError('invalid_search');
   const values: (string | number)[] = [], where = searchConditions(q, values);
   if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
   if (list !== undefined) { where.push('i.id IN (SELECT li.item_id FROM list_items li WHERE li.list_id=?)'); values.push(list); }
-  const cursor = c.req.query('cursor');
-  if (cursor) {
+  if (cursor !== undefined) {
     let decoded: unknown;
-    try { decoded = JSON.parse(atob(cursor)); } catch { return c.json({ error: 'invalid_cursor' }, 400); }
-    if (!Array.isArray(decoded) || decoded.length !== 2 || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) return c.json({ error: 'invalid_cursor' }, 400);
+    try { decoded = JSON.parse(atob(cursor)); } catch { throw new LibraryError('invalid_cursor'); }
+    if (!Array.isArray(decoded) || decoded.length !== 2 || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) throw new LibraryError('invalid_cursor');
     where.push('(i.created_at,i.id)<(?,?)'); values.push(decoded[0], decoded[1]);
   }
-  const rows = (await c.env.DB.prepare(`SELECT i.id,i.kind,i.title_summary,
+  const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
     i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,${tagsSql} AS tags
-    FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT 21`).bind(...values).all()).results;
-  const page = rows.slice(0, 20), last = page.at(-1);
-  return c.json({ items: page.map(row => ({ ...row, tags: JSON.parse(String(row.tags)) })),
-    next_cursor: rows.length > 20 && last ? btoa(JSON.stringify([last.created_at, last.id])) : null });
+    FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT ${limit + 1}`).bind(...values).all()).results;
+  const page = rows.slice(0, limit), last = page.at(-1);
+  return { items: page.map(row => ({ ...row, tags: JSON.parse(String(row.tags)) })),
+    next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
+}
+libraryRoutes.get('/items', async c => {
+  const { q, tag, list, cursor } = c.req.query();
+  try { return c.json(await listItems(c.env.DB, { q, tag, list, cursor })); }
+  catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.delete('/items/:id', async c => {
   const result = await c.env.DB.prepare('DELETE FROM items WHERE id=?').bind(c.req.param('id')).run();
@@ -90,24 +103,37 @@ libraryRoutes.get('/tags', async c => {
 libraryRoutes.get('/lists', async c => c.json((await c.env.DB.prepare(`SELECT l.*,COUNT(li.item_id) AS count FROM lists l LEFT JOIN list_items li ON li.list_id=l.id GROUP BY l.id ORDER BY l.created_at,l.id`).all()).results));
 const validList = (b: unknown): b is { name: string; icon: string; description: string } => object(b) && Object.keys(b).sort().join(',') === 'description,icon,name'
   && text(b.name, 100) && text(b.icon, 16) && text(b.description, 2000, true);
-libraryRoutes.post('/lists', async c => {
-  const body: unknown = await c.req.json();
-  if (!validList(body)) return c.json({ error: 'invalid_list' }, 400);
+export async function createList(db: D1Database, body: unknown) {
+  if (!validList(body)) throw new LibraryError('invalid_list');
   const id = crypto.randomUUID();
-  const result = await c.env.DB.prepare(`INSERT INTO lists(id,name,icon,description,created_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM lists)<100`)
+  const result = await db.prepare(`INSERT INTO lists(id,name,icon,description,created_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM lists)<100`)
     .bind(id, body.name.trim(), body.icon.trim(), body.description.trim(), Date.now()).run();
-  return result.meta.changes ? c.json({ id }, 201) : c.json({ error: 'list_limit' }, 409);
+  if (!result.meta.changes) throw new LibraryError('list_limit', 409);
+  return { id };
+}
+export async function updateList(db: D1Database, id: string, body: unknown) {
+  if (!validList(body)) throw new LibraryError('invalid_list');
+  const result = await db.prepare('UPDATE lists SET name=?,icon=?,description=? WHERE id=?')
+    .bind(body.name.trim(), body.icon.trim(), body.description.trim(), id).run();
+  if (!result.meta.changes) throw new LibraryError('not_found', 404);
+  return { ok: true };
+}
+export async function deleteList(db: D1Database, id: string) {
+  const result = await db.prepare('DELETE FROM lists WHERE id=?').bind(id).run();
+  if (!result.meta.changes) throw new LibraryError('not_found', 404);
+  return { ok: true };
+}
+libraryRoutes.post('/lists', async c => {
+  try { return c.json(await createList(c.env.DB, await c.req.json()), 201); }
+  catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.put('/lists/:id', async c => {
-  const body: unknown = await c.req.json();
-  if (!validList(body)) return c.json({ error: 'invalid_list' }, 400);
-  const result = await c.env.DB.prepare('UPDATE lists SET name=?,icon=?,description=? WHERE id=?')
-    .bind(body.name.trim(), body.icon.trim(), body.description.trim(), c.req.param('id')).run();
-  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+  try { return c.json(await updateList(c.env.DB, c.req.param('id'), await c.req.json())); }
+  catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.delete('/lists/:id', async c => {
-  const result = await c.env.DB.prepare('DELETE FROM lists WHERE id=?').bind(c.req.param('id')).run();
-  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+  try { return c.json(await deleteList(c.env.DB, c.req.param('id'))); }
+  catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.get('/export', async c => {
   const db = c.env.DB, cursor = c.req.query('cursor');

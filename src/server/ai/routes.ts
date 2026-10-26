@@ -96,19 +96,23 @@ aiRoutes.post('/test', async c => {
 });
 
 export const resummarizeRoutes = new Hono<AppEnv>();
-resummarizeRoutes.post('/:id/resummarize', async c => {
-  const row = await c.env.DB.prepare('SELECT status FROM items WHERE id=?').bind(c.req.param('id')).first<{ status: string }>();
-  if (!row) return c.json({ error: 'not_found' }, 404);
-  if (row.status === 'processing') return c.json({ error: 'ai_busy' }, 409);
-  if (row.status === 'pending') return c.json({ ok: true, status: 'pending' }, 202);
-  const result = await c.env.DB.prepare(`UPDATE items SET status='pending',retry_count=0,error=NULL,ai_claim_id=NULL,ai_started_at=NULL,ai_retryable=1,
+export async function requestResummary(env: AppEnv['Bindings'], id: string) {
+  const row = await env.DB.prepare('SELECT status FROM items WHERE id=?').bind(id).first<{ status: string }>();
+  if (!row) return { error: 'not_found' } as const;
+  if (row.status === 'processing') return { error: 'ai_busy' } as const;
+  if (row.status === 'pending') return { ok: true, status: 'pending' } as const;
+  const result = await env.DB.prepare(`UPDATE items SET status='pending',retry_count=0,error=NULL,ai_claim_id=NULL,ai_started_at=NULL,ai_retryable=1,
     ai_runs=MAX(ai_runs,1),job_enqueued_at=NULL WHERE id=? AND status NOT IN ('processing','pending')
     AND NOT (status='failed' AND ai_retryable=1 AND retry_count>0 AND retry_count<3)`)
-    .bind(c.req.param('id')).run();
+    .bind(id).run();
   if (!result.meta.changes) {
-    const current = await c.env.DB.prepare('SELECT status FROM items WHERE id=?').bind(c.req.param('id')).first<{ status: string }>();
-    return current?.status === 'processing' ? c.json({ error: 'ai_busy' }, 409) : c.json({ ok: true, status: 'pending' }, 202);
+    const current = await env.DB.prepare('SELECT status FROM items WHERE id=?').bind(id).first<{ status: string }>();
+    return current?.status === 'processing' ? { error: 'ai_busy' } as const : { ok: true, status: 'pending' } as const;
   }
-  c.executionCtx.waitUntil(enqueueJob(c.env, { type: 'ai', itemId: c.req.param('id') }));
-  return c.json({ ok: true, status: 'pending' }, 202);
+  await enqueueJob(env, { type: 'ai', itemId: id });
+  return { ok: true, status: 'pending' } as const;
+}
+resummarizeRoutes.post('/:id/resummarize', async c => {
+  const result = await requestResummary(c.env, c.req.param('id'));
+  return c.json(result, 'error' in result ? result.error === 'not_found' ? 404 : 409 : 202);
 });

@@ -9,6 +9,7 @@ import { saveItem, getItem } from './items';
 import { aiRoutes, resummarizeRoutes } from './ai/routes';
 import { consumeJobs, runScheduled } from './jobs';
 import { libraryRoutes } from './library';
+import { mcpHandler } from './mcp';
 import type { Bindings, Job } from './types';
 
 export const app = new Hono<AppEnv>();
@@ -24,6 +25,10 @@ app.use('*', async (c, next) => {
   if (!api) return c.env.ASSETS.fetch(c.req.raw);
   c.header('Cache-Control', 'no-store');
   c.header('X-Content-Type-Options', 'nosniff');
+  // MCP CLI clients omit Origin; browsers must match the configured origin on
+  // every method, including GET, before body parsing or authentication work.
+  if (path === '/mcp' && c.req.header('Origin') !== undefined && c.req.header('Origin') !== c.env.APP_ORIGIN)
+    return c.json({ error: 'origin_forbidden' }, 403);
   if (!publicRoutes.has(`${c.req.method} ${path}`) && !isTokenEndpoint(path)) {
     const session = await readSession(c);
     if (!session) return c.json({ error: 'unauthorized' }, 401);
@@ -60,7 +65,7 @@ app.post('/api/ingest', saveItem);
 app.all('/api/ingest', c => c.json({ error: 'method_not_allowed' }, 405));
 app.post('/api/items', saveItem);
 app.get('/api/items/:id', getItem);
-app.all('/mcp', requireToken(['mcp']), c => c.json({ error: 'not_implemented' }, 501));
+app.all('/mcp', requireToken(['mcp']), mcpHandler);
 app.notFound(c => c.json({ error: 'not_found' }, 404));
 app.onError((error, c) => {
   if (error instanceof HTTPException) return c.json({ error: 'invalid_request' }, error.status);

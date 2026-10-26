@@ -346,13 +346,13 @@ describe('API tokens', () => {
       expect(stored!.token_hash).toBe(await sha256(token));
       expect(stored!.token_hash).not.toBe(token);
       expect((await request('/api/ingest', { method: 'POST', origin: null, bearer: token, body: {} })).status).toBe(purpose === 'mcp' ? 403 : 400);
-      expect((await request('/mcp', { method: 'POST', origin: null, bearer: token })).status).toBe(purpose === 'mcp' ? 501 : 403);
+      expect((await request('/mcp', { method: 'POST', origin: null, bearer: token })).status).toBe(purpose === 'mcp' ? 415 : 403);
       expect((await request('/api/me', { bearer: token })).status).toBe(401);
       const rotation = await request(`/api/tokens/${purpose}`, { method: 'POST', cookie: session.cookie });
       const replacement = await rotation.json() as { token: string };
       expect(replacement.token).not.toBe(token);
       expect((await request(purpose === 'mcp' ? '/mcp' : '/api/ingest', { bearer: token })).status).toBe(401);
-      expect((await request(purpose === 'mcp' ? '/mcp' : '/api/ingest', { bearer: replacement.token })).status).toBe(purpose === 'mcp' ? 501 : 405);
+      expect((await request(purpose === 'mcp' ? '/mcp' : '/api/ingest', { bearer: replacement.token })).status).toBe(405);
       const list = await request('/api/tokens', { cookie: session.cookie });
       const listText = await list.text();
       expect(listText).not.toContain('token_hash'); expect(listText).not.toContain(replacement.token);

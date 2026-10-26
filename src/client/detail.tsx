@@ -4,6 +4,12 @@ import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
 
+export function itemErrorMessage(code: string | null | undefined, phase: 'fetch' | 'ai') {
+  if (!code) return '';
+  const messages = phase === 'fetch' ? s.fetchErrors : s.errors;
+  return Object.hasOwn(messages, code) ? messages[code] : phase === 'fetch' ? s.fetchErrorFallback : s.aiErrorFallback;
+}
+
 function Classification({ item, close, changed, lists }: { item: Item; lists: List[]; close: () => void; changed: () => void }) {
   const [tags, setTags] = useState(item.tags.map(tag => tag.name).join('\n')), [selected, setSelected] = useState(item.lists.map(list => list.id));
   const action = useAction(), tagField = useRef<HTMLTextAreaElement>(null);
@@ -42,8 +48,8 @@ export function Detail({ id, back, navigate, changed, revision, lists }: { id: s
   const iPhone = /iPhone|iPod/u.test(navigator.userAgent);
   const xApp = item?.kind === 'x' && iPhone;
   const link = item ? safeUrl(xApp ? item.canonical_url : item.url) ?? safeUrl(item.canonical_url) : undefined;
-  const fetchNote = item?.fetch_error ? s.fetchErrors[item.fetch_error] : '';
-  const aiNote = item?.error ? s.errors[item.error] ?? item.error : '';
+  const fetchNote = itemErrorMessage(item?.fetch_error, 'fetch');
+  const aiNote = itemErrorMessage(item?.error, 'ai');
   return <article class="detail-pane" ref={pane} tabIndex={-1} aria-label={s.detail}>
     <div class="detail-scroll" ref={scroll}>
       <div class="detail-toolbar"><button class="icon-button detail-back" aria-label={s.back} onClick={back}><Icon name="back" /></button>
@@ -62,7 +68,7 @@ export function Detail({ id, back, navigate, changed, revision, lists }: { id: s
           <div class="chips">{item.tags.map(tag => <a class="chip" key={tag.id} href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}{item.lists.map(list => <a class="chip list-chip" key={list.id} href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }}>{list.icon} {list.name}</a>)}</div>
           {item.url && <p class="source-url"><span class="source-label">{s.originalUrl}</span>{xApp ? item.url : <a href={safeUrl(item.url) ?? undefined} target="_blank" rel="noopener noreferrer">{item.url}</a>}</p>}
           {item.thread_partial && <p class="note">{s.partialThread}</p>}
-          {item.fetch_status === 'failed' ? <p class="note">{fetchNote || s.fetchFailed}{!fetchNote && item.fetch_error && <small>{item.fetch_error}</small>}</p>
+          {item.fetch_status === 'failed' ? <p class="note">{fetchNote || s.fetchFailed}</p>
             : item.fetch_status !== 'done' ? <p class="note">{s.fetching}</p>
             : fetchNote && <p class="note">{fetchNote}</p>}
           {item.status === 'failed' && <p class="note">{s.failed}{aiNote && <small>{aiNote}</small>}</p>}

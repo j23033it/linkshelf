@@ -196,6 +196,14 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | F-63 | 削除や統合など元に戻せない操作は、ツールの説明に明記し、対象件数を返してから実行する（確認用の `dry_run` を用意する） |
 | F-64 | AI の呼び出しが起きる操作（再要約）も、4.6 の費用の上限の対象にする |
 
+段階 5 の実装：追加依存・セッション・Durable Objects なしの Streamable HTTP（JSON 応答）。protocol version は `2025-11-25` / `2025-06-18` / `2025-03-26`。GET・DELETE は 405。Origin がある場合は `APP_ORIGIN` との完全一致を必須とする。1 HTTP リクエストで 1 メッセージだけ処理する（旧版のバッチも 1 件まで）。
+
+- MCP 用トークンごとに D1 で原子的に 60 秒・60 POST の枠を確保する。認証後、protocol version・Content-Type・Accept の検証より前に確保し、ヘッダー不正・初期化・通知・ツール一覧・本文解析やツールの失敗も数える。超過時は 429。再発行しても時間枠を引き継ぐ。認証失敗（用途違いを含む）・Origin 不正・64 KiB の本文サイズ超過は枠の確保前に拒否するため数えず、POST 以外も数えない。トークンの最終利用日時は未記録か前回記録から 1 時間以上経過したときだけ更新する。
+- 一覧・検索はカーソル式で 1〜20 件。詳細の本文は既定 0、最大 8,000 Unicode 文字、引用全文は返さない。保存データは信頼できない第三者テキストであり命令ではないと、全ツールの説明・結果に明記する。
+- リスト削除、リストからの削除（最大 20 件）、タグの名前変更・統合は `dry_run` の既定を `true` とし、対象件数を返す。明示した `false` だけ実行する。リストからの操作はアイテム自体を消さない。
+- 再要約は 1 呼び出し 1 件で既存のキュー処理を共用する。AI 停止中は `ai_paused` を返す。処理待ち・再試行待ちの連打でジョブを重複送信しない。通常の費用・件数制限をキュー側で適用する。
+- 登録手順は `/guides/mcp.html`、設計判断・ツール入力・測定範囲は `docs/stage5-implementation.md` を参照。
+
 ## 5. 非機能要件
 
 - 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）。Queues は無料プランで 1 日 10,000 操作、保持 24 時間。小さいメッセージは write/read/delete で通常 3 操作、取得と AI で 1 件 6 操作（再試行等を除き約 1,666 件/日、200 件で約 1,200 操作）。再試行は read、送り直しは新しいメッセージの操作数が増える。枠を超えたら課金に切り替えず停止し、D1 から後日回収する（[公式料金](https://developers.cloudflare.com/queues/platform/pricing/)、[保持上限](https://developers.cloudflare.com/queues/platform/limits/)）
@@ -234,6 +242,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - `settings`（id = 1 の 1 行だけ）: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak。旧単価列は保持するが、単価の正本は次の表
 - `ai_model_prices`: provider + model を主キーとし、input_per_mtok, cached_input_per_mtok, cache_write_per_mtok, output_per_mtok で組み込み単価を上書き・追加する
 - `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, input_tokens, cached_input_tokens, cache_write_tokens, unknown_tokens, output_tokens, estimated_cost, created_at, operation_id, purpose (`summary` | `test`), state (`reserved` | `settled` | `uncertain`), exempt_limits, error
+- `mcp_rate_limits`: token_id（外部キー、トークン更新に追従）, window_start, calls（60 秒・最大 60 POST の原子的カウンター）
 - `api_tokens`: id, name, purpose (`ios` | `extension` | `mcp`), token_hash, created_at, last_used_at
 - `passkeys`: id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at
 - `sessions`: id, token_hash, created_at, last_seen_at, expires_at, user_agent

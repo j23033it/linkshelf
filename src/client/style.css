@@ -96,6 +96,7 @@ p.muted { margin: 8px 0; line-height: 1.65; }
 .collection-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 12px 0; color: var(--fg); border-bottom: 1px solid var(--line); min-width: 0; }
 .collection-row > div { min-width: 0; overflow-wrap: anywhere; }
 .collection-row small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.collection-row .list-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .collection-row > .muted { white-space: nowrap; }
 .collection-row:last-child { border-bottom: 0; }
 .list-row { display: flex; align-items: center; gap: 5px; border-bottom: 1px solid var(--line); }
