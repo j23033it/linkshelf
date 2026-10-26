@@ -4,6 +4,17 @@ Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1�
 URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls, and the bookmark,
 search, settings, login and PC screens, an authenticated MCP server, a Chrome extension and an iOS Shortcut guide.
 
+## 手元にある本番データのバックアップ（忘れないこと）
+
+2026-10-26、karakeep のデータを取り込む直前に、本番のデータのコピーをこの PC に保存した。
+
+- 場所：`migration/data/production-before-import/`（git には入らない）
+- 中身：その時点の本番データ全部（パスキー、ログイン中のセッション、AI の設定と暗号化した API キー、試しに保存した 2 件、AI の呼び出し記録など）
+- 目的：取り込みで壊れたときに元へ戻すため。取り込みは成功したので、今のところ使っていない
+- 注意：パスキーや暗号化したキーが入っているので、GitHub に上げたり人に渡したりしない
+- 戻し方：`migration/README.md` の「本番への反映」の手順 3（復元）を参照
+- 不要になったらフォルダごと削除してよい
+
 ## Local development (Node 24)
 
 ```powershell
