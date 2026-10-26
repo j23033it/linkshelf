@@ -1,6 +1,7 @@
 import { decodeHTML } from 'entities';
 import { fetchJson, FetchError, type Fetcher } from './http';
 import { MAX_TEXT_LENGTH, type Content, type Quote } from './types';
+import { FxCooldownError } from './x-cooldown';
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -92,7 +93,10 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       if (!saved || saved.id !== postId) throw new FetchError('invalid_response');
       provider = candidate.provider;
       break;
-    } catch (error) { saved = null; errors.push(`${candidate.provider}:${error instanceof FetchError ? error.message : 'request_failed'}`); }
+    } catch (error) {
+      if (error instanceof FxCooldownError) throw error;
+      saved = null; errors.push(`${candidate.provider}:${error instanceof FetchError ? error.message : 'request_failed'}`);
+    }
   }
   if (!saved) throw new FetchError(errors.join(';'));
   const posts = new Map([[saved.id, saved]]);
@@ -123,7 +127,7 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       if (last === cursor) break;
       cursor = last;
       if (count === MAX_THREAD_CALLS - 1) partial = true;
-    } catch { partial = true; break; }
+    } catch (error) { if (error instanceof FxCooldownError) throw error; partial = true; break; }
   }
   // A middle-of-thread save can have missing ancestors even after /2/thread.
   for (let count = 0; count < MAX_ANCESTOR_CALLS; count++) {
@@ -134,7 +138,7 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       const parent = parsePost(json.status, 'fx');
       if (!parent || parent.id !== first.parentId || !sameAuthor(saved, parent)) { partial = true; break; }
       posts.set(parent.id, parent);
-    } catch { partial = true; break; }
+    } catch (error) { if (error instanceof FxCooldownError) throw error; partial = true; break; }
   }
   const connected = connectThread(saved, posts), chain = connected.chain;
   partial ||= connected.partial || chain.some(post => post.replyMissing || post.truncated);

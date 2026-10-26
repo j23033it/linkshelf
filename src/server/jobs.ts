@@ -9,6 +9,7 @@ import type { Fetcher } from './content/http';
 export const REQUEUE_LIMIT = 100;
 export const QUEUE_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const RETRY_DELAY_SECONDS = 60;
+export const MIGRATION_X_INTERVAL_SECONDS = 5;
 
 // D1 is the durable backlog. Mark before sending so a fast consumer cannot have
 // its next-stage timestamp overwritten by a producer completing later.
@@ -35,7 +36,12 @@ export async function consumeJobs(batch: MessageBatch<Job>, env: Bindings, fetch
       const result = job.type === 'fetch'
         ? await fetchItemContent(env.DB, job.itemId, fetcher, env.AI)
         : await processItem(env, job.itemId, fetcher);
-      if (result === 'retry') {
+      if (typeof result === 'object') {
+        // Queue delivery limits still apply. Release the marker on the last
+        // delivery so Cron can recover the item without spending fetch attempts.
+        if (message.attempts >= 3) await clearEnqueued(env, job.itemId);
+        message.retry({ delaySeconds: result.retryAfterSeconds });
+      } else if (result === 'retry') {
         // Per-item counters are authoritative, independently of deliveries.
         if (message.attempts >= 3) await clearEnqueued(env, job.itemId);
         message.retry({ delaySeconds: RETRY_DELAY_SECONDS * Math.min(message.attempts, 5) });
@@ -55,7 +61,8 @@ const clearEnqueued = (env: Bindings, id: string) => env.DB.prepare('UPDATE item
 
 // Shared by Cron, /resume and the stage-7 importer. One bounded sendBatch; no
 // content/AI calls. Atomic selection avoids duplicate concurrent sweep sends.
-export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now = Date.now()): Promise<number> {
+export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now = Date.now(), source?: 'karakeep'): Promise<number> {
+  if (!Number.isFinite(limit)) return 0;
   limit = Math.max(0, Math.min(REQUEUE_LIMIT, Math.floor(limit)));
   if (!limit) return 0;
   await recoverProcessing(env.DB, now, limit);
@@ -63,8 +70,9 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
   const settings = await getSettings(env.DB);
   const ready = !!(settings?.ai_provider && settings.ai_model && settings.ai_api_key_encrypted && gatewayReady(env));
   const rows = await env.DB.prepare(`UPDATE items SET job_enqueued_at=?1 WHERE id IN (
-    SELECT id FROM items WHERE (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
+    SELECT id FROM items WHERE (?9 IS NULL OR source=?9) AND (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
       (fetch_status IN ('pending','failed') AND fetch_retryable=1 AND fetch_attempts<3
+        AND (kind!='x' OR (SELECT fx_cooldown_until FROM settings WHERE id=1)<=?1)
         AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
       (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
         AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND (
@@ -72,12 +80,15 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
           (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
             WHERE created_at>=?6 AND purpose='summary' AND exempt_limits=0)<?7)))
     ) ORDER BY COALESCE(job_enqueued_at,0),created_at,id LIMIT ?8
-  ) RETURNING id,CASE WHEN fetch_status='done' THEN 'ai' ELSE 'fetch' END AS type`)
+  ) RETURNING id,kind,source,CASE WHEN fetch_status='done' THEN 'ai' ELSE 'fetch' END AS type`)
     .bind(now, now - QUEUE_RETENTION_MS, Number(ready), settings?.ai_pause_reason ?? null,
-      settings?.ai_paused ?? 0, japanDayStart(now), settings?.daily_limit ?? 0, limit).all<{ id: string; type: Job['type'] }>();
+      settings?.ai_paused ?? 0, japanDayStart(now), settings?.daily_limit ?? 0, limit, source ?? null).all<{ id: string; type: Job['type']; kind: string; source: string }>();
   if (!rows.results.length) return 0;
   try {
-    await env.JOBS.sendBatch(rows.results.map(row => ({ body: { type: row.type, itemId: row.id } })));
+    let xIndex = 0;
+    await env.JOBS.sendBatch(rows.results.map(row => ({ body: { type: row.type, itemId: row.id },
+      ...(row.type === 'fetch' && row.kind === 'x' && row.source === 'karakeep'
+        ? { delaySeconds: xIndex++ * MIGRATION_X_INTERVAL_SECONDS } : {}) })));
     return rows.results.length;
   } catch {
     const ids = JSON.stringify(rows.results.map(row => row.id));

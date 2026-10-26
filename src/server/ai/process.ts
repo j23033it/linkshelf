@@ -106,10 +106,11 @@ export async function saveSummary(db: D1Database, itemId: string, claim: string,
   await db.batch([
     db.prepare(`INSERT INTO tags(id,name) SELECT json_extract(value,'$.id'),json_extract(value,'$.name') FROM json_each(?)
       WHERE ${guard} ON CONFLICT(name) DO NOTHING`).bind(newTags, itemId, claim),
-    // Imported assignments survive the exempt first run. Later summaries replace tags.
+    // Preserve imported assignments until the first successful summary, including
+    // paid automatic retries. Manual classifications remain authoritative.
     db.prepare(`DELETE FROM item_tags WHERE item_id=? AND ${guard} AND (SELECT tags_manual FROM items WHERE id=item_id)=0
-      AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=? AND exempt_limits=1)`)
-      .bind(itemId, itemId, claim, claim),
+      AND NOT EXISTS(SELECT 1 FROM items WHERE id=item_id AND source='karakeep' AND processed_at IS NULL)`)
+      .bind(itemId, itemId, claim),
     db.prepare(`INSERT INTO item_tags(item_id,tag_id) SELECT ?,t.id FROM tags t JOIN json_each(?) j ON t.name=j.value
       WHERE ${guard} AND (SELECT tags_manual FROM items WHERE id=?)=0 ON CONFLICT DO NOTHING`).bind(itemId, names, itemId, claim, itemId),
     db.prepare(`DELETE FROM list_items WHERE item_id=? AND added_by='ai' AND ${guard} AND (SELECT lists_manual FROM items WHERE id=item_id)=0`).bind(itemId, itemId, claim),

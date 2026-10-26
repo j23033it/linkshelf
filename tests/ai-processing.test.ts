@@ -271,14 +271,36 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     const usage = await env.DB.prepare('SELECT state,estimated_cost FROM ai_usage').first<{ state: string; estimated_cost: number }>();
     expect(usage?.state).toBe('uncertain'); expect(usage?.estimated_cost).toBeGreaterThan(0);
   });
-  it('preserves imported tag assignments during only the exempt first operation', async () => {
+  it('preserves imported tags through a failed first operation and a paid automatic retry, then replaces them on resummary', async () => {
     const id = await item(undefined, 'karakeep');
     await env.DB.batch([env.DB.prepare(`INSERT INTO tags VALUES('migrated','移行タグ')`),
       env.DB.prepare(`INSERT INTO item_tags VALUES(?,'migrated')`).bind(id)]);
-    const calls = vi.fn<Fetcher>().mockImplementation(async () => completion()); await processItem(bindings, id, calls);
+    const calls = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockImplementation(async () => completion());
+    expect(await processItem(bindings, id, calls)).toBe('retry');
+    expect(await stored(id)).toMatchObject({ ai_runs: 1, processed_at: null });
+    expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(1);
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect((await env.DB.prepare('SELECT exempt_limits FROM ai_usage ORDER BY rowid').all()).results)
+      .toEqual([{ exempt_limits: 1 }, { exempt_limits: 0 }]);
     expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(2);
     await env.DB.prepare(`UPDATE items SET status='pending' WHERE id=?`).bind(id).run(); await processItem(bindings, id, calls);
     expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(1);
+  });
+  it('keeps manually corrected imported tags authoritative before and after the first successful summary', async () => {
+    const id = await item(undefined, 'karakeep');
+    await env.DB.batch([env.DB.prepare(`INSERT INTO tags VALUES('manual','Manual fixture tag')`),
+      env.DB.prepare(`INSERT INTO item_tags VALUES(?,'manual')`).bind(id)]);
+    const calls = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockImplementation(async () => completion());
+    expect(await processItem(bindings, id, calls)).toBe('retry');
+    // A manual edit between the failed attempt and retry wins over AI tags.
+    await env.DB.prepare('UPDATE items SET tags_manual=1 WHERE id=?').bind(id).run();
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect((await env.DB.prepare('SELECT tag_id FROM item_tags WHERE item_id=?').bind(id).all()).results).toEqual([{ tag_id: 'manual' }]);
+    await env.DB.prepare(`UPDATE items SET status='pending' WHERE id=?`).bind(id).run();
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect((await env.DB.prepare('SELECT tag_id FROM item_tags WHERE item_id=?').bind(id).all()).results).toEqual([{ tag_id: 'manual' }]);
   });
   it('does not retry a 429 immediately and pauses after two consecutive 429 calls', async () => {
     const a = await item(), b = await item(), calls = vi.fn<Fetcher>().mockImplementation(async () => new Response('do not save this secret upstream error', { status: 429 }));
