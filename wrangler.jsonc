@@ -16,13 +16,13 @@
   "vars": {
     "RP_ID": "linkshelf.0030514.xyz",
     "APP_ORIGIN": "https://linkshelf.0030514.xyz",
-    "CF_ACCOUNT_ID": "REPLACE_WITH_ACCOUNT_ID",
+    "CF_ACCOUNT_ID": "2d9581022693bf27f73a260b1004a5f9",
     "AI_GATEWAY_ID": "REPLACE_WITH_AI_GATEWAY_ID"
   },
   "d1_databases": [{
     "binding": "DB",
     "database_name": "linkshelf",
-    "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+    "database_id": "c867de43-90f4-454d-bcb9-b01f75a35c8f",
     "migrations_dir": "migrations"
   }],
   "ai": { "binding": "AI", "remote": false },
