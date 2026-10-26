@@ -16,10 +16,12 @@ try {
   let mismatches = 0, checked = 0;
   const summaries: unknown[] = [];
   for (const file of files) {
+    // --remote with --file goes through D1 import and returns no rows, so pass the SQL inline.
+    const sql = await readFile(path.join(dir, file), 'utf8');
     const output = execFileSync(process.execPath, [path.join(root, 'node_modules/wrangler/bin/wrangler.js'), 'd1', 'execute', 'DB',
-      '--config', path.join(root, 'wrangler.jsonc'), args.includes('--remote') ? '--remote' : '--local', '--file', path.join(dir, file), '--json'],
-    { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
-    const result = JSON.parse(output);
+      '--config', path.join(root, 'wrangler.jsonc'), args.includes('--remote') ? '--remote' : '--local', '--command', sql, '--json'],
+    { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    const result = JSON.parse(output.slice(output.indexOf('[')));
     for (const statement of result) {
       if (!statement.success) throw new Error('verification_query_failed');
       for (const row of statement.results) {
