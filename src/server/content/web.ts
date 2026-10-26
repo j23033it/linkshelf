@@ -1,10 +1,15 @@
 import { decodeHTML } from 'entities';
-import { FetchError, publicUrl, readChunks, USER_AGENT, type Fetcher } from './http';
+import { FetchError, publicUrl, readChunks, readLimited, USER_AGENT, type Fetcher } from './http';
 import { MAX_TEXT_LENGTH, type Content } from './types';
 
 export const MAX_HTML_BYTES = 1024 * 1024;
+export const MAX_PDF_BYTES = 2 * 1024 * 1024;
+// Only the single-document overload is needed; retain its generated API types.
+export type MarkdownConverter = { toMarkdown: (...args: Parameters<Ai['toMarkdown']>) => ReturnType<Ai['toMarkdown']> };
 export const MAX_REDIRECTS = 5;
-export const MAX_HTML_EVENTS = 256;
+export const MAX_HTML_EVENTS = 128;
+export const MAX_HEAD_CHARS = 8192;
+export const MAX_FALLBACK_CHARS = 64 * 1024;
 const PARSER_CHUNK_BYTES = 512;
 const clean = (text: string) => decodeHTML(text).replace(/[\t\r\f ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
@@ -49,11 +54,33 @@ function pageDecoder(bytes: Uint8Array, contentType: string) {
   catch { throw new FetchError('unsupported_charset'); }
 }
 
+// Content-Type is untrusted. Reject image signatures before passing any blob to
+// toMarkdown (image conversion can invoke paid models), then require HTML text.
+function validateHtml(bytes: Uint8Array, decoder: TextDecoder, decoded?: string | null) {
+  const starts = (...signature: number[]) => signature.every((byte, index) => bytes[index] === byte);
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
+  if (starts(0x89, 0x50, 0x4e, 0x47) || starts(0xff, 0xd8, 0xff)
+    || ['GIF87a', 'GIF89a'].includes(ascii(0, 6)) || (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP')
+    || ascii(4, 8) === 'ftyp' || ascii(0, 2) === 'BM' || starts(0, 0, 1, 0) || starts(0, 0, 2, 0)
+    || starts(0x49, 0x49, 0x2a, 0) || starts(0x4d, 0x4d, 0, 0x2a)) throw new FetchError('invalid_html');
+  // UTF-16 contains legitimate zero bytes; scan decoded code units in that case.
+  const text = decoded ?? (decoder.encoding.startsWith('utf-16') ? decoder.decode(bytes) : null);
+  for (let i = 0; i < (text?.length ?? bytes.length); i++) {
+    const byte = text ? text.charCodeAt(i) : bytes[i];
+    if (byte < 32 && ![9, 10, 12, 13].includes(byte) || byte === 127) throw new FetchError('invalid_html');
+  }
+  const head = (text?.slice(0, 4096) ?? decoder.decode(bytes.subarray(0, 4096)))
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/^\s*<\?xml[^>]*\?>/i, '').trimStart();
+  if (!/^(?:<!doctype\s+html\b|<(?:html|head|body|title|meta|link|article|main|section|div|p|h[1-6]|ul|ol|li|table|span|a|script|style|header|nav)\b)/i.test(head)) {
+    throw new FetchError('invalid_html');
+  }
+}
+
 export async function extractHtml(html: string, url: URL): Promise<Content> {
   return extractPage(new Response(html), url);
 }
 
-async function extractPage(response: Response, url: URL, signal?: AbortSignal): Promise<Content> {
+async function extractPage(response: Response, url: URL, signal?: AbortSignal, headOnly = false, eventCap = MAX_HTML_EVENTS): Promise<Content> {
   const chunks = readChunks(response, MAX_HTML_BYTES, signal);
   // Collect a fixed prefix even when BOM/meta bytes straddle network chunks.
   const prefix: Uint8Array[] = [];
@@ -75,15 +102,15 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal): 
     const buffers = { body: '', article: '', main: '', title: '' };
     const depth = { article: 0, main: 0, title: 0 };
     const metadata = new Map<string, string>();
-    let ignored = 0, inHead = 0, rawText = 0, full = false, events = 0, eventLimit = false;
+    let ignored = 0, inHead = 0, rawText = 0, full = false, events = 0, eventLimit = false, headEnded = false;
     const visit = () => {
-      if (++events > MAX_HTML_EVENTS) { full = true; eventLimit = true; }
+      if (++events > eventCap) { full = true; eventLimit = true; }
       return !full;
     };
     const append = (text: string) => {
       if (ignored || full) return;
       if (depth.title) buffers.title += text.slice(0, Math.max(0, 500 - buffers.title.length));
-      if (inHead || depth.title) return;
+      if (headOnly || inHead || depth.title) return;
       for (const key of ['body', 'main', 'article'] as const) {
         if (key !== 'body' && !depth[key]) continue;
         if (!buffers[key] && text === '\n\n') continue;
@@ -96,14 +123,15 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal): 
     // still receive parser events but do no buffering or entity/whitespace work.
     const rewriter = new HTMLRewriter().on('head', { element(element) {
       if (!visit()) return;
-      inHead++; element.onEndTag(() => { inHead--; });
+      if (headEnded) return;
+      inHead++; element.onEndTag(() => { inHead--; headEnded = true; if (headOnly) full = true; });
     } }).on('script,style,nav,header,footer,aside,noscript,template,svg,form', { element(element) {
       if (!visit()) return;
       const raw = element.tagName === 'script' || element.tagName === 'style';
       ignored++; if (raw) rawText++;
       element.onEndTag(() => { ignored--; if (raw) rawText--; });
-    } }).on('meta', { element(element) {
-      if (!visit() || ignored) return;
+    } }).on('body', { element() { headEnded = true; if (headOnly) full = true; } }).on('meta', { element(element) {
+      if (!visit() || ignored || headEnded) return;
       const key = (element.getAttribute('property') ?? element.getAttribute('name') ?? '').toLowerCase();
       if (!['og:title', 'og:site_name', 'author', 'article:author'].includes(key) || metadata.has(key)) return;
       const value = element.getAttribute('content');
@@ -111,13 +139,18 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal): 
     } });
     for (const key of ['article', 'main', 'title'] as const) {
       rewriter.on(key, { element(element) {
-        if (!visit() || ignored) return;
+        if (!visit() || ignored || (key === 'title' && headEnded)) return;
         depth[key]++; element.onEndTag(() => { append('\n\n'); depth[key]--; });
       } });
     }
     rewriter.on('p,div,section,h1,h2,h3,h4,h5,h6,li,blockquote,pre,br,hr,tr', {
       element() { if (visit()) append('\n\n'); },
-    }).onDocument({ text(chunk) { if (visit()) append(chunk.text); } });
+    }).onDocument({ text(chunk) {
+      // Count complete text nodes, rather than charging every UTF-8 streaming
+      // fragment against the event cap. Long Japanese paragraphs can reach 30k.
+      // Raw/ignored fragments still count, bounding huge scripts/styles.
+      if ((ignored || chunk.lastInTextNode) ? visit() : !full) append(chunk.text);
+    } });
     let pending: Uint8Array = bytes;
     let afterPrefix = remainder;
     let inputError: unknown;
@@ -165,12 +198,12 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal): 
   } finally { await chunks.return(undefined); }
 }
 
-export async function fetchWeb(input: string, fetcher: Fetcher = fetch): Promise<Content> {
+export async function fetchWeb(input: string, fetcher: Fetcher = fetch, ai?: MarkdownConverter): Promise<Content> {
   const signal = AbortSignal.timeout(12000);
   let url = publicUrl(input);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const response = await fetcher(url.href, {
-      redirect: 'manual', signal, headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml' },
+      redirect: 'manual', signal, headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml,application/pdf' },
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
@@ -182,16 +215,68 @@ export async function fetchWeb(input: string, fetcher: Fetcher = fetch): Promise
     }
     if (!response.ok) { await response.body?.cancel(); throw new FetchError(`http_${response.status}`); }
     const contentType = response.headers.get('Content-Type') ?? '';
-    if (!/^(text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType)) {
+    const isHtml = /^(text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType);
+    const isPdf = /^application\/pdf(?:\s*;|$)/i.test(contentType);
+    if (!isHtml && !(isPdf && ai)) {
       await response.body?.cancel();
       let filename = url.pathname.split('/').pop() || url.hostname;
       try { filename = decodeURIComponent(filename); } catch { /* Preserve malformed path as text. */ }
       return { sourceTitle: filename.slice(0, 500), siteName: url.hostname, author: null, text: '',
         quotes: [], postIds: [], threadPartial: false, images: [], publishedAt: null, warning: 'non_html' };
     }
+    if (ai) {
+      const bytes = await readLimited(response, isPdf ? MAX_PDF_BYTES : MAX_HTML_BYTES, signal);
+      const filename = decodeFilename(url);
+      // Non-UTF-8 pages must be transcoded. UTF-8 can be uploaded as bytes;
+      // decode only a short prefix for metadata/fallback, saving full-page copies.
+      const decoder = isHtml ? pageDecoder(bytes.subarray(0, 4096), contentType) : null;
+      const html = decoder && decoder.encoding !== 'utf-8' ? decoder.decode(bytes) : null;
+      if (isHtml) validateHtml(bytes, decoder!, html);
+      const pdfMetadata: Content = { sourceTitle: filename, siteName: url.hostname, author: null, text: '',
+          quotes: [], postIds: [], threadPartial: false, images: [], publishedAt: null, warning: null };
+      try {
+        if (isPdf && new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-') throw new FetchError('invalid_pdf');
+        const conversion = ai.toMarkdown({ name: isPdf ? 'document.pdf' : 'page.html',
+          blob: new Blob([html ?? bytes], { type: isPdf ? 'application/pdf' : 'text/html;charset=utf-8' }) },
+        { conversionOptions: {
+          html: { hostname: url.href, images: { convert: false, convertOGImage: false, maxConvertedImages: 0 } },
+          pdf: { metadata: false, images: { convert: false, maxConvertedImages: 0 } },
+        } });
+        const result = await withDeadline(conversion, signal);
+        if (result.format === 'error' || !result.data?.trim()) throw new FetchError('markdown_failed');
+        const head = isHtml ? html?.slice(0, MAX_HEAD_CHARS) ?? decoder!.decode(bytes.subarray(0, MAX_HEAD_CHARS)) : '';
+        const metadata = isHtml ? await extractPage(new Response(head), url, undefined, true, 64) : pdfMetadata;
+        return { ...metadata, text: result.data.trim().slice(0, MAX_TEXT_LENGTH), warning: null };
+      } catch {
+        if (isPdf) return { ...pdfMetadata, warning: 'markdown_failed' };
+        // Conversion is outside the Worker. Keep the bounded local extractor as
+        // a fallback, including when local AI bindings do not simulate this API.
+        const fallbackHtml = html?.slice(0, MAX_FALLBACK_CHARS) ?? decoder!.decode(bytes.subarray(0, MAX_FALLBACK_CHARS));
+        const fallback = await extractPage(new Response(fallbackHtml), url, undefined, false, 32);
+        fallback.warning = fallback.text ? fallback.warning ?? 'markdown_fallback' : 'markdown_failed';
+        return fallback;
+      }
+    }
     const result = await extractPage(response, url, signal);
     if (!result.text) result.warning ??= 'empty_content';
     return result;
   }
   throw new FetchError('too_many_redirects');
+}
+
+function decodeFilename(url: URL) {
+  let name = url.pathname.split('/').pop() || url.hostname;
+  try { name = decodeURIComponent(name); } catch { /* Keep the path as text. */ }
+  return name.slice(0, 500);
+}
+
+async function withDeadline<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    })]);
+  } finally { signal.removeEventListener('abort', abort); }
 }

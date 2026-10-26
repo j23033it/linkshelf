@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv } from './types';
 import { extractFirstUrl, isXHost, normalizeUrl } from '../shared/url';
-import { fetchItemContent } from './content';
+import { enqueueJob } from './jobs';
 
 export async function saveItem(c: Context<AppEnv>) {
   const body: unknown = await c.req.json();
@@ -28,7 +28,7 @@ export async function saveItem(c: Context<AppEnv>) {
   const item = inserted ?? await c.env.DB.prepare('SELECT id FROM items WHERE canonical_url=?')
     .bind(normalized.canonicalUrl).first<{ id: string }>();
   if (!item) throw new Error('item_missing');
-  if (inserted && !unsupportedX) c.executionCtx.waitUntil(fetchItemContent(c.env.DB, item.id));
+  if (inserted && !unsupportedX) c.executionCtx.waitUntil(enqueueJob(c.env, { type: 'fetch', itemId: item.id }));
   return c.json({ ok: true, id: item.id, duplicate: !inserted, canonical_url: normalized.canonicalUrl }, inserted ? 201 : 200);
 }
 

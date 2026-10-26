@@ -15,7 +15,9 @@
   },
   "vars": {
     "RP_ID": "linkshelf.0030514.xyz",
-    "APP_ORIGIN": "https://linkshelf.0030514.xyz"
+    "APP_ORIGIN": "https://linkshelf.0030514.xyz",
+    "CF_ACCOUNT_ID": "REPLACE_WITH_ACCOUNT_ID",
+    "AI_GATEWAY_ID": "REPLACE_WITH_AI_GATEWAY_ID"
   },
   "d1_databases": [{
     "binding": "DB",
@@ -23,5 +25,18 @@
     "database_id": "REPLACE_WITH_D1_DATABASE_ID",
     "migrations_dir": "migrations"
   }],
+  "ai": { "binding": "AI", "remote": false },
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "linkshelf-jobs" }],
+    "consumers": [{
+      "queue": "linkshelf-jobs",
+      "max_batch_size": 1,
+      "max_batch_timeout": 0,
+      "max_concurrency": 2,
+      "max_retries": 2,
+      "retry_delay": 60
+    }]
+  },
+  "triggers": { "crons": ["0 * * * *"] },
   "observability": { "enabled": false }
 }

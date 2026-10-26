@@ -42,15 +42,19 @@
 | F-05 | 同じ URL（正規化後）が既にあれば重複保存しない。x.com / twitter.com / mobile.twitter.com の違いや、`?s=20` などの追跡パラメータは正規化する |
 | F-06 | 保存時にページ本文を取得して保存しておく（AI 処理と全文検索に使う） |
 
-**段階 2 の保存契約**
+**保存と本文取得の契約**
 
 - X の canonical URL はユーザー名に依存しない `https://x.com/i/status/{ポストID}`。`x.com` / `twitter.com` / `mobile.twitter.com` / `mobile.x.com` / `fxtwitter.com` / `vxtwitter.com` / `fixupx.com` / `fixvx.com` と各 `www.` 付き、`/i/web/status/`、画像・動画の接尾辞を同一視し、クエリをすべて除く。X のポスト以外（プロフィール・記事等）はクエリとフラグメントを除き、ホストとパスを保って `web` 種別で URL だけ保存する。HTML は取得せず、`fetch_status=failed, fetch_error=unsupported_x_url` として再試行から除外する
 - Web は HTTP(S) のみ。スキーム・ホストの小文字化、既定ポートとフラグメントの除去を行う。大文字小文字を区別せず `utm_*`、`fbclid`、`gclid`、`dclid`、`gbraid`、`wbraid`、`msclkid`、`twclid`、`mc_cid`、`mc_eid`、`ref_src`、`ref_url`、`igshid`、`igsh`、`_ga`、`_gl` を除く。それ以外のクエリの順序・重複・エスケープ・内容先頭の `?` は保持する。認証情報付き URL は拒否する
 - `POST /api/ingest` は `ios` / `extension` 用 Bearer トークン、`POST /api/items` はセッション cookie と完全一致の Origin で認証する。JSON は `{url}` または `{text}`。共有テキストでは最初の HTTP(S) URL を使う。`source` は認証された入口から `share` / `extension` / `web` に決める
 - 新規は HTTP 201、重複は HTTP 200。JSON は `{ok:true,id,duplicate,canonical_url}`。失敗は HTTP 4xx / 5xx と `{error:機械可読コード}`（入力検証では `ok:false` も付く）。保存成功は本文取得の成功を意味しない
-- UNIQUE 制約で同時保存も 1 件にする。登録後すぐ応答し、`waitUntil` で本文を取得する。重複保存時は本文取得を開始し直さず、既存 ID を返す
-- Web の取得は全体 12 秒、リダイレクト 5 回、展開後 1 MiB まで。HTMLRewriter で 1 回だけ解析し、`article` → `main` → 本文全体を優先する。`body` 省略にも対応し、head/script/style/nav/header/footer/aside 等は除外する。本文の収集上限、または解析イベント 256 回で入力ストリームを打ち切る（後者は `html_parse_limit` を記録）。通常は 512 バイトずつ解析し、script/style 内は 4 KiB ずつ渡す。後半の内容は取得しない場合がある。タイトルは `og:title` → `title`、サイト名は `og:site_name` → ドメイン、著者はメタ情報から取る。文字コードは BOM（UTF-8 / UTF-16LE / UTF-16BE）→ HTTP ヘッダー → 先頭 4 KiB の実際の meta → UTF-8。コメントや script 内の宣言は無視し、Shift_JIS / EUC-JP にも対応する
-- HTML は永続保存せず、本文は最大 30,000 文字（UTF-16 コード単位）のテキストだけを保存する。PDF 等はファイル名を仮タイトルにして本文未取得とする。取得失敗でも URL を残し、`fetch_status` と `fetch_error` に記録する。本文取得と AI の処理状態は独立させる
+- UNIQUE 制約で同時保存も 1 件にする。登録後すぐ応答し、`waitUntil` では Queues に本文取得ジョブを送信する。重複保存時は本文取得を開始し直さず、既存 ID を返す
+- Web の取得・変換は全体 12 秒、リダイレクト 5 回まで。HTML / XHTML は展開後 1 MiB、PDF は 2 MiB まで。本文は Workers AI の `AI.toMarkdown()` で Markdown にする。画像やその他の形式は渡さず、HTML 内の画像・OG 画像と PDF 内の画像変換も明示的に無効にする。HTML/PDF のテキスト変換だけを使い、画像用モデルや OCR は使わない
+- HTML のタイトル・サイト名・著者は、先頭 8,192 文字以内の head を HTMLRewriter で解析して取得する。`</head>` / body 以降はメタ情報を取らず、解析イベントは 64 回まで。タイトルは `og:title` → `title` → ドメイン、サイト名は `og:site_name` → ドメイン。文字コードは BOM（UTF-8 / UTF-16LE / UTF-16BE）→ HTTP ヘッダー → 先頭 4 KiB の実際の meta → UTF-8。コメントや script 内の宣言は無視し、Shift_JIS / EUC-JP 等は UTF-8 に変換して渡す
+- 変換に失敗した HTML は、先頭 64 KiB 相当・解析イベント 32 回までの HTMLRewriter 抽出に切り替える。AI バインディングがないローカル開発では、展開後 1 MiB・128 イベントまでの抽出を使う。`article` → `main` → 本文全体を優先し、head/script/style/nav/header/footer/aside 等を除く。打ち切りは `html_parse_limit`、変換失敗後に本文を取得できた場合は `markdown_fallback`。変換失敗後に代替抽出が空なら `markdown_failed` を維持し、合計 3 回まで再試行する。後半の本文を取れないことがある
+- HTML は永続保存せず、`content_text` は最大 30,000 文字（UTF-16 コード単位）の Markdown または代替抽出のテキスト。HTML として描画しない。PDF の仮タイトルはファイル名。変換できない PDF やその他の形式は本文未取得とし、URL と `fetch_status` / `fetch_error` を残す。本文取得と AI の処理状態は独立させる
+
+- `Content-Type` だけを信用せず、変換前に画像の先頭バイト（PNG / JPEG / GIF / WebP / AVIF / BMP / ICO / CUR / TIFF）、SVG、制御文字を含むバイナリ、HTML として不自然な先頭を拒否する。拒否したデータは変換失敗時の代替経路にも入れない。PDF は `%PDF-` の署名を確認する
 
 ### 4.2 X ポストの取得範囲
 
@@ -91,10 +95,21 @@
 | F-24 | タグ：AI が 1 件につき 1〜4 個付ける。既存タグを優先して使い、新規タグは本当に必要なときだけ作る（タグが無秩序に増えるのを防ぐ）。付け方は Q14 |
 | F-25 | 処理に失敗したものは理由を記録し、次回の実行で再試行する（上限 3 回） |
 | F-26 | 詳細画面から手動で「再要約」を実行できる |
-| F-27 | 実行タイミング：保存直後にバックグラウンドで処理を始める。取りこぼしや失敗分は Workers の Cron（例：15 分ごと）で拾う |
-| F-28 | AI の出力は JSON Schema（構造化出力）で受け取り、検証してから保存する |
+| F-27 | 実行タイミング：保存後に Cloudflare Queues へ本文取得を送り、成功後に AI 処理を送る。同じ Worker の queue コンシューマーで処理し、毎時 Cron は取りこぼしをキューへ送り直す |
+| F-28 | AI の出力は JSON で受け取り、アプリ側で必ずスキーマを検証してから保存する。OpenAI と Gemini は JSON Schema（構造化出力）でサーバー側でも形を指定する。DeepSeek は `json_object` しか使えないため、プロンプトで形を示し、検証に失敗したら 1 回だけやり直す（やり直し分も費用の上限に含める） |
 | F-29 | 使いすぎ防止：1 日あたりの処理件数の上限（既定 100 件）。上限に達したら翌日に持ち越す。**karakeep から移行したアイテムの初回処理には、この上限と費用の上限（4.6）を適用せず一気に処理する**（8 章） |
 | F-29a | **暴走防止（費用の上限）**：一定時間内に一定額以上を使ったら、AI の呼び出しを止める。詳細は 4.6 |
+
+**段階 3 の処理契約**
+
+- 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は本文・引用を合わせて先頭 12,000 文字まで。引用があるときは最大 3,000 文字分を引用用に残す。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
+- DeepSeek は接続テスト・通常要約とも `thinking:{type:"disabled"}` を明示する。Google の経路・認証は本番準備で確認し、現段階では未検証とする
+- `detail_summary` は `{points: string[], summary: string}` の JSON TEXT。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。既存タグ名を正規化して優先し、新規タグは最大 1 個。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。移行アイテムの初回は移行済みタグの所属も残す
+- `linkshelf-jobs` 1 個に `{type:"fetch"|"ai",itemId}` を送る。同じ Worker がプロデューサーとコンシューマーを持つ。保存は取得ジョブ、取得成功は AI ジョブ、再要約は AI ジョブを送る。取得と AI は別の呼び出しで実行し、保存後の残り時間による分岐は設けない
+- コンシューマーは batch size 1、batch timeout 0、最大同時実行 2。アプリの本文取得・AI 処理はそれぞれ最大 3 回。Queues の `max_retries=2` は配信の上限で、アプリの回数を増やさない。一時失敗は 60 秒・120 秒の遅延再試行、恒久失敗や上限到達は ack して失敗状態を残す。少なくとも 1 回の配信に備え、D1 の処理権で重複実行を防ぐ
+- 入力過大・単価不明などは `status=failed,ai_retryable=0` として再選択から外す。本文の取得不能な形式なども `fetch_retryable=0` にする。設定不足・費用停止・日次上限はアイテム固有の失敗と区別し、回数を消費せず ack する。未処理状態は D1 に残し、送信日時を空にして再開後に送れるようにする
+- 毎時 Cron（`0 * * * *`）は取得・AI 呼び出しをせず、停止した処理権と費用予約を回収して最大 100 件を `sendBatch` で送り直す。取得の停止判定は 60 秒、AI は 2 分。取得は開始時、AI は失敗・中断の回収時に回数を数え、合計 3 回で止める。送信失敗は次回、送信済みの未処理分は 24 時間経過後の Cron で回収する。送信日時は原子的に確保し、重複 Cron 用の実行権テーブルは作らない
+- `/resume` は停止を解除し、同じ再送関数で最大 100 件を送る。日次上限の翌日分や 100 件を超える残りは Cron で送る。新規の手動再要約は AI の回数と再試行可否をリセットし、処理中は 409 にする。pending・自動再試行待ちへの依頼は既存の受付として 202 を返し、回数や送信日時を変更しない。直接送信も、送信日時が空か 24 時間以上前の原子的 UPDATE を取れたときだけ送る。移行スクリプトも再送関数を使ってキューへ流せる。DLQ は設けず D1 を回復元にする
 
 ### 4.4 閲覧
 
@@ -118,7 +133,7 @@
 | ID | 内容 |
 |---|---|
 | F-40 | AI の API キーを設定画面から入力・変更・削除できる |
-| F-41 | 使う AI サービスとモデルを設定画面で選べる。対応するのは OpenAI / Google（Gemini）/ DeepSeek の 3 つ（Q13） |
+| F-41 | 使う AI サービスとモデルを設定画面で選べる。対応するのは OpenAI / Google（Gemini）/ DeepSeek の 3 つ（Q13）。Google の Gateway 経路・認証は未検証であることを設定画面に表示する |
 | F-42 | 「接続テスト」ボタンで、入力したキーとモデルで実際に呼び出せるか確認できる |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
@@ -127,14 +142,20 @@
 
 ### 4.6 AI 呼び出しの共通仕様と暴走防止
 
-- 3 社とも OpenAI 互換の API（Chat Completions）で呼べるため、呼び出し部分は 1 つにまとめ、接続先（ベース URL）とモデル名だけを切り替える
-- すべての AI 呼び出しは **Cloudflare AI Gateway** を経由させる。ログ・費用の記録・制限を Cloudflare 側で行う
+- 3 社とも OpenAI 互換の API（Chat Completions）で呼ぶ。呼び出し部分は 1 つにまとめるが、構造化出力の指定・`usage` の読み方・単価は社ごとの小さな差分として持つ
+- すべての AI 呼び出し（要約・タグ付け・接続テスト）は **Cloudflare AI Gateway** を経由させる。ログ・費用の記録・制限を Cloudflare 側で行う。各社用の入口（`.../{gateway}/openai`、`/deepseek`、`/google-ai-studio`）を使い、API キーは設定画面で入力したものを使う。Gateway は Authenticated Gateway にし、ログに本文を残さない（`cf-aig-collect-log-payload: false`）。本文抽出の `toMarkdown()`（4.1）は Gateway を通せないため対象外
+- 費用の推定：モデルごとに単価（入力・キャッシュ入力・キャッシュ書き込み・出力。DeepSeek は高い方の時間帯の単価）の表を持つ。表にないモデルは単価を設定するまで自動処理しない。`usage` が欠けたりタイムアウトしたりしても 0 円とはせず、呼び出し前に見込みの最大費用を確保し、応答の usage が有効なら設定単価で精算する。直近の集計には確保中の分も含める（同時に処理しても上限を超えないため）
+- 入力・出力・キャッシュ書き込み単価は 100 万トークンあたり 0.001〜1,000,000 USD の有限な正数を必須とする。キャッシュ入力は 0 以上、入力単価以下。組み込み値より安い上書きもこの範囲で認める。DB の CHECK、設定 API、呼び出し前の検証で守り、不正な保存済み単価では呼び出さない。費用上限または日次上限 0 は通常処理・接続テストを呼ばない（移行初回の例外は下記）。
+- `gpt-6-luna` の組み込み単価は入力 0.10・キャッシュ入力 0.01・キャッシュ書き込み 0.125・出力 0.50 USD / 100 万トークン。既定の書き込み料金 1.25 倍を計上し、キャッシュ無効化には依存しない（[モデル料金](https://developers.openai.com/api/docs/models/gpt-6-luna)、[キャッシュ仕様](https://developers.openai.com/api/docs/guides/prompt-caching)）。Google / DeepSeek の書き込み単価は通常入力単価を使う。
+- 接続テストは利用者全体で直近 1 分 3 回・1 時間 20 回まで。費用予約の条件付き INSERT で試行枠も原子的に確保し、失敗・usage 不明でも枠を消さない。キューの同時実行数の外にあるため、この制限を別に適用する。費用上限・停止スイッチも適用し、制限時は呼ばない。
 - 制限は 2 段構えにする
   1. **AI Gateway の Spend limits（費用の上限）**：日単位（ローリング）で金額の上限を設定し、超えたら Gateway が呼び出しを止める。リクエスト数の上限（Rate limiting）は使わない
   2. **アプリ側の停止スイッチ**：AI の応答に含まれるトークン数を記録し、設定した単価から費用を推定する。「直近 1 時間で X ドル」「直近 24 時間で Y ドル」を超えたら AI 処理を停止状態にし、手動で再開するまで呼ばない。Spend limits は日単位までなので、1 時間の上限はこちらで担う。Gateway が料金を把握していないモデル（Spend limits が効かない場合）の保険も兼ねる
 - 停止したらホーム画面に分かるように表示する
 - 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面から変更できる
-- AI Gateway の Spend limits は 2026-06 時点でオープンベータ。DeepSeek と Gemini の料金に対応しているかは実装前に確認する
+- AI Gateway の Spend limits は 2026-10 時点でもベータ。超過時は 429 を返すが、各社のレート制限の 429 と区別できない。429 はその場で再試行せず、連続 2 回で停止する。`gateway_429` の停止理由は手動再開まで保持し、並行実行中の成功や費用精算で上書きしない。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。Gateway のキャッシュは使わない
+- 費用の確保とアイテムの処理権は、条件付き INSERT と D1 のトランザクションで同時に記録する。入力はリクエスト JSON の UTF-8 バイト数 + 1,024 トークンで保守的に見積もり、入力全体に入力・キャッシュ書き込みの高い方の単価を掛け、最大出力 1,800 トークン（接続テストは 64）の費用を加えて確保する。usage が欠ける・不正な数値・タイムアウト・中断の場合は確保額を維持する。精算では入力からキャッシュ読み出し・書き込みの内数を引き、各単価を適用する。OpenAI の `cache_write_tokens` は書き込み単価で計上する。usage は意味の分かる既知の項目だけを受け入れ、未知の項目がある場合、または既知の usage でも計算額が確保額を超える場合（入力の見積もり外れを含む）は、確保額全額を `uncertain` で記録して `usage_unrecognized` で AI 処理を停止する。精算額は確保額を超えない。停止は移行初回・接続テストにも適用し、`/resume` まで成功・429・費用停止で弱い理由に上書きしない。OpenAI の推論分は二重計上せず、Gemini は `max(completion_tokens,total_tokens-prompt_tokens)` を出力として数える
+- 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、DeepSeek の同一実行内のやり直しや接続テストは件数に加えない。費用には全呼び出しを含める。移行の例外は `source='karakeep'` かつ実行回数 0 の最初の実行（DeepSeek のやり直しを含む）だけ。再試行・手動再要約は通常の制限に戻す。429 による停止は移行にも適用する
 
 ### 4.7 ログイン（パスキー）
 
@@ -161,10 +182,10 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 ## 5. 非機能要件
 
-- 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）
-- Workers 無料プランの CPU 上限（1 呼び出し 10 ms、`waitUntil` を含む）を考慮し、HTML は単一ストリーム解析、入力 1 MiB・収集本文 30,000 文字・解析イベント 256 回に制限する。要約・検索用の本文量を確保しつつ解析を早く打ち切る。ローカル CPU の測定手順は README に記載する
+- 費用：Cloudflare の無料枠内に収める。AI の API 料金は別途（従量課金）。Queues は無料プランで 1 日 10,000 操作、保持 24 時間。小さいメッセージは write/read/delete で通常 3 操作、取得と AI で 1 件 6 操作（再試行等を除き約 1,666 件/日、200 件で約 1,200 操作）。再試行は read、送り直しは新しいメッセージの操作数が増える。枠を超えたら課金に切り替えず停止し、D1 から後日回収する（[公式料金](https://developers.cloudflare.com/queues/platform/pricing/)、[保持上限](https://developers.cloudflare.com/queues/platform/limits/)）
+- Workers 無料プランの CPU 上限（1 呼び出し 10 ms、`waitUntil` を含む）を考慮する。ネットワーク・AI・ストレージの待ち時間は CPU に含めず、各キュー呼び出しで枠を分ける。HTML/PDF の変換を `toMarkdown()` に任せ、ローカル解析量と処理件数を制限する。入力は HTML 1 MiB・PDF 2 MiB、保存本文は 30,000 文字まで。ローカル CPU の測定手順・結果・測定範囲は README に記載する。本番の認証・D1/FTS を含む CPU 上限内の動作はデプロイ後に観測する
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
-- API キーの保管：設定画面から入力したキーは、Cron からも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
+- API キーの保管：設定画面から入力したキーは、キューのコンシューマーからも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
 - データ：全件を JSON でエクスポートできる
 
@@ -177,8 +198,11 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 [Cloudflare Workers]
   ├ 静的配信: Web アプリ（PWA 対応）
   ├ API: 保存・一覧・詳細・検索・タグ編集・削除・設定・エクスポート
-  ├ 本文取得: X（セルフスレッド・引用を含む）/ Web（HTML から本文抽出）
-  ├ AI 処理: 保存直後（バックグラウンド）+ Cron で未処理分を処理 → AI サービスの API
+  ├ 保存 / 再要約 / 再開 → Queues: linkshelf-jobs（fetch / ai）
+  ├ queue コンシューマー（同じ Worker、1 件ずつ、同時実行 2）
+  │   ├ fetch: X / Web（HTML・PDF → Markdown）→ 成功後に ai を送信
+  │   └ ai: AI サービスの API → 要約・タグ・リストを保存
+  ├ 毎時 Cron: D1 の未処理・中断・送信漏れを最大 100 件キューへ再送
   └ D1（SQLite）: 7 章のテーブル、FTS5（trigram）で全文検索
 ```
 
@@ -186,13 +210,14 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_retryable, fetch_retryable, job_enqueued_at
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
 - `list_items`: list_id, item_id, added_by (`ai` | `user`), added_at
-- `settings`（id = 1 の 1 行だけ）: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, price_input_per_mtok, price_output_per_mtok, ai_paused
-- `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, input_tokens, output_tokens, estimated_cost, created_at
+- `settings`（id = 1 の 1 行だけ）: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak。旧単価列は保持するが、単価の正本は次の表
+- `ai_model_prices`: provider + model を主キーとし、input_per_mtok, cached_input_per_mtok, cache_write_per_mtok, output_per_mtok で組み込み単価を上書き・追加する
+- `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, input_tokens, cached_input_tokens, cache_write_tokens, unknown_tokens, output_tokens, estimated_cost, created_at, operation_id, purpose (`summary` | `test`), state (`reserved` | `settled` | `uncertain`), exempt_limits, error
 - `api_tokens`: id, name, purpose (`ios` | `extension` | `mcp`), token_hash, created_at, last_used_at
 - `passkeys`: id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at
 - `sessions`: id, token_hash, created_at, last_seen_at, expires_at, user_agent
@@ -203,7 +228,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
-`0002_content_fetch.sql` で本文取得の状態・試行回数・最終試行日時・取得日時と投稿日を追加する。`fetch_error` は取得失敗の理由または取得できた本文への注意（予備 API の省略・引用元未取得）を表す。AI 用 `status/error/retry_count` とは別で、段階 2 は AI 用の状態を変更しない。`fetchItemContent(db,id)` を再試行の呼び出し口とし、60 秒以上止まった `fetching` を回収できる。CPU 超過などで中断されても合計 3 回までとし、上限に達した停止中の取得は `failed / fetch_attempts_exhausted` にする。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。Cron 自体は段階 3 で作る。
+`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
 
 ## 8. karakeep からの移行
 
@@ -213,7 +238,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 元の保存日時（`createdAt`）を `created_at` として引き継ぎ、ホームの並び順を保つ
 - karakeep のタグは残し、新しいアプリの最初のタグ一覧として使う（F-24 の「既存タグを優先」の土台になる）
 - 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す。初回処理は 1 日の件数の上限と費用の上限を適用せず一気に処理する（約 200 件）。移行が終わったら通常の上限（1 日 100 件、費用の上限）に戻る
-- 取り込み後に件数と重複を確認する
+- 取り込み後に件数と重複を確認し、`requeuePending` を最大 100 件ずつ呼んでキューへ送る。移行スクリプト内で AI を直接呼び出さない
 
 ### 8.2 受け取ったエクスポートの内容（karakeep-data-2026-10-26.zip）
 
@@ -260,7 +285,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | Q14 | タグの付け方 | 決定：要約と同じ LLM の呼び出しで、既存タグの一覧を渡して選ばせる。合うものがなければ新規タグを 1 件につき最大 1 個まで提案させる。埋め込み・分類モデルは、タグが 100 個を超えるなど必要になったら候補の絞り込み用に追加を検討する |
 | Q16 | リスト機能 | 決定：リスト機能を作る。リストは利用者が作り、アイテムの振り分けは AI が行う（F-36〜F-38）。karakeep のリスト「Cloudflare」はそのまま移す |
 | Q17 | karakeep の URL なしテキスト 1 件 | 決定：取り込まない |
-| Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。リクエスト数の上限は設けない |
+| Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。Gateway のリクエスト数上限は設けず、接続テストだけアプリ側で 1 分 3 回・1 時間 20 回に制限 |
 
 ## 10. デプロイと公開
 

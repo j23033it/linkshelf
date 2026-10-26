@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockQueue } from './queue-mock';
 import { app } from '../src/server';
 import { randomToken, sha256 } from '../src/server/crypto';
 import { SESSION_COOKIE, SESSION_LIFETIME } from '../src/server/auth/session';
@@ -9,8 +10,9 @@ import type { Bindings, TokenPurpose } from '../src/server/types';
 import type { Fetcher } from '../src/server/content/http';
 import long from './fixtures/fx-long.json';
 
+const jobs = mockQueue();
 const origin = 'http://localhost:5173';
-const bindings: Bindings = { ...env, RP_ID: 'localhost', APP_ORIGIN: origin, SETUP_SECRET: '', ENCRYPTION_KEY: '' };
+const bindings: Bindings = { ...env, JOBS: jobs, RP_ID: 'localhost', APP_ORIGIN: origin, SETUP_SECRET: '', ENCRYPTION_KEY: '' };
 const page = () => new Response('<title>Page title</title><body><article>ページの本文です。</article></body>', { headers: { 'Content-Type': 'text/html' } });
 type Saved = { ok: boolean; id: string; duplicate: boolean; canonical_url: string };
 async function bearer(purpose: TokenPurpose) {
@@ -39,25 +41,19 @@ async function request(path: string, options: { method?: string; body?: unknown;
 const stored = (id: string) => env.DB.prepare('SELECT * FROM items WHERE id=?').bind(id).first<Record<string, unknown>>();
 
 describe('ingestion authentication, D1 uniqueness and background retrieval', () => {
-  beforeEach(() => { vi.spyOn(globalThis, 'fetch').mockImplementation(async () => page()); });
+  beforeEach(() => { jobs.send.mockClear(); jobs.sendBatch.mockClear(); vi.spyOn(globalThis, 'fetch').mockImplementation(async () => page()); });
   afterEach(() => { vi.restoreAllMocks(); });
-  it('returns immediately after creating the item, then persists text using waitUntil without touching AI state', async () => {
-    let release!: () => void;
-    const pending = new Promise<void>(resolve => { release = resolve; });
-    vi.mocked(fetch).mockImplementation(async () => { await pending; return page(); });
+  it('returns after saving and only enqueues a fetch in waitUntil', async () => {
     const { response, ctx } = await request('/api/ingest', { bearer: await bearer('ios'), body: { text: '共有した記事 https://EXAMPLE.com/page?utm_source=ios#body です' } });
-    try {
-      expect(response.status).toBe(201);
-      const saved = await response.json() as Saved;
-      expect(saved).toMatchObject({ ok: true, duplicate: false, canonical_url: 'https://example.com/page' });
-      expect(await stored(saved.id)).toMatchObject({ source: 'share', kind: 'web', status: 'pending', content_text: null, fetched_at: null });
-      release(); await waitOnExecutionContext(ctx);
-      expect(await stored(saved.id)).toMatchObject({ source_title: 'Page title', content_text: 'ページの本文です。',
-        fetch_status: 'done', fetch_error: null, fetch_attempts: 1, status: 'pending', retry_count: 0, error: null });
-      expect((await stored(saved.id))!.fetched_at).toBeTypeOf('number');
-    } finally { release(); await waitOnExecutionContext(ctx); }
+    expect(response.status).toBe(201);
+    const saved = await response.json() as Saved;
+    expect(saved).toMatchObject({ ok: true, duplicate: false, canonical_url: 'https://example.com/page' });
+    await waitOnExecutionContext(ctx);
+    expect(jobs.send).toHaveBeenCalledWith({ type: 'fetch', itemId: saved.id });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await stored(saved.id)).toMatchObject({ source: 'share', status: 'pending', fetch_status: 'pending', fetch_attempts: 0, content_text: null });
   });
-  it('deduplicates concurrent normalized URLs atomically, schedules only one fetch, preserves the original source', async () => {
+  it('deduplicates concurrent normalized URLs atomically, queues only one fetch, preserves the original source', async () => {
     const token = await bearer('extension');
     const requests = await Promise.all(Array.from({ length: 20 }, (_, i) => request('/api/ingest', {
       bearer: token, body: { url: `https://example.com/page?utm_source=${i}#${i}` },
@@ -67,12 +63,19 @@ describe('ingestion authentication, D1 uniqueness and background retrieval', () 
     expect(requests.filter(({ response }) => response.status === 200)).toHaveLength(19);
     const bodies = await Promise.all(requests.map(({ response }) => response.json() as Promise<Saved>));
     expect(new Set(bodies.map(body => body.id)).size).toBe(1); expect(bodies.filter(body => body.duplicate)).toHaveLength(19);
-    expect(await env.DB.prepare('SELECT COUNT(*) AS count FROM items').first()).toEqual({ count: 1 }); expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS count FROM items').first()).toEqual({ count: 1 }); expect(fetch).not.toHaveBeenCalled(); expect(jobs.send).toHaveBeenCalledTimes(1);
     const id = bodies[0].id;
-    expect(await stored(id)).toMatchObject({ source: 'extension', fetch_attempts: 1 });
+    expect(await stored(id)).toMatchObject({ source: 'extension', fetch_attempts: 0 });
     const repeat = await request('/api/items', { cookie: await session(), origin, body: { url: 'https://example.com/page' } });
     expect(repeat.response.status).toBe(200); await waitOnExecutionContext(repeat.ctx);
-    expect(await stored(id)).toMatchObject({ source: 'extension', fetch_attempts: 1 });
+    expect(await stored(id)).toMatchObject({ source: 'extension', fetch_attempts: 0 });
+  });
+  it('preserves a successful save and pending backlog when queue sending fails', async () => {
+    jobs.send.mockRejectedValueOnce(new Error('queue unavailable'));
+    const { response, ctx } = await request('/api/ingest', { bearer: await bearer('ios'), body: { url: 'https://example.com/lost-send' } });
+    const saved = await response.json() as Saved; await waitOnExecutionContext(ctx);
+    expect(response.status).toBe(201); expect(fetch).not.toHaveBeenCalled();
+    expect(await stored(saved.id)).toMatchObject({ fetch_status: 'pending', fetch_attempts: 0, job_enqueued_at: null });
   });
   it('shares saving logic with the browser endpoint and protects detail reads', async () => {
     const cookie = await session();
@@ -141,7 +144,7 @@ describe('ingestion authentication, D1 uniqueness and background retrieval', () 
     const token = await bearer('ios');
     vi.mocked(fetch).mockRejectedValue(new Error('private provider error body'));
     const { response, ctx } = await request('/api/ingest', { bearer: token, body: { url: 'https://example.com/fail' } });
-    const { id } = await response.json() as Saved; await waitOnExecutionContext(ctx);
+    const { id } = await response.json() as Saved; await waitOnExecutionContext(ctx); await fetchItemContent(env.DB, id);
     expect(response.status).toBe(201);
     expect(await stored(id)).toMatchObject({ canonical_url: 'https://example.com/fail', fetch_status: 'failed', fetch_error: 'fetch_failed', fetch_attempts: 1, status: 'pending' });
     await fetchItemContent(env.DB, id, vi.fn<Fetcher>().mockImplementation(async () => page()));
@@ -150,21 +153,21 @@ describe('ingestion authentication, D1 uniqueness and background retrieval', () 
   it('retains non-HTML filenames and does not pretend that PDF text was fetched', async () => {
     vi.mocked(fetch).mockImplementation(async () => new Response('pdf', { headers: { 'Content-Type': 'application/pdf' } }));
     const { response, ctx } = await request('/api/ingest', { bearer: await bearer('ios'), body: { url: 'https://example.com/book.pdf' } });
-    const saved = await response.json() as Saved; await waitOnExecutionContext(ctx);
+    const saved = await response.json() as Saved; await waitOnExecutionContext(ctx); await fetchItemContent(env.DB, saved.id);
     expect(await stored(saved.id)).toMatchObject({ source_title: 'book.pdf', fetch_status: 'failed', fetch_error: 'non_html', content_text: null, fetched_at: null });
   });
   it('preserves meaningful punctuation in dedicated URL values and records timeout failures', async () => {
     vi.mocked(fetch).mockRejectedValue(new DOMException('deadline', 'TimeoutError'));
     const { response, ctx } = await request('/api/ingest', { bearer: await bearer('ios'), body: { url: 'https://example.com/?q=hello!&ending=.' } });
     const saved = await response.json() as Saved; await waitOnExecutionContext(ctx);
-    expect(saved.canonical_url).toBe('https://example.com/?q=hello!&ending=.');
+    expect(saved.canonical_url).toBe('https://example.com/?q=hello!&ending=.'); await fetchItemContent(env.DB, saved.id);
     expect(await stored(saved.id)).toMatchObject({ fetch_status: 'failed', fetch_error: 'timeout' });
   });
   it('deduplicates X aliases by ID and persists content, dates and ordered IDs from mocked providers', async () => {
     vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).includes('/thread/') ? { ...long, thread: [long.status] } : long));
     const token = await bearer('ios');
     const first = await request('/api/ingest', { bearer: token, body: { url: `https://twitter.com/oldname/status/${long.status.id}?s=20` } });
-    const saved = await first.response.json() as Saved; await waitOnExecutionContext(first.ctx);
+    const saved = await first.response.json() as Saved; await waitOnExecutionContext(first.ctx); await fetchItemContent(env.DB, saved.id);
     const second = await request('/api/ingest', { bearer: token, body: { url: `https://fixupx.com/newname/status/${long.status.id}/photo/1` } });
     expect(second.response.status).toBe(200); expect(await second.response.json()).toMatchObject({ id: saved.id, duplicate: true });
     expect(await stored(saved.id)).toMatchObject({ kind: 'x', fetch_status: 'done', content_text: long.status.text,
@@ -182,6 +185,6 @@ describe('ingestion authentication, D1 uniqueness and background retrieval', () 
     await env.DB.prepare("UPDATE items SET fetch_status='fetching',fetch_attempted_at=? WHERE id=?")
       .bind(Date.now() - 120_000, saved.id).run();
     await fetchItemContent(env.DB, saved.id, fetcher);
-    expect(await stored(saved.id)).toMatchObject({ fetch_status: 'done', fetch_attempts: 3 });
+    expect(await stored(saved.id)).toMatchObject({ fetch_status: 'done', fetch_attempts: 2 });
   });
 });

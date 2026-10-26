@@ -1,0 +1,93 @@
+import type { Bindings, Job } from './types';
+import { fetchItemContent, recoverFetching } from './content';
+import { processItem, recoverProcessing } from './ai/process';
+import { getSettings } from './ai/store';
+import { japanDayStart } from './ai/model';
+import { gatewayReady } from './ai/gateway';
+import type { Fetcher } from './content/http';
+
+export const REQUEUE_LIMIT = 100;
+export const QUEUE_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const RETRY_DELAY_SECONDS = 60;
+
+// D1 is the durable backlog. Mark before sending so a fast consumer cannot have
+// its next-stage timestamp overwritten by a producer completing later.
+export async function enqueueJob(env: Bindings, job: Job): Promise<void> {
+  const stamp = Date.now();
+  const claim = await env.DB.prepare(`UPDATE items SET job_enqueued_at=? WHERE id=?
+    AND (job_enqueued_at IS NULL OR job_enqueued_at<=?)`)
+    .bind(stamp, job.itemId, stamp - QUEUE_RETENTION_MS).run();
+  if (!claim.meta.changes) return;
+  try { await env.JOBS.send(job); }
+  catch {
+    await env.DB.prepare('UPDATE items SET job_enqueued_at=NULL WHERE id=? AND job_enqueued_at=?').bind(job.itemId, stamp).run();
+    console.warn('job_enqueue_failed');
+  }
+}
+
+export async function consumeJobs(batch: MessageBatch<Job>, env: Bindings, fetcher: Fetcher = fetch): Promise<void> {
+  for (const message of batch.messages) {
+    const job = message.body;
+    if (!job || !['fetch', 'ai'].includes(job.type) || typeof job.itemId !== 'string' || !job.itemId || job.itemId.length > 200) {
+      message.ack(); continue;
+    }
+    try {
+      const result = job.type === 'fetch'
+        ? await fetchItemContent(env.DB, job.itemId, fetcher, env.AI)
+        : await processItem(env, job.itemId, fetcher);
+      if (result === 'retry') {
+        // Per-item counters are authoritative, independently of deliveries.
+        if (message.attempts >= 3) await clearEnqueued(env, job.itemId);
+        message.retry({ delaySeconds: RETRY_DELAY_SECONDS * Math.min(message.attempts, 5) });
+      } else {
+        if (result === 'deferred' || result === 'failed') await clearEnqueued(env, job.itemId);
+        if (job.type === 'fetch' && result === 'done') await enqueueJob(env, { type: 'ai', itemId: job.itemId });
+        message.ack();
+      }
+    } catch {
+      if (message.attempts >= 3) await clearEnqueued(env, job.itemId);
+      message.retry({ delaySeconds: RETRY_DELAY_SECONDS });
+    }
+  }
+}
+
+const clearEnqueued = (env: Bindings, id: string) => env.DB.prepare('UPDATE items SET job_enqueued_at=NULL WHERE id=?').bind(id).run();
+
+// Shared by Cron, /resume and the stage-7 importer. One bounded sendBatch; no
+// content/AI calls. Atomic selection avoids duplicate concurrent sweep sends.
+export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now = Date.now()): Promise<number> {
+  limit = Math.max(0, Math.min(REQUEUE_LIMIT, Math.floor(limit)));
+  if (!limit) return 0;
+  await recoverProcessing(env.DB, now, limit);
+  await recoverFetching(env.DB, now, limit);
+  const settings = await getSettings(env.DB);
+  const ready = !!(settings?.ai_provider && settings.ai_model && settings.ai_api_key_encrypted && gatewayReady(env));
+  const rows = await env.DB.prepare(`UPDATE items SET job_enqueued_at=?1 WHERE id IN (
+    SELECT id FROM items WHERE (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
+      (fetch_status IN ('pending','failed') AND fetch_retryable=1 AND fetch_attempts<3
+        AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
+      (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
+        AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND (
+          (source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit') OR
+          (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
+            WHERE created_at>=?6 AND purpose='summary' AND exempt_limits=0)<?7)))
+    ) ORDER BY COALESCE(job_enqueued_at,0),created_at,id LIMIT ?8
+  ) RETURNING id,CASE WHEN fetch_status='done' THEN 'ai' ELSE 'fetch' END AS type`)
+    .bind(now, now - QUEUE_RETENTION_MS, Number(ready), settings?.ai_pause_reason ?? null,
+      settings?.ai_paused ?? 0, japanDayStart(now), settings?.daily_limit ?? 0, limit).all<{ id: string; type: Job['type'] }>();
+  if (!rows.results.length) return 0;
+  try {
+    await env.JOBS.sendBatch(rows.results.map(row => ({ body: { type: row.type, itemId: row.id } })));
+    return rows.results.length;
+  } catch {
+    const ids = JSON.stringify(rows.results.map(row => row.id));
+    await env.DB.prepare(`UPDATE items SET job_enqueued_at=NULL WHERE job_enqueued_at=? AND id IN (SELECT value FROM json_each(?))`)
+      .bind(now, ids).run();
+    console.warn('job_batch_enqueue_failed');
+    return 0;
+  }
+}
+
+export async function runScheduled(env: Bindings): Promise<void> {
+  await requeuePending(env);
+}

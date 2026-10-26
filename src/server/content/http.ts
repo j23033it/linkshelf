@@ -56,10 +56,32 @@ export async function* readChunks(response: Response, maxBytes: number, signal?:
   }
 }
 
-export async function readLimited(response: Response, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+export async function readLimited(response: Response, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  if (Number(response.headers.get('Content-Length')) > maxBytes) {
+    await response.body?.cancel(); throw new FetchError('response_too_large');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for await (const chunk of readChunks(response, maxBytes, signal)) { chunks.push(chunk); size += chunk.byteLength; }
+  const abort = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    // Buffering callers do not need the parser's 4 KiB async-generator slices.
+    // Read native chunks directly to avoid a Promise per artificial slice.
+    while (true) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw new FetchError('response_too_large');
+      chunks.push(value);
+    }
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    await reader.cancel().catch(() => {}); reader.releaseLock();
+  }
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }

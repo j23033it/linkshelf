@@ -6,6 +6,9 @@ import { authRoutes, passkeyRoutes, hasPasskeys } from './auth/passkeys';
 import { tokenRoutes, requireToken } from './auth/tokens';
 import { clearSessionCookie, readSession } from './auth/session';
 import { saveItem, getItem } from './items';
+import { aiRoutes, resummarizeRoutes } from './ai/routes';
+import { consumeJobs, runScheduled } from './jobs';
+import type { Bindings, Job } from './types';
 
 export const app = new Hono<AppEnv>();
 const publicRoutes = new Set([
@@ -37,6 +40,8 @@ app.get('/api/auth/status', async c => c.json({
 app.route('/api/auth', authRoutes);
 app.route('/api/passkeys', passkeyRoutes);
 app.route('/api/tokens', tokenRoutes);
+app.route('/api/settings/ai', aiRoutes);
+app.route('/api/items', resummarizeRoutes);
 app.get('/api/me', c => c.json({ authenticated: true }));
 app.post('/api/auth/logout', async c => {
   await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(c.get('session').id).run();
@@ -62,4 +67,12 @@ app.onError((error, c) => {
   return c.json({ error: 'internal_error' }, 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  queue(batch: MessageBatch<Job>, env: Bindings) {
+    return consumeJobs(batch, env);
+  },
+  scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduled(env));
+  },
+};

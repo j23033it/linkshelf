@@ -6,6 +6,7 @@ import {
 } from '@simplewebauthn/browser';
 import { strings as s } from './strings';
 import './style.css';
+import { AiSettings } from './ai-settings';
 
 type AuthStatus = { authenticated: boolean; setupRequired: boolean };
 type Passkey = { id: string; name: string; last_used_at: number | null };
@@ -128,6 +129,7 @@ function App() {
         })}</ul>
         {issued && <div class="token-result"><p><strong>{s[issued.purpose]}</strong> — {s.tokenOnce}</p><label for="token-value">{s.tokenValue}</label><textarea id="token-value" readOnly value={issued.token} spellcheck={false} /><button onClick={() => setIssued(null)}>{s.closeToken}</button></div>}
       </section>
+      <AiSettings request={api} />
       <section class="card actions"><button disabled={busy} onClick={() => void run(async () => { await api('/api/auth/logout', 'POST'); await refresh(); })}>{s.logout}</button>
         <button disabled={busy} onClick={() => { if (confirm(s.confirmLogoutAll)) void run(async () => { await api('/api/auth/logout-all', 'POST'); await refresh(); }); }}>{s.logoutAll}</button>
       </section>

@@ -1,9 +1,8 @@
 # linkshelf
 
-Personal bookmark PWA on Cloudflare Workers + D1. Stages 1–2 provide authentication,
-the schema, URL ingestion and background X/Web text retrieval, a placeholder home,
-and temporary authentication settings. AI processing, bookmark screens and MCP tools
-are not implemented yet.
+Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–3 provide authentication,
+URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls and
+temporary settings. Bookmark screens and MCP tools remain for later stages.
 
 ## Local development (Node 24)
 
@@ -20,6 +19,9 @@ The Vite Cloudflare plugin runs the Worker and D1 locally, using `.wrangler/stat
 Remote bindings are disabled. The dev configuration overrides `RP_ID=localhost`
 and `APP_ORIGIN=http://localhost:5173`; production values remain in `wrangler.jsonc`.
 The port is fixed so that WebAuthn and Origin validation agree.
+The AI binding is removed from the Vite dev configuration because `toMarkdown`
+has no local simulator. Local HTML uses the bounded fallback and PDFs remain
+unfetched. Do not enable remote bindings to work around this restriction.
 
 Set a local setup passphrase in `.dev.vars`. `ENCRYPTION_KEY` must be base64 encoding
 exactly 32 cryptographically random bytes. Generate it locally with a password manager
@@ -61,9 +63,11 @@ builds and caches public HTML/JS/CSS/icons, never `/api` or `/mcp` responses.
 Tests run in workerd with an isolated local D1, applying the real SQL migrations.
 They test setup gating, WebAuthn challenge lifecycle, session issuance/refresh/revocation,
 failure throttling, Origin checks, API boundaries, token purposes/rotation, AES-GCM, and
-Japanese FTS5 insert/update/delete. Only WebAuthn signature verification is mocked;
-options generation and all D1 operations are real. A real authenticator still needs
-manual validation before production.
+Japanese FTS5 insert/update/delete, AI output/usage validation, atomic reservations,
+queue delivery/retry/ack/deduplication, bounded Cron requeue, JST quotas, settings/key APIs and Markdown conversion routes.
+Queue sends, AI/Gateway/Markdown external calls and WebAuthn signature verification are mocked;
+options generation and all D1 operations are real. A real authenticator and real AI
+provider compatibility still need validation before production.
 
 Tests use `@cloudflare/vitest-plugin` and read `wrangler.jsonc`, sharing its
 `2026-10-19` compatibility date and flags with development and production.
@@ -75,6 +79,7 @@ See the [official migration guide](https://developers.cloudflare.com/workers/tes
 | --- | --- |
 | `SETUP_SECRET` | Authorize the first passkey registration, only while no passkey exists |
 | `ENCRYPTION_KEY` | AES-256-GCM encryption of stored AI API keys; base64-encoded 32 bytes |
+| `CF_AIG_TOKEN` | Authenticated AI Gateway token; never returned by the settings API |
 
 The encryption utility stores a version, random 96-bit IV and authenticated ciphertext.
 Keep the encryption key backed up securely; replacing it requires re-entering or
@@ -85,7 +90,7 @@ explicitly migrating previously encrypted API keys.
 1. Review and commit the implementation. This child task does not commit or push.
 2. With user approval, create D1. **The parent agent creates it later and replaces
    `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc`.** No cloud database has been created.
-3. Configure both Workers Secrets securely, and apply the migrations to production
+3. Configure the Workers Secrets securely, and apply all migrations to production
    through an explicitly authorized operation. Never put their values in this repo.
 4. Configure a private GitHub repository and Workers Builds: build command
    `npm ci && npm run build`, deploy command `npx wrangler deploy`, production branch
@@ -96,7 +101,17 @@ explicitly migrating previously encrypted API keys.
    remote resource changes, and any update to the Personal Lab index page.
 
 Production migrations and deployment are intentionally not hidden inside build scripts.
-There is no Cron trigger until stage 3. `migration/data/` is ignored and unused here.
+Stage 3 uses one queue, `linkshelf-jobs`, with this Worker as both producer and
+consumer. **After user approval**, the parent creates it once with
+`npx wrangler queues create linkshelf-jobs` before deploying the configured Worker.
+Queue creation, consumer attachment and production validation have not been run.
+`wrangler.jsonc` binds `JOBS` and attaches the consumer on an authorized deployment.
+One hourly Cron (`0 * * * *`) only repairs state and requeues up to 100 jobs;
+it never fetches content or calls AI. `migration/data/` is ignored and was not read.
+The parent must set `CF_ACCOUNT_ID` / `AI_GATEWAY_ID` placeholders and create an
+Authenticated AI Gateway with a rolling daily Spend limit of USD 2. Disable payload
+logging and automatic provider/Gateway retries; application reservations cover one
+provider call at a time. These cloud changes have not been performed.
 
 ## Authentication API
 
@@ -134,7 +149,7 @@ atomically before verification and removed on success. All authentication option
 endpoints share a limit of 20 requests per IP per minute, including successful issuance.
 Outstanding challenges are capped at 1,000 across all IPs; limit rejections return 429.
 Expired challenges, sessions, failure and options records are pruned when authentication
-options are requested; no scheduled task is needed yet.
+options are requested; authentication cleanup remains request-driven.
 
 ## Schema decisions / differences from requirements section 7
 
@@ -191,7 +206,7 @@ The original extracted URL is retained; a separate canonical URL enforces unique
   `origin_forbidden`, `body_too_large`. Unsupported ingest methods return 405.
 
 Source is derived from authentication: `ios` → `share`, `extension` → `extension`,
-browser session → `web`. New saves schedule `fetchItemContent(db,id)` with `waitUntil`;
+browser session → `web`. New saves use `waitUntil` only to send a `{type:"fetch",itemId}` job;
 duplicates do not trigger another fetch. A successful save does not promise fetched
 text. Detail reads expose `fetch_status`, `fetch_error`, and timestamps for verification.
 All external requests in the test suite are mocked; D1 and HTMLRewriter are real.
@@ -209,7 +224,8 @@ The initial migration is unchanged. AI's `status/error/retry_count` remain indep
 Interrupted `fetching` work can be reclaimed after 60 seconds by the reusable function.
 At most three attempts are allowed; an exhausted stale claim becomes
 `failed / fetch_attempts_exhausted`, so repeated CPU termination cannot loop forever.
-Active claims are not reclaimed. There is no Cron yet. Stage 3's AI entry point is marked after retrieval persistence.
+Active claims are not reclaimed. Queue consumers retry content; the hourly Cron requeues
+missing fetch and ready AI jobs for separate consumer invocations.
 
 `quoted_content` is nullable JSON TEXT containing an array of
 `{post_id,url,author:{name,screen_name},text}`. Quotes stay separate from `content_text`
@@ -227,20 +243,32 @@ unavailable posts, errors, fallback providers or truncation. Complete multi-post
 are not marked partial, and unrelated foreign posts do not imply missing content. `syndication_may_truncate` and `quote_unavailable` are warnings
 in `fetch_error` even when usable text makes `fetch_status=done`.
 
-Web retrieval limits the entire request/body to 12 seconds, five redirects, and 1 MiB
-after decompression. Body reads explicitly honor the deadline even when a stream stalls. Only HTML/XHTML is parsed; other content keeps a filename title and
-`fetch_status=failed,fetch_error=non_html`. One HTMLRewriter pass ignores irrelevant subtrees and
-prefers article → main → general body text, including HTML with no explicit body tag.
-Input is fed in 512-byte slices (4 KiB inside script/style) and canceled at the
-30,000 UTF-16-unit collection limit or 256 parser events. The event limit records
-`html_parse_limit`, with `done` if text exists or `failed` otherwise. Dense markup
-can stop well before 30,000 characters; later article/main content may be omitted.
-The already-fed slice finishes parsing before input stops. Quote text has a separate
-combined 30,000-unit cap. These bounds retain useful summary/search text while reducing CPU work. HTML is never persisted or rendered. The
-small `entities` dependency decodes HTML character references without adding a DOM or
-article-extraction library. Charset priority is UTF-8/UTF-16LE/UTF-16BE BOM → HTTP header → real meta in the
-first 4 KiB → UTF-8. Comments and script text cannot declare a charset. Shift_JIS and
-EUC-JP are supported (tested in workerd). OG title/site metadata and author meta are retained.
+Web retrieval/conversion has a 12-second deadline and five redirects. HTML/XHTML
+is limited to 1 MiB and PDF to 2 MiB after decompression. Only these formats go to
+`AI.toMarkdown`; standalone images and other formats are canceled without conversion.
+HTML/PDF embedded-image conversion and OG-image conversion are explicitly disabled.
+Before conversion, HTML bytes are checked for PNG/JPEG/GIF/WebP/AVIF/BMP/ICO/CUR/TIFF
+signatures, binary control bytes and a plausible HTML opening; SVG roots and other
+non-HTML content are rejected even with a forged HTML Content-Type. Rejection happens
+outside the conversion/fallback catch, so images cannot reach the converter.
+PDFs require a `%PDF-` signature and use a filename title; scanned PDFs have no OCR.
+Converted Markdown is stored in `content_text`, capped at 30,000 UTF-16 units, and
+must be rendered as text, never inserted as HTML.
+
+HTML metadata uses HTMLRewriter on at most the first 8,192 characters/bytes (64
+events), stopping at the end of head/body start. Charset priority is BOM → HTTP
+header → real meta in the first 4 KiB → UTF-8. Comments and scripts cannot declare
+charset; Shift_JIS/EUC-JP and UTF-16 are transcoded before conversion. UTF-8 uploads
+reuse bounded bytes without a full-page string copy.
+
+Failed HTML conversions use the bounded HTMLRewriter extractor on a 64 KiB prefix
+(32 events). With no AI binding, local HTML extraction uses 128 events and the
+1 MiB streaming limit. Both prefer article → main → body and exclude irrelevant
+subtrees. Long text fragments can reach the 30,000-unit cap; complete text nodes,
+markup and ignored raw-text fragments count toward the event limit. Dense markup
+or scripts can terminate extraction before useful body text. `html_parse_limit`
+takes precedence over `markdown_fallback` in the warning. Failed PDF conversion
+remains unfetched with `markdown_failed`. HTML is never persisted or rendered.
 
 Every Web redirect is revalidated. Local/private IP literals, internal host suffixes,
 URL credentials, nonstandard ports and X HTML targets are blocked, and no user cookies
@@ -259,24 +287,187 @@ The repeat Web save returned 200 with the same ID and `duplicate:true`. The test
 was removed afterwards. workerd requires `redirect:'manual'` rather than Node's
 `redirect:'error'`; fixed-host JSON fetches reject redirect status codes explicitly.
 
-Local CPU measurement: run `node scripts/bench-content.mjs` on Windows after `npm ci`.
-It bundles the real extractor with the existing esbuild/Miniflare dependencies, starts
-an isolated workerd, and reads that process's Windows user+kernel CPU counter before
-and after 100 extractions (five warmups). Each fixture is about 512 KiB or 1 MiB:
-normal paragraphs, single-character paragraphs, and a script-heavy page. Output reports
-input bytes, bytes actually read, retained text, average CPU and average wall time.
-All fixture responses are local mock streams; no cloud resources or external requests
-are used. Workerd startup is excluded; mock streaming, extraction, and local request
-handling are included. CPU counter granularity and other workerd background activity
-add noise. These values do not establish production invocation CPU, which also includes
-authentication and D1/FTS work; the [Workers CPU limit](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)
-still needs production observation after an authorized deployment.
+## AI processing and API
 
-Measured on 2026-10-26 (Windows, Node 24.11.0; 512 KiB / 1 MiB respectively):
-normal paragraphs **5.938 / 5.938 ms CPU**, one-character paragraphs
-**6.875 / 6.875 ms**, script-heavy HTML **7.969 / 8.281 ms** per extraction.
-Actual input consumed was 8,192 / 4,096 / 262,144 bytes, retaining 4,210 / 250 / 0
-characters. All six cases reached the parser-event limit: script-heavy pages can
-stop before the useful body and remain `failed / html_parse_limit`. The 30,000-unit
-text cap primarily helps pages with fewer, longer text nodes. The event cap is a
-CPU/content tradeoff, not a guarantee of a complete article or a production CPU bound.
+All endpoints below require a session. Mutations require exact Origin matching.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/settings/ai` | Provider/model, limits, key last4, built-in prices and overrides; no key ciphertext/plaintext |
+| `PUT /api/settings/ai` | Partial provider/model/daily/cost-limit update; provider changes clear the key |
+| `PUT /api/settings/ai/key` | `{key}`; AES-256-GCM; returns last4 only |
+| `DELETE /api/settings/ai/key` | Remove stored key |
+| `PUT /api/settings/ai/prices` | `{provider,model,input_per_mtok,cached_input_per_mtok,cache_write_per_mtok,output_per_mtok}` in USD/million tokens |
+| `POST /api/settings/ai/test` | Small call using saved settings/key; normal cost limits/pause/accounting, no daily-item count; atomic global 3/minute and 20/hour admission; zero daily limit blocks tests |
+| `GET /api/settings/ai/usage` | Rolling hour/day calls, tokens, estimated USD, reservations; JST today/limited counts, pause state/reason, next day |
+| `POST /api/settings/ai/resume` | Clear pause/429 streak; retain usage, so unchanged costs can immediately pause again |
+| `POST /api/items/:id/resummarize` | 202; existing pending/retry-wait requests keep counters and send nothing; new requests reset retries and atomically queue once; active processing returns 409; normal limits |
+
+`0003_ai_processing.sql` adds item claim/start/run count; settings config version,
+pause reason and 429 streak; usage cache-read/write and unknown tokens, operation ID, purpose, reservation
+state, exemption and error; `ai_model_prices`; item `ai_retryable`, `fetch_retryable`
+and `job_enqueued_at`. There is no Cron lease table. Earlier migrations
+are unchanged. The original settings price columns remain unused for compatibility;
+`ai_model_prices` overrides the built-in table in `src/server/ai/model.ts`.
+
+Every provider call uses `src/server/ai/gateway.ts`, the provider-specific Gateway
+route, Authenticated Gateway, disabled payload logging/cache and custom token costs.
+**Google is unverified.** Its provisional OpenAI-compatible path and provider auth
+header/prefix are centralized together in `GATEWAY_ROUTES`. The settings page shows
+this status when Google is selected. The [official Google Gateway example](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/)
+uses a native `google-ai-studio/v1/models/{model}:generateContent` path with
+`x-goog-api-key`; adopting it also needs native request/response adapters. The parent
+must verify routing, authentication, schema support and usage during production preparation.
+Mock compatibility is not evidence of real Google Gateway compatibility.
+Per-request headers set one Gateway attempt and prevent Unified Billing fallback.
+OpenAI/Gemini use JSON schema; DeepSeek uses JSON object plus a Japanese prompt/example
+and one repair attempt only for invalid output. DeepSeek explicitly sets
+`thinking:{type:"disabled"}` for both summaries and connection tests, matching the
+[official thinking control](https://api-docs.deepseek.com/guides/thinking_mode/). Each repair reserves its own cost.
+Response JSON is verified in the app, strings are truncated by Unicode codepoint,
+and invented list IDs fail validation. `detail_summary` stores JSON TEXT
+`{points:string[],summary:string}`. AI list assignments are replaced, manual ones
+survive; imported tag assignments survive their exempt first run.
+
+No body means no summary: content retry must complete first. Input body/quotes have
+a combined 12,000-unit cap, reserving up to 3,000 for quotes. At most 500 existing
+tags and 100 lists are passed; oversized inputs/taxonomies and unknown prices set
+`status=failed,ai_retryable=0` with a reason, and do not call AI. They stay out of
+automatic selection until an explicit resummary resets eligibility. Configuration,
+pause and daily-limit deferrals retain eligibility and do not consume attempts. Output is capped at 1,800 tokens, connection tests at 64.
+Input reservations use full request UTF-8 bytes + 1,024 tokens and the higher of
+input/cache-write prices. D1 conditionally reserves costs and claims the item atomically.
+Reservations count in rolling totals; absent usage, timeout and interruptions retain
+the estimate. This is a conservative estimate, not a provider billing guarantee.
+
+Prices require finite input/output/cache-write values in **[0.001, 1,000,000] USD/million tokens**;
+cached input may be zero but cannot exceed ordinary input. D1 CHECK constraints,
+the settings API and runtime validation reject invalid/legacy prices. Overrides
+below built-in prices are allowed within these bounds. Zero cost caps or a zero
+daily limit block normal calls and connection tests; the existing initial-import
+exception below is retained.
+
+Built-in `gpt-6-luna` cache writes cost **$0.125/million** (input $0.10,
+cache read $0.01, output $0.50), following the [official model price](https://developers.openai.com/api/docs/models/gpt-6-luna)
+and [default caching rules](https://developers.openai.com/api/docs/guides/prompt-caching).
+Google/DeepSeek write rates equal their ordinary input rates. Settlement subtracts
+cache-read/write subsets from ordinary input before applying their respective rates.
+4,000 writes plus 100 output tokens cost $0.00055. Only known usage fields are
+accepted. Unknown fields or a calculated cost above the reservation (including an
+input underestimate) retain the full reservation as `uncertain` and pause all AI,
+including imports and connection tests, with `usage_unrecognized` until `/resume`.
+In-flight successes, 429 responses and cost stops cannot weaken that pause reason.
+Invalid/missing usage also retains the reservation. All four rates are sent through [Gateway custom costs](https://developers.cloudflare.com/ai-gateway/configuration/custom-costs/),
+including `per_cache_write_token`. Provider caching is accounted for, not disabled.
+Connection test slots are reserved in the same conditional INSERT as costs;
+failed/uncertain calls retain their slots until the rolling windows expire.
+
+Daily processing counts are JST operations (including failed/in-flight operations),
+not calls; a DeepSeek repair shares an operation. Imported `source=karakeep,ai_runs=0`
+first operations bypass app cost/daily gates, including a repair. Later retries and
+resummaries use normal limits. Migration costs still appear in rolling totals.
+429 is never immediately retried; two consecutive 429 calls pause all work,
+including imports. A `gateway_429` pause remains latched until `/resume`, even if
+an already-running call succeeds or settles over budget. Gateway Spend limits
+remain an independent production safeguard.
+
+Saving sends a fetch job and returns immediately. Successful fetch consumers send
+an AI job, so content conversion and summarization have separate invocation CPU
+budgets. A new resummary sends one AI message; pending or retry-wait requests preserve counters and enqueue timestamps. There is no combined fetch/AI path or remaining
+HTTP-background-time calculation. Each provider call still has an eight-second timeout.
+
+## Queue delivery and recovery
+
+`wrangler.jsonc`: batch size **1**, batch timeout **0**, maximum concurrency **2**,
+maximum retries **2** (three deliveries), default retry delay **60 seconds**, no DLQ.
+Batch size one keeps HTML/PDF conversion separate from other work; concurrency two
+limits simultaneous queued provider calls, including during migration. HTTP connection tests have separate global rolling admission limits (3/minute and 20/hour). A DeepSeek repair
+is sequential inside one processing operation and does not add a queue message.
+
+Fetch claims count attempts at acquisition; AI claims and cost reservations are
+atomic. Each stage stops after three attempts across *all* deliveries and requeues.
+A converter failure with empty HTML fallback retains `markdown_failed` and remains retryable within the same three-attempt ceiling, even when fallback reached its parse limit.
+While a message awaits retry, its `job_enqueued_at` stays set so Cron and `/resume`
+send no duplicate. The marker is released on successful fetch-to-AI handoff,
+terminal failure/ack, or the final delivery (attempt 3 with `max_retries=2`) before
+Queues discards the message. Unexpected failures follow the same delivery rule.
+Transient failures use `message.retry({delaySeconds:60*attempts})` (normally 60/120s).
+Permanent errors and exhausted work are explicitly acked and remain failed in D1.
+Duplicate deliveries cannot overwrite a completed fetch or acquire an active AI claim.
+Transport retries never reset the application counters. Unexpected failures leave
+work recoverable from D1; if delivery retries run out, Cron can re-send it.
+
+Paused, daily-limited or unconfigured AI jobs are acked, with no AI attempt/cost,
+and `job_enqueued_at` is cleared. **D1 retains the work** beyond queue retention.
+Cron filters these jobs while blocked; `/resume` immediately calls the same bounded
+`requeuePending(env,limit?,now?)`, and Cron finds remaining jobs after resume/JST
+midnight. Fetch work continues independently of AI stops. Initial imports bypass
+only app cost/daily gates, never a 429 stop.
+
+The hourly backstop recovers up to 100 stale AI claims (two minutes), fetch claims
+(one minute) and orphan cost reservations, then atomically selects at most 100 jobs
+and sends one `sendBatch`. It never processes them itself. Successful sends retain
+`job_enqueued_at` for 24 hours to avoid repeatedly publishing a backlog; failed
+sends clear it. Retention-expired jobs are republished at the next hourly tick.
+Direct sends and concurrent sweeps use conditional atomic updates of the same timestamp; none republish a message younger than 24 hours. Fetch completion and a new resummary clear the timestamp for the next stage/request. Concurrent sweeps select different rows. D1 replaces a DLQ as the durable source of
+item state/reasons, avoiding another queue and its operations. The stage-7 importer
+can call `requeuePending` repeatedly (100 at a time; stop when it returns zero) after
+inserting items, without running AI in its import loop. A Cron or resume call sends
+one batch only; larger recovery backlogs continue on later hourly ticks.
+
+The [Free Queues allowance](https://developers.cloudflare.com/queues/platform/pricing/)
+is **10,000 operations/day**, with [24-hour retention](https://developers.cloudflare.com/queues/platform/limits/).
+Each small message normally costs write+read+delete = 3 operations; fetch+AI costs
+**6 operations/item**, or **1,666 complete items/day** before retries/recovery traffic.
+200 items with both stages use about **1,200 operations**. An AI-only resummary costs
+3 operations (up to 3,333/day); each retry adds a read, and a fresh re-send adds a new
+message's operations. `sendBatch` does not discount per-message operations. Reaching
+the Free allowance can fail delivery/sends; D1 keeps pending state for later recovery.
+This queue estimate does not include Workers/D1 free limits or provider charges.
+
+See [the stage 3 report](docs/stage3-implementation.md) for design and production checks.
+
+## Local CPU measurement
+
+Run `node scripts/bench-content.mjs` on Windows after `npm ci`. Optional arguments
+`markdown`, `markdown-failure`, `fallback`, `pdf`, `ai` or `mockdb` select subsets.
+The script bundles real code using existing esbuild/Miniflare, starts an isolated
+workerd and measures Windows process user+kernel CPU. No cloud bindings or real AI
+requests are used. Setup, encryption of the fixture key, migrations and warmup are
+outside the counters; key **decryption** is included in every `processItem` call.
+
+AI measurements run the **entire `processItem`**: settings/item reads, pricing,
+taxonomy/input generation, serialization/token estimate, AES-GCM decryption,
+reservation, mocked Gateway response handling, validation, settlement and save.
+Mock-D1 mode executes all real SQL preparation paths (17 statements for OpenAI,
+23 for a DeepSeek repair) with snapshot reads/no-op writes, 1,000 operations each.
+Local-D1 mode uses real migrations, transactions and FTS, 100 operations each.
+The process CPU counter also charges that local storage emulator's SQL/FTS work;
+it does not isolate billable Worker CPU from storage-service CPU.
+
+Measured 2026-10-26, Windows / Node 24.11.0, mean CPU milliseconds per operation:
+
+| Entire AI operation | Mock D1 (Worker logic) | Local D1 + FTS emulator |
+| --- | --- | --- |
+| OpenAI, 100 tags / 20 lists | 0.250 | 8.750 |
+| DeepSeek with one repair, 100 / 20 | 0.313 | 12.500 |
+| OpenAI, 500 tags / 100 lists | 0.484 | 10.625 |
+| DeepSeek with one repair, 500 / 100 | 0.563 | not measured |
+
+HTML averages below show approximately 512 KiB / 1 MiB. Conversion/input sniffing,
+stream handling and local parsing are included; real remote conversion is mocked.
+
+| HTML fixture | Local fallback | Markdown success | Conversion failure + fallback |
+| --- | --- | --- | --- |
+| Paragraphs | 1.250 / 1.250 | 2.344 / 4.063 | 2.031 / 3.906 |
+| One-character paragraphs | 2.656 / 2.188 | 3.594 / 4.375 | 2.969 / 4.688 |
+| Script-heavy | 1.563 / 1.094 | 3.125 / 4.219 | 2.031 / 4.531 |
+
+PDF preparation/result handling: **1.875 ms at 1 MiB**, **3.125 ms at 2 MiB**.
+Fallback is event-limited and can retain little/no useful text. The small mock-D1
+AI times support batch size one; they do not establish a production 10 ms bound.
+HTTP authentication, binding transport, real cold starts and production CPU
+accounting remain unmeasured. The local-D1 process totals above can exceed 10 ms,
+so production observation is still needed after an authorized deployment; they
+must not be presented as Worker-only CPU. Network/storage waits do not count as
+CPU, per the [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#cpu-time).
