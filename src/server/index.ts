@@ -8,6 +8,7 @@ import { clearSessionCookie, readSession } from './auth/session';
 import { saveItem, getItem } from './items';
 import { aiRoutes, resummarizeRoutes } from './ai/routes';
 import { consumeJobs, runScheduled } from './jobs';
+import { libraryRoutes } from './library';
 import type { Bindings, Job } from './types';
 
 export const app = new Hono<AppEnv>();
@@ -42,6 +43,7 @@ app.route('/api/passkeys', passkeyRoutes);
 app.route('/api/tokens', tokenRoutes);
 app.route('/api/settings/ai', aiRoutes);
 app.route('/api/items', resummarizeRoutes);
+app.route('/api', libraryRoutes);
 app.get('/api/me', c => c.json({ authenticated: true }));
 app.post('/api/auth/logout', async c => {
   await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(c.get('session').id).run();

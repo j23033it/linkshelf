@@ -1,4 +1,4 @@
-# linkshelf 要件・仕様（ドラフト v0.9）
+# linkshelf 要件・仕様（ドラフト v1.0）
 
 > 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
@@ -128,6 +128,22 @@
 | — | 条件で自動的に集めるリスト（スマートリスト）は作らない |
 | — | 既読・アーカイブ機能は作らない |
 
+F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone 実機（PWA の standalone）では未検証。公開前に確認する。
+
+**段階 4 の実装契約**
+
+- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags` だけ。`content_text` と `detail_summary` は返さない
+- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at` を返す
+- 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
+- 削除・タグ・リストの手動修正：`DELETE /api/items/:id`、`PUT /api/items/:id/classification`（`{tags, list_ids}`）。手動修正は `items.tags_manual` / `items.lists_manual` を立て、以後の再要約では AI がタグ・リストを変更しない（明示的に外した分類も戻らない）。再び AI に任せる操作は段階 4 では用意しない。手動で入れたリストは `added_by='user'`
+- 一覧は `(created_at DESC, id DESC)` インデックスと行値カーソル比較を使う。タグ・リストは所属の複合インデックスから対象を取得してから並べる
+- 一覧のスクロール復元と鮮度を分ける。「再読み込み」、アプリが非表示から表示に戻ったとき、60 秒以上経過後の画面再表示で 1 回更新し、常時ポーリングはしない。読み込み中に保存しても新しい世代の取得を実行し、古い応答は反映しない。分類と件数は App で共有し、詳細選択では再集計しない。再要約・削除の失敗は詳細画面内に表示する。再読み込みはタグ・リストの取得もやり直す
+- タグ一覧：`GET /api/tags`（件数付き、`sort=name` で名前順、既定は件数順）。リスト：`GET /api/lists`（アイコン・名前・説明・件数）、`POST /api/lists`、`PUT /api/lists/:id`、`DELETE /api/lists/:id`。リストを削除してもアイテムは消えない
+- エクスポート：`GET /api/export?cursor=` は 200 件ずつ返す。タグ・リストは初回だけ、書き出し時刻は全ページに含み、`next_cursor` が null になるまでブラウザが順番に取得し、従来の形式の JSON 1 ファイルにまとめる。各リクエストの D1 クエリ数は固定の少数にし、途中で失敗したら自動再試行せずエラーを表示する。明示的な許可リストだけを出力し、AI キーの暗号文・API トークンのハッシュ・パスキー・セッション・AI の処理権や費用記録は含めない
+- X の開き方：iPhone（User-Agent の `iPhone` / `iPod`）の X は `https://x.com/i/status/{ID}` のユニバーサルリンクで「X アプリで開く」。PC・iPad・Android の X と、全端末の Web は元の URL をブラウザで開く。iPhone 実機（PWA の standalone）では未検証。公開前に確認する
+- 画面：スマホは下部タブバー + 検索 + ＋。768〜1023px はサイドメニュー + 一覧で詳細は全画面レイヤー。1024px 以上はサイドメニュー + 一覧 + 詳細の 3 列で、詳細の「戻る」は隠す（1023px 以下では表示）。アイテム選択時は URL を `/items/:id` に更新し、別のアイテム選択は履歴を置き換える。タグ・リスト・設定は PC でも読みやすい幅に収める。第三者の本文・引用・タイトルはテキストとして描画し、HTML として挿入しない
+- 画面の日本語文言は `src/client/strings.ts` に集約する。AI を呼ぶ操作（再要約・接続テスト）は確認ダイアログを出し、処理中は無効化する。再開も費用が発生し得るため確認する
+
 ### 4.5 設定
 
 | ID | 内容 |
@@ -187,7 +203,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、キューのコンシューマーからも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
-- データ：全件を JSON でエクスポートできる
+- データ：全件を JSON でエクスポートできる。本文・要約・引用・タグ・リスト・状態を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
 
 ## 6. 構成案
 
@@ -210,7 +226,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_retryable, fetch_retryable, job_enqueued_at
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
@@ -228,7 +244,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
-`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
+`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
 
 ## 8. karakeep からの移行
 

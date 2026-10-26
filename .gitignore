@@ -7,3 +7,4 @@ dist/
 !.dev.vars.example
 .env*
 coverage/
+docs/design/screenshots/extra/

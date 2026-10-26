@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, date, domain, errorMessage, safeUrl, useAction, type Item, type List } from './api';
+import { ErrorMessage, Icon, Modal } from './ui';
+import { strings as s } from './strings';
+import type { Navigate } from './router';
+
+function Classification({ item, close, changed, lists }: { item: Item; lists: List[]; close: () => void; changed: () => void }) {
+  const [tags, setTags] = useState(item.tags.map(tag => tag.name).join('\n')), [selected, setSelected] = useState(item.lists.map(list => list.id));
+  const action = useAction(), tagField = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { const frame = requestAnimationFrame(() => tagField.current?.focus()); return () => cancelAnimationFrame(frame); }, [lists]);
+  return <Modal title={s.editClassification} close={close}><form onSubmit={event => { event.preventDefault(); void action.run(async () => {
+    const names = tags.split('\n').map(tag => tag.trim().replace(/^#/u, '').trim()).filter(Boolean);
+    await api('/api/items/' + item.id + '/classification', 'PUT', { tags: names, list_ids: selected }); changed(); close();
+  }); }}><fieldset disabled={action.busy}>
+    <label for="manual-tags">{s.tags}</label><textarea ref={tagField} id="manual-tags" value={tags} onInput={e => setTags(e.currentTarget.value)} /><p class="muted">{s.tagsHint}</p>
+    <legend>{s.lists}</legend>{lists?.map(list => <label class="check-row" key={list.id}><input type="checkbox" checked={selected.includes(list.id)} onChange={e => setSelected(e.currentTarget.checked ? [...selected, list.id] : selected.filter(id => id !== list.id))} />{list.icon} {list.name}</label>)}
+    <p class="muted">{s.manualHint}</p><button class="primary" type="submit">{action.busy ? s.working : s.save}</button>
+  </fieldset><ErrorMessage error={action.error} /></form></Modal>;
+}
+
+export function Detail({ id, back, navigate, changed, revision, lists }: { id: string; back: () => void; navigate: Navigate; changed: () => void; revision: number; lists: List[] }) {
+  const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
+  const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    let cancelled = false; setLoading(true); setLoadError('');
+    void api<Item>('/api/items/' + id).then(result => { if (!cancelled) { setItem(result); setLoading(false); } })
+      .catch(error => { if (!cancelled) { setLoadError(errorMessage(error)); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [id, revision, attempt]);
+  useEffect(() => { setItem(null); setEditing(false); setNotice(''); scroll.current?.scrollTo({ top: 0 }); pane.current?.focus({ preventScroll: true }); }, [id]);
+  useEffect(() => {
+    // The native details element has no outside-click or Escape handling.
+    const outside = (event: Event) => { if (menu.current?.open && !menu.current.contains(event.target as Node)) menu.current.removeAttribute('open'); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && menu.current?.open) { menu.current.removeAttribute('open'); menu.current.querySelector('summary')?.focus(); } };
+    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+  }, []);
+  const closeMenu = () => menu.current?.removeAttribute('open');
+  // Use the x.com universal link (F-33). iPhone hardware in standalone PWA
+  // mode is unverified; confirm app opening before publication.
+  const iPhone = /iPhone|iPod/u.test(navigator.userAgent);
+  const xApp = item?.kind === 'x' && iPhone;
+  const link = item ? safeUrl(xApp ? item.canonical_url : item.url) ?? safeUrl(item.canonical_url) : undefined;
+  const fetchNote = item?.fetch_error ? s.fetchErrors[item.fetch_error] : '';
+  const aiNote = item?.error ? s.errors[item.error] ?? item.error : '';
+  return <article class="detail-pane" ref={pane} tabIndex={-1} aria-label={s.detail}>
+    <div class="detail-scroll" ref={scroll}>
+      <div class="detail-toolbar"><button class="icon-button detail-back" aria-label={s.back} onClick={back}><Icon name="back" /></button>
+        {item && <details class="item-menu" ref={menu}><summary aria-label={s.more}><Icon name="more" /></summary><div class="menu">
+          <button disabled={action.busy || item.status === 'processing' || item.status === 'pending' || item.fetch_status !== 'done'} onClick={() => { closeMenu(); if (confirm(s.confirmResummarize)) void action.run(async () => { await api('/api/items/' + id + '/resummarize', 'POST'); setNotice(s.resummarizeAccepted); changed(); }); }}>{s.resummarize}</button>
+          <button disabled={action.busy} onClick={() => { closeMenu(); setEditing(true); }}>{s.editClassification}</button>
+          <button class="danger" disabled={action.busy} onClick={() => { closeMenu(); if (confirm(s.confirmItemDelete)) void action.run(async () => { await api('/api/items/' + id, 'DELETE'); changed(); back(); }); }}>{s.remove}</button>
+        </div></details>}
+      </div>
+      <div class="detail-content">
+        <ErrorMessage error={action.error} /><ErrorMessage error={loadError} />{loadError && <button disabled={loading} onClick={() => setAttempt(value => value + 1)}>{s.retry}</button>}
+        {loading && !item && <p role="status">{s.loading}</p>}
+        {notice && <p class="message" role="status">{notice}</p>}
+        {item && <><div class="meta detail-meta"><span class={`kind ${item.kind}`}>{item.kind === 'x' ? 'X' : 'Web'}</span><span>{item.author || domain(item.canonical_url)}</span>{item.published_at && <span>{s.published} {date(item.published_at)}</span>}<span>{s.stored} {date(item.created_at, true)}</span></div>
+          <h1>{item.title_summary || item.source_title || domain(item.canonical_url)}</h1>
+          <div class="chips">{item.tags.map(tag => <a class="chip" key={tag.id} href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}{item.lists.map(list => <a class="chip list-chip" key={list.id} href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }}>{list.icon} {list.name}</a>)}</div>
+          {item.url && <p class="source-url"><span class="source-label">{s.originalUrl}</span>{xApp ? item.url : <a href={safeUrl(item.url) ?? undefined} target="_blank" rel="noopener noreferrer">{item.url}</a>}</p>}
+          {item.thread_partial && <p class="note">{s.partialThread}</p>}
+          {item.fetch_status === 'failed' ? <p class="note">{fetchNote || s.fetchFailed}{!fetchNote && item.fetch_error && <small>{item.fetch_error}</small>}</p>
+            : item.fetch_status !== 'done' ? <p class="note">{s.fetching}</p>
+            : fetchNote && <p class="note">{fetchNote}</p>}
+          {item.status === 'failed' && <p class="note">{s.failed}{aiNote && <small>{aiNote}</small>}</p>}
+          {item.status === 'processing' && <p class="note" role="status">{s.processing}</p>}
+          {item.detail_summary ? <><h2>{s.points}</h2><ul class="points">{item.detail_summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul><h2>{s.summary}</h2><p class="summary-text">{item.detail_summary.summary}</p></>
+            : !item.detail_summary && item.status !== 'processing' && item.fetch_status === 'done' && <><p class="muted summary-empty">{s.summaryPending}</p><p class="muted">{s.pendingHint}</p></>}
+          {item.quoted_content.length > 0 && <><h2>{s.quotes}</h2>{item.quoted_content.map(quote => <blockquote class="quote" key={quote.post_id}><strong>{quote.author.name} (@{quote.author.screen_name})</strong><p>{quote.text}</p><a href={safeUrl(quote.url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a></blockquote>)}</>}
+          {item.source_title && item.title_summary && <div class="source-title"><h2>{s.sourceTitle}</h2><p>{item.source_title}</p></div>}
+          {item.content_text && <details class="original-text"><summary>{s.originalText}</summary><p>{item.content_text}</p></details>}
+        </>}
+      </div>
+    </div>
+    {item && link && <div class="detail-bottom"><a class={`open-button ${xApp ? 'x-button' : 'primary'}`} href={link} target="_blank" rel="noopener noreferrer">{xApp ? s.openX : s.openBrowser}<Icon name="arrow" /></a></div>}
+    {editing && item && <Classification item={item} lists={lists} close={() => setEditing(false)} changed={changed} />}
+  </article>;
+}
+
+export function SaveSheet({ close, saved, open }: { close: () => void; saved: () => void; open: (id: string) => void }) {
+  const [url, setUrl] = useState(''), [duplicate, setDuplicate] = useState<string | null>(null), action = useAction();
+  return <Modal title={s.saveUrl} close={close}><form onSubmit={event => { event.preventDefault(); void action.run(async () => {
+    const result = await api<{ id: string; duplicate: boolean }>('/api/items', 'POST', { url });
+    if (result.duplicate) setDuplicate(result.id); else saved();
+  }); }}><fieldset disabled={action.busy}><label for="save-url">{s.url}</label><input autoFocus id="save-url" type="url" inputMode="url" autoCapitalize="off" spellcheck={false} required maxLength={8192} placeholder={s.urlPlaceholder} value={url} onInput={e => { setUrl(e.currentTarget.value); setDuplicate(null); }} /><button class="primary" type="submit">{action.busy ? s.working : s.save}</button></fieldset><ErrorMessage error={action.error} />
+    {duplicate && <div class="message" role="status"><p>{s.duplicate}</p><button type="button" onClick={() => open(duplicate)}>{s.openExisting}</button></div>}
+    <p class="muted">{s.saveHint}</p></form></Modal>;
+}

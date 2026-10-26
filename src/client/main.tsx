@@ -1,145 +1,70 @@
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import {
-  browserSupportsWebAuthn, startRegistration, startAuthentication,
-  type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
-} from '@simplewebauthn/browser';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, useAction, useRead, type List, type Tag, type Usage } from './api';
 import { strings as s } from './strings';
+import { Auth, Settings, type AuthStatus } from './account';
+import { Browse, type BrowseCache } from './browse';
+import { Detail, SaveSheet } from './detail';
+import { ErrorMessage, Icon } from './ui';
+import { useRouter } from './router';
 import './style.css';
-import { AiSettings } from './ai-settings';
+import { isStale, onVisible } from './reads';
 
-type AuthStatus = { authenticated: boolean; setupRequired: boolean };
-type Passkey = { id: string; name: string; last_used_at: number | null };
-type Purpose = 'ios' | 'extension' | 'mcp';
-type Token = { purpose: Purpose };
-class ApiError extends Error {
-  constructor(readonly code: string, readonly status: number) { super(code); }
-}
-
-async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method, credentials: 'same-origin', cache: 'no-store',
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new ApiError((data as { error: string }).error, response.status);
-  return data as T;
-}
-
-function App() {
-  const [status, setStatus] = useState<AuthStatus | null>(null);
-  const [page, setPage] = useState<'home' | 'settings'>('home');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [secret, setSecret] = useState('');
-  const [passkeys, setPasskeys] = useState<Passkey[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
-  const [name, setName] = useState('');
-  const [tokens, setTokens] = useState<Token[]>([]);
-  const [issued, setIssued] = useState<{ purpose: Purpose; token: string } | null>(null);
-  const supportsPasskeys = browserSupportsWebAuthn();
-
-  async function refresh() {
-    const next = await api<AuthStatus>('/api/auth/status');
-    setStatus(next);
-    if (!next.authenticated) { setIssued(null); setPasskeys([]); setTokens([]); setPage('home'); }
-    return next;
-  }
-  async function loadSettings() {
-    const [keys, currentTokens] = await Promise.all([api<Passkey[]>('/api/passkeys'), api<Token[]>('/api/tokens')]);
-    setPasskeys(keys); setTokens(currentTokens);
-    setNames(Object.fromEntries(keys.map(key => [key.id, key.name])));
-  }
-  async function run(task: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true); setError(''); setNotice('');
-    try { await task(); }
-    catch (err) {
-      setError(err instanceof ApiError ? (s.errors[err.code] ?? s.error) : s.error);
-      if (err instanceof ApiError && (err.status === 401 || err.code === 'setup_closed')) {
-        try { await refresh(); } catch { /* Retain the actionable error. */ }
-      }
-    } finally { setBusy(false); }
-  }
-  useEffect(() => { void run(async () => { await refresh(); }); }, []);
-
-  async function register(setup: boolean) {
-    const base = setup ? '/api/auth/setup' : '/api/passkeys';
-    const options = await api<PublicKeyCredentialCreationOptionsJSON>(`${base}/options`, 'POST', setup ? { secret } : {});
-    setSecret('');
-    const response = await startRegistration({ optionsJSON: options });
-    await api(`${base}/verify`, 'POST', { response, name: name.trim() || s.defaultPasskey });
-    setName('');
-    await refresh();
-    if (!setup) { await loadSettings(); setNotice(s.passkeyAdded); }
-  }
-  async function login() {
-    const options = await api<PublicKeyCredentialRequestOptionsJSON>('/api/auth/login/options', 'POST');
-    const response = await startAuthentication({ optionsJSON: options });
-    await api('/api/auth/login/verify', 'POST', { response });
-    await refresh();
-  }
-
-  return <main class={status?.authenticated ? 'shell' : 'auth-shell'} aria-busy={busy}>
-    <header><a class="brand" href="/">{s.appName}</a>
-      {status?.authenticated && <nav aria-label={s.appName}>
-        <button disabled={busy} aria-current={page === 'home' ? 'page' : undefined} onClick={() => { setPage('home'); setIssued(null); }}>{s.home}</button>
-        <button disabled={busy} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => void run(async () => { await loadSettings(); setPage('settings'); })}>{s.settings}</button>
-      </nav>}
-    </header>
-    {!status && !error && <p role="status">{s.loading}</p>}
-    {!status && error && <button disabled={busy} onClick={() => void run(async () => { await refresh(); })}>{s.retry}</button>}
-    {status && !status.authenticated && <section class="card auth-card">
-      {status.setupRequired ? <form onSubmit={event => { event.preventDefault(); void run(() => register(true)); }}>
-        <h1>{s.setup}</h1>
-        <label for="setup-secret">{s.secret}</label>
-        <input id="setup-secret" type="password" autoComplete="off" required value={secret} maxLength={1024} onInput={event => setSecret(event.currentTarget.value)} disabled={busy} />
-        <button class="primary" disabled={busy || !supportsPasskeys || !secret}>{busy ? s.working : s.register}</button>
-      </form> : <button class="primary" disabled={busy || !supportsPasskeys} onClick={() => void run(login)}>{busy ? s.working : s.login}</button>}
-      {!supportsPasskeys && <p role="alert">{s.unsupported}</p>}
-    </section>}
-    {status?.authenticated && page === 'home' && <section class="card"><h1>{s.home}</h1><p class="status-pill">{s.loggedIn}</p><p class="muted">{s.homePlaceholder}</p></section>}
-    {status?.authenticated && page === 'settings' && <>
-      <h1>{s.settings}</h1>
-      <section class="card"><h2>{s.passkeys}</h2>
-        <ul>{passkeys.map(key => <li key={key.id}>
-          <form onSubmit={event => { event.preventDefault(); void run(async () => { await api(`/api/passkeys/${key.id}`, 'PATCH', { name: names[key.id] }); await loadSettings(); setNotice(s.saved); }); }}>
-            <label for={`name-${key.id}`}>{s.passkeyName}</label>
-            <input id={`name-${key.id}`} value={names[key.id] ?? key.name} maxLength={100} required disabled={busy} onInput={event => setNames({ ...names, [key.id]: event.currentTarget.value })} />
-            <p class="muted">{s.lastUsed}: {key.last_used_at ? new Date(key.last_used_at).toLocaleString('ja-JP') : s.never}</p>
-            <div class="actions"><button disabled={busy}>{s.rename}</button><button type="button" disabled={busy || passkeys.length <= 1} onClick={() => { if (confirm(s.confirmRemove)) void run(async () => { await api(`/api/passkeys/${key.id}`, 'DELETE'); await loadSettings(); setNotice(s.passkeyRemoved); }); }}>{s.remove}</button></div>
-          </form>
-        </li>)}</ul>
-        {passkeys.length === 1 && <p class="muted">{s.lastKey}</p>}
-        <form onSubmit={event => { event.preventDefault(); void run(() => register(false)); }}>
-          <label for="new-name">{s.passkeyName}</label>
-          <input id="new-name" value={name} maxLength={100} disabled={busy} onInput={event => setName(event.currentTarget.value)} />
-          <button disabled={busy || !supportsPasskeys}>{s.addPasskey}</button>
-          {!supportsPasskeys && <p>{s.unsupported}</p>}
-        </form>
-      </section>
-      <section class="card"><h2>{s.tokens}</h2>
-        <ul>{(['ios', 'extension', 'mcp'] as const).map(purpose => {
-          const exists = tokens.some(token => token.purpose === purpose);
-          return <li key={purpose} class="token-row"><div><strong>{s[purpose]}</strong><p class="muted">{exists ? s.issued : s.notIssued}</p></div>
-            <button disabled={busy} onClick={() => { if (!exists || confirm(s.confirmReissue)) void run(async () => { setIssued(null); setIssued(await api(`/api/tokens/${purpose}`, 'POST')); await loadSettings(); }); }}>{exists ? s.reissue : s.issue}</button>
-          </li>;
-        })}</ul>
-        {issued && <div class="token-result"><p><strong>{s[issued.purpose]}</strong> — {s.tokenOnce}</p><label for="token-value">{s.tokenValue}</label><textarea id="token-value" readOnly value={issued.token} spellcheck={false} /><button onClick={() => setIssued(null)}>{s.closeToken}</button></div>}
-      </section>
-      <AiSettings request={api} />
-      <section class="card actions"><button disabled={busy} onClick={() => void run(async () => { await api('/api/auth/logout', 'POST'); await refresh(); })}>{s.logout}</button>
-        <button disabled={busy} onClick={() => { if (confirm(s.confirmLogoutAll)) void run(async () => { await api('/api/auth/logout-all', 'POST'); await refresh(); }); }}>{s.logoutAll}</button>
-      </section>
-    </>}
-    {error && <p class="message error" role="alert">{error}</p>}
-    {notice && <p class="message" role="status">{notice}</p>}
-  </main>;
+export function App() {
+  const [status, setStatus] = useState<AuthStatus | null>(null), [usage, setUsage] = useState<Usage | null>(null), [tags, setTags] = useState<Tag[]>([]), [lists, setLists] = useState<List[]>([]);
+  const library = useRead(), refreshedAt = useRef(0), sharedRevision = useRef(-1);
+  const [revision, setRevision] = useState(0), cache = useRef<BrowseCache>(new Map()), action = useAction();
+  const { route, navigate, back } = useRouter(), detail = route.url.startsWith('/items/'), saving = route.url === '/save';
+  const base = detail || saving ? route.from ?? '/' : route.url, settings = base === '/settings';
+  const id = detail ? route.url.slice(7).split('?')[0] : null;
+  const tabs = [{ path: '/', name: s.home, icon: 'home' }, { path: '/lists', name: s.lists, icon: 'lists' }, { path: '/tags', name: s.tags, icon: 'tags' }, { path: '/settings', name: s.settings, icon: 'settings' }];
+  const active = (path: string) => path === '/' ? base === '/' : base.startsWith(path);
+  async function refresh() { const next = await api<AuthStatus>('/api/auth/status'); setStatus(next); if (!next.authenticated) { cache.current.clear(); setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0; } }
+  const changed = () => { for (const entry of cache.current.values()) entry.updatedAt = 0; setRevision(value => value + 1); };
+  useEffect(() => { void action.run(refresh); const expired = () => { cache.current.clear(); setStatus({ authenticated: false, setupRequired: false }); }; window.addEventListener('session-expired', expired); return () => window.removeEventListener('session-expired', expired); }, []);
+  useEffect(() => {
+    if (!status?.authenticated) { library.cancel(); return; }
+    if (sharedRevision.current === revision && !isStale(refreshedAt.current)) return;
+    sharedRevision.current = revision; refreshedAt.current = Date.now();
+    void library.run(async () => {
+      const [usage, tags, lists] = await Promise.all([api<Usage>('/api/settings/ai/usage'), api<Tag[]>('/api/tags'), api<List[]>('/api/lists')]);
+      return { usage, tags, lists };
+    }, data => { setUsage(data.usage); setTags(data.tags); setLists(data.lists); });
+  }, [status?.authenticated, revision, base]);
+  useEffect(() => {
+    if (status?.authenticated) return onVisible(document, changed);
+  }, [status?.authenticated]);
+  useEffect(() => { document.title = `${s.appName}${settings ? ' · ' + s.settings : ''}`; }, [settings]);
+  if (!status) return <main class="auth-shell"><h1 class="brand">{s.appName}</h1><p role="status">{s.loading}</p><ErrorMessage error={action.error} />{action.error && <button onClick={() => void action.run(refresh)}>{s.retry}</button>}</main>;
+  if (!status.authenticated) return <Auth status={status} refresh={refresh} />;
+  const link = (path: string, name: string, icon: string) => <a href={path} aria-current={active(path) ? 'page' : undefined} onClick={event => { event.preventDefault(); navigate(path); }}><Icon name={icon} /><span>{name}</span></a>;
+  const collections = base === '/tags' || base === '/lists';
+  return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
+    <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={base} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} />}
+    {!settings && (id ? <Detail key={id} id={id} back={back} navigate={navigate} changed={changed} revision={revision} lists={lists} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
+    {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
+    {saving && <SaveSheet close={back} saved={() => { changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
+  </div>;
 }
 
 render(<App />, document.getElementById('app')!);
+
+// Updates wait for an explicit tap, preserving unsaved form fields. A returning
+// PWA checks again on visibility, then reloads exactly once on controllerchange.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+  window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(registration => {
+    function offer() {
+      if (!registration.waiting || document.getElementById('app-update')) return;
+      const banner = document.createElement('div'); banner.id = 'app-update'; banner.className = 'update-banner'; banner.setAttribute('role', 'status');
+      const label = document.createElement('span'); label.textContent = s.updateReady;
+      const button = document.createElement('button'); button.textContent = s.update;
+      button.onclick = () => { button.disabled = true; registration.waiting?.postMessage({ type: 'SKIP_WAITING' }); };
+      banner.appendChild(label); banner.appendChild(button); document.body.appendChild(banner);
+    }
+    offer(); registration.addEventListener('updatefound', () => registration.installing?.addEventListener('statechange', offer));
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { offer(); void registration.update().catch(() => {}); } });
+    let reloaded = false; const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  }).catch(() => {}); });
 }

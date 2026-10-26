@@ -1,8 +1,8 @@
 # linkshelf
 
-Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–3 provide authentication,
-URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls and
-temporary settings. Bookmark screens and MCP tools remain for later stages.
+Personal bookmark PWA on Cloudflare Workers + D1 + Queues (Free plan). Stages 1–4 provide authentication,
+URL ingestion, X/Web/PDF retrieval, AI summaries/classification, cost controls, and the bookmark,
+search, settings, login and PC screens. MCP tools and the Chrome extension remain for later stages.
 
 ## Local development (Node 24)
 
@@ -63,7 +63,9 @@ builds and caches public HTML/JS/CSS/icons, never `/api` or `/mcp` responses.
 Tests run in workerd with an isolated local D1, applying the real SQL migrations.
 They test setup gating, WebAuthn challenge lifecycle, session issuance/refresh/revocation,
 failure throttling, Origin checks, API boundaries, token purposes/rotation, AES-GCM, and
-Japanese FTS5 insert/update/delete, AI output/usage validation, atomic reservations,
+Japanese FTS5 insert/update/delete, library list pagination/filtering/search (short LIKE terms,
+trigram terms and literal FTS operators), item deletion, manual tag/list edits, list CRUD and
+secret-free paginated export (1,307 real D1 rows), replaceable reads/visibility refresh, AI output/usage validation, atomic reservations,
 queue delivery/retry/ack/deduplication, bounded Cron requeue, JST quotas, settings/key APIs and Markdown conversion routes.
 Queue sends, AI/Gateway/Markdown external calls and WebAuthn signature verification are mocked;
 options generation and all D1 operations are real. A real authenticator and real AI
@@ -96,7 +98,8 @@ explicitly migrating previously encrypted API keys.
    `npm ci && npm run build`, deploy command `npx wrangler deploy`, production branch
    `main`, and disable builds/deploys for nonproduction branches.
 5. Verify the custom domain `linkshelf.0030514.xyz`, WebAuthn RP/Origin values, real
-   passkey flows on iPhone/PC, cookie persistence, and shell update/offline behavior.
+   passkey flows on iPhone/PC, cookie persistence, shell update/offline behavior, the
+   three responsive layouts, and the iPhone "X アプリで開く" universal link in standalone mode.
 6. **Ask the user before every deployment**, including a push that triggers Workers Builds,
    remote resource changes, and any update to the Personal Lab index page.
 
@@ -134,7 +137,14 @@ error codes; Japanese UI copy is centralized in `src/client/strings.ts`.
 | `POST /api/tokens/:purpose` | Session; issue/rotate `ios`, `extension`, `mcp`; plaintext once |
 | `POST /api/ingest` | Bearer `ios` / `extension` only; save URL, fetch content in background |
 | `POST /api/items` | Session + Origin; same saving behavior, source `web` |
-| `GET /api/items/:id` | Session; item with JSON arrays decoded for inspection |
+| `GET /api/items` | Session; 20-item cursor page, `tag` / `list` filters, `q` search; card fields only |
+| `GET /api/items/:id` | Session; detail with decoded summary/quotes/tags/lists and fetch state |
+| `DELETE /api/items/:id` | Session + Origin; delete item and its classifications, keep usage |
+| `PUT /api/items/:id/classification` | Session + Origin; manual `{tags,list_ids}`; sets authoritative manual flags |
+| `GET /api/tags` | Session; tag counts, `sort=name` or default count order |
+| `GET /api/lists`, `POST /api/lists` | Session; list counts / create (max 100) |
+| `PUT /api/lists/:id`, `DELETE /api/lists/:id` | Session; rename/icon/description / delete without deleting items |
+| `GET /api/export?cursor=` | Session; 200-item JSON page with `next_cursor`; metadata on first page; no secrets or sessions |
 | `/mcp` | Bearer `mcp` only; authenticated stub returns 501 |
 
 All other API paths require a session, including unknown paths and unlisted auth methods.
@@ -172,21 +182,22 @@ IDs are application UUID strings, public keys are base64 TEXT, and array fields
 
 `settings` defaults: `daily_limit=100`, `cost_limit_1h=0.5`, `cost_limit_24h=2`, `ai_paused=0`.
 `ai_usage.item_id` is nullable so later connection-test usage can be recorded without an item.
-Trigram `MATCH` supports Japanese queries of at least **3 characters**; a later search API
-must handle 1–2 character queries explicitly (for example, escaped `LIKE`). Local tests
-verify trigram support and this short-query limitation. The parent agent should fold these
-decisions into the canonical requirements/screens documents with its review commit.
+Trigram `MATCH` supports Japanese queries of at least **3 characters**; the stage 4 search API
+handles 1–2 character queries with escaped `LIKE`. `0004_screens.sql` adds
+`items.tags_manual` / `items.lists_manual`; the canonical requirements and screen documents
+record the manual-classification policy and screenshot set.
 
 ## Layout
 
-- `src/server/`: Hono entrypoint, generated-binding adapter, Web Crypto utilities.
+- `src/server/`: Hono entrypoint, generated-binding adapter, Web Crypto utilities, library/list/export API.
 - `src/server/auth/`: passkeys, sessions, one-time challenges, rate limiting, scoped tokens.
 - `src/shared/url.ts`: pure URL normalization and shared-text URL extraction, reusable by migration.
 - `src/server/content/`: bounded external fetches, X self-thread/quote parsing, HTML text extraction.
-- `src/client/`: temporary Preact screens, shared Japanese strings, light/dark styles.
-- `migrations/`: initial whole-application schema and FTS triggers.
-- `tests/`: real D1/Worker integration and crypto tests.
-- `public/`, `scripts/`: PWA shell, reproducible icons and build-specific cache versioning.
+- `src/client/`: Preact screens (router, home/tags/lists/detail/settings/login), shared strings, responsive light/dark styles.
+- `migrations/`: schema, FTS triggers, content/AI state and manual-classification flags.
+- `tests/`: real D1/Worker integration, library API, crypto and parsing tests.
+- `public/`, `scripts/`: PWA shell, static integration guides, reproducible icons and build-specific cache versioning.
+- `docs/design/screenshots/`: eight representative screenshots; other captures live in ignored `extra/`.
 
 Implementation references: [Workers static assets](https://developers.cloudflare.com/workers/static-assets/),
 [Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/reference/api/),
@@ -375,6 +386,71 @@ Saving sends a fetch job and returns immediately. Successful fetch consumers sen
 an AI job, so content conversion and summarization have separate invocation CPU
 budgets. A new resummary sends one AI message; pending or retry-wait requests preserve counters and enqueue timestamps. There is no combined fetch/AI path or remaining
 HTTP-background-time calculation. Each provider call still has an eight-second timeout.
+
+## Stage 4: bookmark screens and library API
+
+The app screens are now implemented in `src/client/` with Preact and URL routes:
+`/`, `/lists`, `/lists/:id`, `/tags`, `/tags/:name`, `/search?q=`, `/items/:id`, `/save`
+and `/settings`. The layout is mobile-first (375–430px, floating tab bar + search + add),
+768–1023px (sidebar + list, full-screen detail layer), and 1024px+ (sidebar + list + detail
+columns). On desktop, selecting an item keeps the list visible, selects the card, and
+replaces `/items/:id` in history; Back returns to the list. Each URL remembers its list
+scroll position. Tag/list/settings screens use a readable centered width on desktop.
+Hover feedback, Tab navigation, Escape-closing dialogs/menu and light/dark
+`prefers-color-scheme` are implemented. All Japanese screen text is in `src/client/strings.ts`.
+
+The library API is session-authenticated; every mutation keeps the exact-Origin check.
+`GET /api/items` returns 20 items per cursor page with `created_at,id` keys and only card
+fields. `tag` and `list` filter, and `q` searches `title_summary`, `detail_summary`,
+`source_title`, `content_text` and `quoted_content`. Terms of 3+ code points use FTS5
+trigram `MATCH`; 1–2 code point terms use escaped `LIKE` (`ESCAPE '\'`). Each term is wrapped
+in double quotes and internal quotes are doubled, so FTS operators such as `NEAR`, `OR`,
+`*`, parentheses and `"` are treated literally. The API returns detail summary JSON,
+quotes, thread state, fetch state, tags/lists and the original URL.
+
+Manual classification (`PUT /api/items/:id/classification`) sets `items.tags_manual` and
+`items.lists_manual` (`0004_screens.sql`). Later summaries still update the title and body
+summary but never modify tags or lists; manually removed assignments do not come back. There
+is intentionally no "return classification to AI" action yet. User-added lists use
+`added_by='user'`. `DELETE /api/items/:id` removes the item, its classifications and FTS
+rows while usage records remain; deleting a list cascades only its list links.
+
+`GET /api/export?cursor=` returns 200 items per page with an explicit allowlist.
+The browser fetches pages sequentially and downloads one JSON file. Settings, API-key ciphertext, token hashes, passkeys, sessions and AI
+claims/usage are never exported. `npm test` covers pagination, filters, Japanese short/long
+search terms and literal FTS punctuation, deletion, manual edits surviving an in-flight AI
+save, list CRUD and the secret-free export.
+
+F-33: on iPhone (`iPhone` / `iPod` in the User-Agent), X items use the canonical
+`https://x.com/i/status/{id}` universal link and the label "X アプリで開く". This remains
+unverified on iPhone hardware in standalone PWA mode and must be checked before publication. PC/iPad/Android X items and all Web items use
+the original URL in the browser. Third-party text is always rendered as text; no
+`dangerouslySetInnerHTML` is used.
+
+The service worker's build hash changes with each shell build; the client offers an update
+banner and reloads once after `SKIP_WAITING`, so an old shell is not left running. API and
+MCP responses are never cached. Static guides live at `/guides/ios.html` and
+`/guides/mcp.html`; MCP tools and the Chrome extension remain later-stage work.
+
+[`docs/design/screenshots/`](docs/design/screenshots/) contains eight representative captures
+taken with local demo data (no real AI calls):
+`home-375-light.png`, `detail-375-dark.png`, `home-768-light.png`, `detail-1280-light.png`, `home-1280-dark.png`, `settings-1280-light.png`, `save-375-light.png`, `login-375-light.png`.
+The seven affected screens were recaptured against local D1 without AI calls; login was retained.
+Other captures are in ignored `docs/design/screenshots/extra/`.
+
+Lists preserve scroll separately from freshness. The refresh button, return from a hidden app,
+and reopening a screen after 60 seconds fetch fresh data once; there is no polling.
+App shares tag/list counts and does not recount them on detail selection. At 1024px and above,
+the detail column omits the back button. Mutation failures appear in the detail screen.
+Export uses sequential 200-item API pages (`/api/export?cursor=`), then the browser downloads
+one JSON file with the existing allowlisted schema. Failed pages stop without automatic retries.
+Concurrent edits during export are not a transaction snapshot; browser memory scales with file size.
+
+For browser regressions, run `npm run dev`, open the local app, and execute
+`await (await import('/tests/browser-regression.ts')).runBrowserRegression()` in its browser console.
+This uses fixture APIs, restores the app afterward, and makes no AI requests. It covers read races,
+freshness/scroll, shared metadata recovery/counts, detail errors, F-33 links and the current viewport's
+back-button breakpoint; run at 375, 768 and 1280px.
 
 ## Queue delivery and recovery
 

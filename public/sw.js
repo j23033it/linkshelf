@@ -1,6 +1,9 @@
 // Cache only the public app shell; all API/authentication data stays on the network.
 const CACHE = 'linkshelf-shell-__BUILD_ID__';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') void self.skipWaiting();
+});
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);

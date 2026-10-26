@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from './types';
 import { extractFirstUrl, isXHost, normalizeUrl } from '../shared/url';
 import { enqueueJob } from './jobs';
+import { detail } from './library';
 
 export async function saveItem(c: Context<AppEnv>) {
   const body: unknown = await c.req.json();
@@ -33,9 +34,7 @@ export async function saveItem(c: Context<AppEnv>) {
 }
 
 export async function getItem(c: Context<AppEnv>) {
-  const item = await c.env.DB.prepare('SELECT * FROM items WHERE id=?').bind(c.req.param('id')).first();
+  const item = await detail(c.env.DB, c.req.param('id')!);
   if (!item) return c.json({ error: 'not_found' }, 404);
-  return c.json({ ...item, thread_partial: !!item.thread_partial,
-    thread_post_ids: JSON.parse(String(item.thread_post_ids)), image_urls: JSON.parse(String(item.image_urls)),
-    quoted_content: item.quoted_content ? JSON.parse(String(item.quoted_content)) : [] });
+  return c.json(item);
 }

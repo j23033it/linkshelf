@@ -107,15 +107,15 @@ export async function saveSummary(db: D1Database, itemId: string, claim: string,
     db.prepare(`INSERT INTO tags(id,name) SELECT json_extract(value,'$.id'),json_extract(value,'$.name') FROM json_each(?)
       WHERE ${guard} ON CONFLICT(name) DO NOTHING`).bind(newTags, itemId, claim),
     // Imported assignments survive the exempt first run. Later summaries replace tags.
-    db.prepare(`DELETE FROM item_tags WHERE item_id=? AND ${guard}
+    db.prepare(`DELETE FROM item_tags WHERE item_id=? AND ${guard} AND (SELECT tags_manual FROM items WHERE id=item_id)=0
       AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=? AND exempt_limits=1)`)
       .bind(itemId, itemId, claim, claim),
     db.prepare(`INSERT INTO item_tags(item_id,tag_id) SELECT ?,t.id FROM tags t JOIN json_each(?) j ON t.name=j.value
-      WHERE ${guard} ON CONFLICT DO NOTHING`).bind(itemId, names, itemId, claim),
-    db.prepare(`DELETE FROM list_items WHERE item_id=? AND added_by='ai' AND ${guard}`).bind(itemId, itemId, claim),
+      WHERE ${guard} AND (SELECT tags_manual FROM items WHERE id=?)=0 ON CONFLICT DO NOTHING`).bind(itemId, names, itemId, claim, itemId),
+    db.prepare(`DELETE FROM list_items WHERE item_id=? AND added_by='ai' AND ${guard} AND (SELECT lists_manual FROM items WHERE id=item_id)=0`).bind(itemId, itemId, claim),
     db.prepare(`INSERT INTO list_items(list_id,item_id,added_by,added_at)
       SELECT l.id,?,'ai',? FROM lists l JOIN json_each(?) j ON l.id=j.value WHERE ${guard}
-      ON CONFLICT DO NOTHING`).bind(itemId, Date.now(), listIds, itemId, claim),
+      AND (SELECT lists_manual FROM items WHERE id=?)=0 ON CONFLICT DO NOTHING`).bind(itemId, Date.now(), listIds, itemId, claim, itemId),
     db.prepare(`UPDATE items SET title_summary=?,detail_summary=?,status='done',processed_at=?,error=NULL,ai_claim_id=NULL,ai_started_at=NULL
       WHERE id=? AND ai_claim_id=? AND status='processing'`)
       .bind(summary.title, JSON.stringify({ points: summary.points, summary: summary.summary }), Date.now(), itemId, claim),

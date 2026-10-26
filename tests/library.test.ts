@@ -1,0 +1,168 @@
+import { env } from 'cloudflare:workers';
+import { createExecutionContext } from 'cloudflare:test';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { app } from '../src/server';
+import { sha256 } from '../src/server/crypto';
+import { SESSION_COOKIE, SESSION_LIFETIME } from '../src/server/auth/session';
+import { mockQueue } from './queue-mock';
+import { collectExport, type ExportPage } from '../src/client/export';
+import { saveSummary } from '../src/server/ai/process';
+
+const origin = 'http://localhost:5173', jobs = mockQueue();
+let cookie: string;
+beforeEach(async () => {
+  const token = crypto.randomUUID(), now = Date.now();
+  await env.DB.prepare('INSERT INTO sessions(id,token_hash,created_at,last_seen_at,expires_at) VALUES(?,?,?,?,?)')
+    .bind('session', await sha256(token), now, now, now + SESSION_LIFETIME).run();
+  cookie = `${SESSION_COOKIE}=${token}`;
+});
+async function request(path: string, method = 'GET', body?: unknown, authenticated = true, requestOrigin = origin, observedQueries?: string[]) {
+  const db = observedQueries ? new Proxy(env.DB, { get(target, property) {
+    if (property === 'prepare') return (sql: string) => { observedQueries.push(sql); return target.prepare(sql); };
+    const value = Reflect.get(target, property, target); return typeof value === 'function' ? value.bind(target) : value;
+  } }) : env.DB;
+  return app.request(origin + '/api' + path, { method, headers: { ...(authenticated ? { Cookie: cookie } : {}), Origin: requestOrigin, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body) }, { ...env, DB: db, JOBS: jobs, APP_ORIGIN: origin }, createExecutionContext());
+}
+async function insert(id: string, created = 100, title = '日本語の開発資料') {
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,source_title,content_text,detail_summary,quoted_content,fetch_status)
+    VALUES(?,?,?,'web','web',?,?,? ,?,?, 'done')`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, created, title,
+      '本文には学習と日本の情報。記号 % _ \\ " * NEAR(a) OR を含む。', JSON.stringify({ points: ['要点'], summary: '詳細な要約です' }),
+      JSON.stringify([{ post_id: '1', url: 'https://x.com/test/status/1', author: { name: '引用者', screen_name: 'test' }, text: '引用の中の固有語' }])).run();
+}
+type Page = { items: { id: string; tags: { name: string }[] }[]; next_cursor: string | null };
+const page = async (path = '/items') => (await request(path)).json() as Promise<Page>;
+
+describe('library APIs', () => {
+  it('paginates 20 items with stable timestamp ties, even with intervening insert/delete', async () => {
+    for (let i = 0; i < 43; i++) await insert(String(i).padStart(2, '0'));
+    const first = await page(); expect(first.items).toHaveLength(20); expect(first.items[0].id).toBe('42');
+    await insert('new', 101); await request('/items/42', 'DELETE');
+    const second = await page(`/items?cursor=${encodeURIComponent(first.next_cursor!)}`);
+    const third = await page(`/items?cursor=${encodeURIComponent(second.next_cursor!)}`);
+    expect(second.items).toHaveLength(20); expect(third.items).toHaveLength(3); expect(third.next_cursor).toBeNull();
+    expect(new Set([...first.items, ...second.items, ...third.items].map(i => i.id)).size).toBe(43);
+    expect((await request('/items?cursor=bad')).status).toBe(400);
+    const raw = await (await request('/items')).text(); expect(raw).not.toContain('content_text'); expect(raw).not.toContain('detail_summary');
+  });
+  it('supports Japanese short/long terms in every field and literal FTS operators/punctuation', async () => {
+    await insert('match'); await insert('other', 101, 'unrelated');
+    await env.DB.prepare('UPDATE items SET content_text=NULL,detail_summary=NULL,quoted_content=NULL WHERE id=?').bind('other').run();
+    for (const q of ['日', '日本', '日本語', '開発資料', '学習', '詳細な', '固有語', '"', '*', '%', '_', '\\', 'NEAR(a)', 'OR', '記号 %', '日本 学習', '" OR *']) {
+      expect((await page('/items?q=' + encodeURIComponent(q))).items.map(i => i.id), q).toEqual(['match']);
+    }
+    for (const q of ['NEAR(不存在)', '不存在', '%%', '__', '*NEAR*']) expect((await page('/items?q=' + encodeURIComponent(q))).items, q).toEqual([]);
+    expect((await request('/items?q=' + 'a'.repeat(301))).status).toBe(400);
+  });
+  it('creates/edits/deletes lists, counts tags/lists, filters both, and parses detail JSON', async () => {
+    await insert('a'); await insert('b');
+    const response = await request('/lists', 'POST', { name: '読む', icon: '📖', description: '長文を読むための資料' });
+    expect(response.status).toBe(201); const { id } = await response.json() as { id: string };
+    expect((await request('/items/a/classification', 'PUT', { tags: ['日本語', '日本語', '学習'], list_ids: [id] })).status).toBe(200);
+    expect((await request('/items/b/classification', 'PUT', { tags: ['学習'], list_ids: [] })).status).toBe(200);
+    expect((await page('/items?tag=' + encodeURIComponent('日本語'))).items.map(i => i.id)).toEqual(['a']);
+    expect((await page('/items?list=' + id + '&tag=' + encodeURIComponent('学習'))).items.map(i => i.id)).toEqual(['a']);
+    expect(await (await request('/tags')).json()).toMatchObject([{ name: '学習', count: 2 }, { name: '日本語', count: 1 }]);
+    expect(await (await request('/tags?sort=name')).json()).toMatchObject([{ name: '学習' }, { name: '日本語' }]);
+    expect(await (await request('/lists')).json()).toMatchObject([{ id, count: 1 }]);
+    const detail = await (await request('/items/a')).json();
+    expect(detail).toMatchObject({ detail_summary: { points: ['要点'], summary: '詳細な要約です' }, thread_partial: false, tags_manual: true, fetch_status: 'done', lists: [{ id, added_by: 'user' }], quoted_content: [{ text: '引用の中の固有語' }] });
+    expect((await request(`/lists/${id}`, 'PUT', { name: '読む資料', icon: '🔖', description: '変更した説明' })).status).toBe(200);
+    expect((await request(`/lists/${id}`, 'DELETE')).status).toBe(200);
+    expect((await request('/items/a')).status).toBe(200); expect((await page()).items).toHaveLength(2);
+    expect(await (await request('/lists')).json()).toEqual([]);
+  });
+  it('manual selections, including removals, survive an in-flight AI summary', async () => {
+    await insert('a');
+    const list = await (await request('/lists', 'POST', { name: '資料', icon: '📖', description: '' })).json() as { id: string };
+    await env.DB.prepare("UPDATE items SET status='processing',ai_claim_id='claim' WHERE id='a'").run();
+    await request('/items/a/classification', 'PUT', { tags: ['手動'], list_ids: [] });
+    await saveSummary(env.DB, 'a', 'claim', { title: '新しい要約', points: ['1', '2', '3'], summary: '本文', tags: ['AI分類'], list_ids: [list.id] });
+    expect(await (await request('/items/a')).json()).toMatchObject({ status: 'done', tags: [{ name: '手動' }], lists: [] });
+    expect((await request('/items/a/classification', 'PUT', { tags: [], list_ids: [list.id] })).status).toBe(200);
+    expect(await (await request('/items/a')).json()).toMatchObject({ tags: [], lists: [{ added_by: 'user' }] });
+    expect((await request('/items/a/classification', 'PUT', { tags: ['x'], list_ids: ['missing'] })).status).toBe(400);
+    expect((await request('/items/missing/classification', 'PUT', { tags: [], list_ids: [] })).status).toBe(404);
+    expect((await request('/lists', 'POST', { name: '', icon: '📖', description: '' })).status).toBe(400);
+  });
+  it('deletion cascades classifications/FTS, keeps usage and lists, and returns 404 on repeat', async () => {
+    await insert('a');
+    await request('/items/a/classification', 'PUT', { tags: ['消去対象'], list_ids: [] });
+    await env.DB.prepare(`INSERT INTO ai_usage(id,item_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at) VALUES('usage','a','openai','test',1,1,0.01,100)`).run();
+    expect((await request('/items/a', 'DELETE')).status).toBe(200);
+    expect((await page('/items?q=' + encodeURIComponent('日本語'))).items).toEqual([]);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM item_tags').first()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT item_id,estimated_cost FROM ai_usage WHERE id='usage'").first()).toEqual({ item_id: null, estimated_cost: 0.01 });
+    expect((await request('/items/a', 'DELETE')).status).toBe(404);
+  });
+  it('exports all bodies and associations with an explicit secret-free schema', async () => {
+    for (let i = 0; i < 28; i++) await insert(String(i));
+    await env.DB.prepare("UPDATE settings SET ai_api_key_encrypted='secret-ciphertext',ai_api_key_last4='abcd'").run();
+    await env.DB.prepare("INSERT INTO api_tokens(id,name,purpose,token_hash,created_at) VALUES('t','test','ios','secret-hash',100)").run();
+    const response = await request('/export'), raw = await response.text(), data = JSON.parse(raw);
+    expect(response.headers.get('Cache-Control')).toBe('no-store'); expect(data.items).toHaveLength(28); expect(data.next_cursor).toBeNull();
+    expect(data.items[0]).toMatchObject({ content_text: expect.any(String), detail_summary: { summary: '詳細な要約です' } });
+    for (const forbidden of ['secret-ciphertext', 'secret-hash', 'token_hash', 'passkeys', 'sessions', 'ai_api_key', 'ai_claim_id']) expect(raw).not.toContain(forbidden);
+    expect(Object.keys(data).sort()).toEqual(['exported_at', 'items', 'lists', 'next_cursor', 'tags', 'version']);
+  });
+  it('exports 1307 real D1 rows over seven bounded requests and excludes later inserts', async () => {
+    await env.DB.prepare(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1307)
+      INSERT INTO items(id,url,canonical_url,kind,source,created_at,content_text)
+      SELECT printf('export-%04d',x),'https://example.com/'||x,'https://example.com/'||x,'web','web',x,'body '||x FROM n`).run();
+    let calls = 0;
+    const data = await collectExport(async path => {
+      const queries: string[] = [];
+      const response = await request(path.slice(4), 'GET', undefined, true, origin, queries); expect(response.status).toBe(200);
+      // Includes the session read: at most five statements initially, two later.
+      expect(queries.length).toBeLessThanOrEqual(calls === 0 ? 5 : 2);
+      const page = await response.json() as ExportPage;
+      expect(page.items.length).toBeLessThanOrEqual(200);
+      if (++calls === 1) await insert('after-export', 9999);
+      else { expect(page.tags).toBeUndefined(); expect(page.lists).toBeUndefined(); }
+      return page;
+    });
+    expect(calls).toBe(7); expect(data.items).toHaveLength(1307);
+    expect(new Set(data.items.map(item => (item as { id: string }).id)).size).toBe(1307);
+    for (const cursor of ['bad', btoa('[0,-1,1]'), btoa('[0,1]'), btoa('[0,1,1.2]')])
+      expect((await request('/export?cursor=' + encodeURIComponent(cursor))).status).toBe(400);
+    expect((await request('/export?cursor=')).status).toBe(400);
+  });
+  it('uses cursor range search without sorting and classification indexes without a full item scan', async () => {
+    const plan = async (sql: string, ...values: (string | number)[]) => (await env.DB.prepare('EXPLAIN QUERY PLAN ' + sql).bind(...values).all()).results.map(row => row.detail).join(' | ');
+    const actualPlan = async (path: string, ...values: (string | number)[]) => {
+      const queries: string[] = [];
+      expect((await request(path, 'GET', undefined, true, origin, queries)).status).toBe(200);
+      const sql = queries.find(sql => sql.includes('FROM items i'))!;
+      expect(sql).toBeDefined(); return plan(sql, ...values);
+    };
+    const token = encodeURIComponent(btoa(JSON.stringify([100, 'z'])));
+    const cursor = await actualPlan('/items?cursor=' + token, 100, 'z');
+    expect(cursor).toContain('SEARCH i USING INDEX items_created_at_id'); expect(cursor).not.toContain('TEMP B-TREE');
+    const tag = await actualPlan('/items?tag=rare&cursor=' + token, 'rare', 100, 'z');
+    expect(tag).toContain('SEARCH it USING COVERING INDEX item_tags_tag_id'); expect(tag).not.toMatch(/SCAN i(?: |$)/);
+    const list = await actualPlan('/items?list=rare&cursor=' + token, 'rare', 100, 'z');
+    expect(list).toContain('SEARCH li USING COVERING INDEX sqlite_autoindex_list_items_1'); expect(list).not.toMatch(/SCAN i(?: |$)/);
+    // Stable timestamp ties and the cursor still work when both classifications apply.
+    await env.DB.prepare(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<43)
+      INSERT INTO items(id,url,canonical_url,kind,source,created_at)
+      SELECT printf('filter-%02d',x),'https://example.com/'||x,'https://example.com/'||x,'web','web',100 FROM n`).run();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO tags(id,name) VALUES('rare','rare')"),
+      env.DB.prepare("INSERT INTO lists(id,name,created_at) VALUES('rare','rare',100)"),
+      env.DB.prepare("INSERT INTO item_tags(item_id,tag_id) SELECT id,'rare' FROM items"),
+      env.DB.prepare("INSERT INTO list_items(list_id,item_id,added_by,added_at) SELECT 'rare',id,'user',100 FROM items"),
+    ]);
+    const first = await page('/items?tag=rare&list=rare');
+    const second = await page('/items?tag=rare&list=rare&cursor=' + encodeURIComponent(first.next_cursor!));
+    expect(first.items).toHaveLength(20); expect(second.items).toHaveLength(20);
+    expect(new Set([...first.items, ...second.items].map(item => item.id)).size).toBe(40);
+  });
+  it('requires session for every read/mutation, and Origin for all mutations', async () => {
+    for (const path of ['/items', '/tags', '/lists', '/export']) expect((await request(path, 'GET', undefined, false)).status).toBe(401);
+    for (const [path, method, body] of [['/items/a', 'DELETE', undefined], ['/items/a/classification', 'PUT', { tags: [], list_ids: [] }], ['/lists', 'POST', { name: 'x', icon: 'x', description: '' }], ['/lists/a', 'PUT', { name: 'x', icon: 'x', description: '' }], ['/lists/a', 'DELETE', undefined]] as const) {
+      expect((await request(path, method, body, false)).status).toBe(401);
+      expect((await request(path, method, body, true, 'https://evil.example')).status).toBe(403);
+    }
+    expect(jobs.send).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,49 @@
+import { useRef, useState } from 'preact/hooks';
+import { strings as s } from './strings';
+import { latestRead } from './reads';
+export class ApiError extends Error {
+  constructor(readonly code: string, readonly status: number) { super(code); }
+}
+export function errorMessage(error: unknown) {
+  return error instanceof ApiError ? s.errors[error.code] ?? s.error : s.error;
+}
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch(path, { method, credentials: 'same-origin', cache: 'no-store',
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await response.json();
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
+    throw new ApiError((data as { error: string }).error, response.status);
+  }
+  return data as T;
+}
+export function useAction() {
+  const locked = useRef(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  async function run(task: () => Promise<void>) {
+    if (locked.current) return;
+    locked.current = true; setBusy(true); setError('');
+    try { await task(); } catch (err) { setError(errorMessage(err)); }
+    finally { locked.current = false; setBusy(false); }
+  }
+  return { busy, error, run };
+}
+export function useRead() {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const reader = useRef<ReturnType<typeof latestRead> | null>(null);
+  reader.current ??= latestRead((busy, error) => { setBusy(busy); setError(error === undefined ? '' : errorMessage(error)); });
+  return { busy, error, ...reader.current };
+}
+export type TagRef = { id: string; name: string };
+export type Tag = TagRef & { count: number };
+export type ListRef = { id: string; name: string; icon: string; added_by?: 'ai' | 'user' };
+export type List = ListRef & { description: string; count: number };
+export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | null; source_title: string | null; author: string | null;
+  canonical_url: string; created_at: number; status: string; error: string | null; fetch_status: string; fetch_error: string | null; tags: TagRef[] };
+export type Item = CardItem & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
+  quoted_content: { post_id: string; url: string; author: { name: string; screen_name: string }; text: string }[];
+  thread_partial: boolean; lists: ListRef[]; published_at: number | null; tags_manual: boolean; lists_manual: boolean };
+export type Usage = { ai_paused: boolean; pause_reason: string | null; daily_limit_reached: boolean };
+export const date = (value: number, full = false) => new Date(value).toLocaleDateString('ja-JP', full ? { year: 'numeric', month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric' });
+export function safeUrl(value: string) { try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } }
+export function domain(value: string) { try { return new URL(value).hostname; } catch { return ''; } }

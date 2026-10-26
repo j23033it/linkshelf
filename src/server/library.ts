@@ -1,0 +1,138 @@
+import { Hono } from 'hono';
+import type { AppEnv } from './types';
+
+export const libraryRoutes = new Hono<AppEnv>();
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const text = (v: unknown, max: number, empty = false): v is string => typeof v === 'string' && (empty || !!v.trim()) && [...v].length <= max;
+export const itemFields = `i.id,i.url,i.canonical_url,i.kind,i.source_title,i.author,i.site_name,i.content_text,
+  i.quoted_content,i.thread_post_ids,i.thread_partial,i.image_urls,i.title_summary,i.detail_summary,i.status,i.error,
+  i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual`;
+const tagsSql = `(SELECT json_group_array(json_object('id',t.id,'name',t.name)) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)`;
+const listsSql = `(SELECT json_group_array(json_object('id',l.id,'name',l.name,'icon',l.icon,'added_by',li.added_by)) FROM list_items li JOIN lists l ON l.id=li.list_id WHERE li.item_id=i.id)`;
+export function decodeItem(row: Record<string, unknown>) {
+  return { ...row, thread_partial: !!row.thread_partial, tags_manual: !!row.tags_manual, lists_manual: !!row.lists_manual,
+    ...Object.fromEntries(['quoted_content', 'thread_post_ids', 'image_urls', 'tags', 'lists'].map(key => [key, JSON.parse(String(row[key] ?? '[]'))])),
+    detail_summary: row.detail_summary ? JSON.parse(String(row.detail_summary)) : null };
+}
+export async function detail(db: D1Database, id: string) {
+  const row = await db.prepare(`SELECT ${itemFields},${tagsSql} AS tags,${listsSql} AS lists FROM items i WHERE i.id=?`).bind(id).first();
+  return row ? decodeItem(row) : null;
+}
+
+// Every whitespace-delimited term must occur in at least one searchable field.
+// Quoted FTS phrases make operators, quotes and punctuation literal. Short terms
+// use escaped LIKE because trigram MATCH cannot find fewer than 3 code points.
+function searchConditions(query: string, values: (string | number)[]) {
+  return query.trim().split(/\s+/u).filter(Boolean).map(term => {
+    if ([...term].length >= 3 && !term.includes('\0')) {
+      values.push(`"${term.replaceAll('"', '""')}"`);
+      return 'i.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)';
+    }
+    const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+    const fields = ['title_summary', 'detail_summary', 'source_title', 'content_text', 'quoted_content'];
+    values.push(...fields.map(() => pattern));
+    return `(${fields.map(field => `i.${field} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+  });
+}
+libraryRoutes.get('/items', async c => {
+  const q = c.req.query('q') ?? '', tag = c.req.query('tag'), list = c.req.query('list');
+  if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) return c.json({ error: 'invalid_search' }, 400);
+  const values: (string | number)[] = [], where = searchConditions(q, values);
+  if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
+  if (list !== undefined) { where.push('i.id IN (SELECT li.item_id FROM list_items li WHERE li.list_id=?)'); values.push(list); }
+  const cursor = c.req.query('cursor');
+  if (cursor) {
+    let decoded: unknown;
+    try { decoded = JSON.parse(atob(cursor)); } catch { return c.json({ error: 'invalid_cursor' }, 400); }
+    if (!Array.isArray(decoded) || decoded.length !== 2 || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) return c.json({ error: 'invalid_cursor' }, 400);
+    where.push('(i.created_at,i.id)<(?,?)'); values.push(decoded[0], decoded[1]);
+  }
+  const rows = (await c.env.DB.prepare(`SELECT i.id,i.kind,i.title_summary,
+    COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
+    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,${tagsSql} AS tags
+    FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT 21`).bind(...values).all()).results;
+  const page = rows.slice(0, 20), last = page.at(-1);
+  return c.json({ items: page.map(row => ({ ...row, tags: JSON.parse(String(row.tags)) })),
+    next_cursor: rows.length > 20 && last ? btoa(JSON.stringify([last.created_at, last.id])) : null });
+});
+libraryRoutes.delete('/items/:id', async c => {
+  const result = await c.env.DB.prepare('DELETE FROM items WHERE id=?').bind(c.req.param('id')).run();
+  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.put('/items/:id/classification', async c => {
+  const body: unknown = await c.req.json();
+  if (!object(body) || Object.keys(body).sort().join(',') !== 'list_ids,tags' || !Array.isArray(body.tags) || !Array.isArray(body.list_ids)
+    || body.tags.length > 20 || body.list_ids.length > 100 || !body.tags.every(v => text(v, 64)) || !body.list_ids.every(v => text(v, 200))) return c.json({ error: 'invalid_classification' }, 400);
+  const id = c.req.param('id'), db = c.env.DB;
+  if (!await db.prepare('SELECT id FROM items WHERE id=?').bind(id).first()) return c.json({ error: 'not_found' }, 404);
+  const names = [...new Set((body.tags as string[]).map(v => v.normalize('NFKC').trim()))];
+  if (names.some(v => !v || [...v].length > 64)) return c.json({ error: 'invalid_classification' }, 400);
+  const listIds = [...new Set(body.list_ids as string[])];
+  const found = await db.prepare('SELECT COUNT(*) AS n FROM lists WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(listIds)).first<{ n: number }>();
+  if (found?.n !== listIds.length) return c.json({ error: 'invalid_classification' }, 400);
+  // A batch is a transaction. AI saveSummary checks the manual flags inside its
+  // own transaction, so whichever runs first, this complete manual edit wins.
+  await db.batch([
+    db.prepare('UPDATE items SET tags_manual=1,lists_manual=1 WHERE id=?').bind(id),
+    db.prepare(`INSERT INTO tags(id,name) SELECT json_extract(value,'$.id'),json_extract(value,'$.name') FROM json_each(?) WHERE true ON CONFLICT(name) DO NOTHING`)
+      .bind(JSON.stringify(names.map(name => ({ id: crypto.randomUUID(), name })))),
+    db.prepare('DELETE FROM item_tags WHERE item_id=?').bind(id),
+    db.prepare(`INSERT INTO item_tags(item_id,tag_id) SELECT ?,id FROM tags WHERE name IN (SELECT value FROM json_each(?))`).bind(id, JSON.stringify(names)),
+    db.prepare('DELETE FROM list_items WHERE item_id=?').bind(id),
+    db.prepare(`INSERT INTO list_items(list_id,item_id,added_by,added_at) SELECT value,?,'user',? FROM json_each(?)`).bind(id, Date.now(), JSON.stringify(listIds)),
+  ]);
+  return c.json({ ok: true });
+});
+libraryRoutes.get('/tags', async c => {
+  const order = c.req.query('sort') === 'name' ? 't.name COLLATE NOCASE' : 'count DESC,t.name COLLATE NOCASE';
+  return c.json((await c.env.DB.prepare(`SELECT t.id,t.name,COUNT(it.item_id) AS count FROM tags t JOIN item_tags it ON it.tag_id=t.id GROUP BY t.id ORDER BY ${order}`).all()).results);
+});
+libraryRoutes.get('/lists', async c => c.json((await c.env.DB.prepare(`SELECT l.*,COUNT(li.item_id) AS count FROM lists l LEFT JOIN list_items li ON li.list_id=l.id GROUP BY l.id ORDER BY l.created_at,l.id`).all()).results));
+const validList = (b: unknown): b is { name: string; icon: string; description: string } => object(b) && Object.keys(b).sort().join(',') === 'description,icon,name'
+  && text(b.name, 100) && text(b.icon, 16) && text(b.description, 2000, true);
+libraryRoutes.post('/lists', async c => {
+  const body: unknown = await c.req.json();
+  if (!validList(body)) return c.json({ error: 'invalid_list' }, 400);
+  const id = crypto.randomUUID();
+  const result = await c.env.DB.prepare(`INSERT INTO lists(id,name,icon,description,created_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM lists)<100`)
+    .bind(id, body.name.trim(), body.icon.trim(), body.description.trim(), Date.now()).run();
+  return result.meta.changes ? c.json({ id }, 201) : c.json({ error: 'list_limit' }, 409);
+});
+libraryRoutes.put('/lists/:id', async c => {
+  const body: unknown = await c.req.json();
+  if (!validList(body)) return c.json({ error: 'invalid_list' }, 400);
+  const result = await c.env.DB.prepare('UPDATE lists SET name=?,icon=?,description=? WHERE id=?')
+    .bind(body.name.trim(), body.icon.trim(), body.description.trim(), c.req.param('id')).run();
+  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.delete('/lists/:id', async c => {
+  const result = await c.env.DB.prepare('DELETE FROM lists WHERE id=?').bind(c.req.param('id')).run();
+  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.get('/export', async c => {
+  const db = c.env.DB, cursor = c.req.query('cursor');
+  let after = 0, upper: number, exportedAt: number;
+  if (cursor !== undefined) {
+    let decoded: unknown;
+    try { decoded = JSON.parse(atob(cursor)); } catch { return c.json({ error: 'invalid_cursor' }, 400); }
+    if (!Array.isArray(decoded) || decoded.length !== 3 || !decoded.every(Number.isSafeInteger)
+      || decoded[0] < 0 || decoded[1] < decoded[0] || decoded[2] < 0) return c.json({ error: 'invalid_cursor' }, 400);
+    [after, upper, exportedAt] = decoded;
+  } else {
+    upper = (await db.prepare('SELECT MAX(rowid) AS n FROM items').first<{ n: number | null }>())?.n ?? 0;
+    exportedAt = Date.now();
+  }
+  // A fixed number of D1 queries per request, never a loop inside the Worker.
+  // Metadata is sent once; subsequent pages contain only allowed item fields.
+  const statements = [db.prepare(`SELECT i.rowid AS export_row,${itemFields},${tagsSql} AS tags,${listsSql} AS lists
+    FROM items i WHERE i.rowid>? AND i.rowid<=? ORDER BY i.rowid LIMIT 201`).bind(after, upper)];
+  if (cursor === undefined) statements.push(
+    db.prepare('SELECT id,name FROM tags ORDER BY name'),
+    db.prepare('SELECT id,name,icon,description,created_at FROM lists ORDER BY created_at,id'));
+  const [rows, tags, lists] = await db.batch<Record<string, unknown>>(statements), page = rows.results.slice(0, 200), last = page.at(-1);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ version: 1, exported_at: exportedAt,
+    ...(tags ? { tags: tags.results, lists: lists.results } : {}),
+    items: page.map(({ export_row: _, ...row }) => decodeItem(row)),
+    next_cursor: rows.results.length > 200 && last ? btoa(JSON.stringify([last.export_row, upper, exportedAt])) : null });
+});
