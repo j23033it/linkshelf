@@ -17,7 +17,7 @@
     "RP_ID": "linkshelf.0030514.xyz",
     "APP_ORIGIN": "https://linkshelf.0030514.xyz",
     "CF_ACCOUNT_ID": "2d9581022693bf27f73a260b1004a5f9",
-    "AI_GATEWAY_ID": "REPLACE_WITH_AI_GATEWAY_ID"
+    "AI_GATEWAY_ID": "linkshelf"
   },
   "d1_databases": [{
     "binding": "DB",
