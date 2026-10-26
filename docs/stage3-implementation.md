@@ -183,3 +183,5 @@ engy の割引を前提にせず、既定単価と `cf-aig-custom-cost` は入�
 ## 本番の接続テストを受けた修正（2026-10-26）
 
 本番の再テストで Gemini は成功（HTTP 200・8,501 ms）、engy は HTTP 200 だが `usage.completion_tokens_details.reasoning_tokens` が未知の項目として停止した。OpenAI 形式の標準の項目なので、engy・DeepSeek でも既知として受け入れる。`completion_tokens` の内数として扱い、内数になり得ない値なら上乗せ、`total_tokens - prompt_tokens` が大きければそれを出力にする（多めに数える側）。`cost` など他の未知の項目では引き続き停止する。
+
+本番で Gemini 3.5 Flash-Lite は要約が 30 秒で時間切れ、2.5 Flash-Lite は 404 だったため、主の既定を `gemini-3.1-flash-lite`（無料枠・推論 minimal）にした。接続テスト 2.1 秒、保存から要約完了まで 16 秒で、Gemini が要約した。Google と engy の「未検証」表示は削除した。

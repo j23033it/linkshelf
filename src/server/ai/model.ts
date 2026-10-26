@@ -10,7 +10,7 @@ export function isGoogleFreeTier(provider: Provider, price: Price) {
     && [price.input_per_mtok, price.cached_input_per_mtok, price.cache_write_per_mtok, price.output_per_mtok].every(n => n === 0);
 }
 export const DEFAULT_MODELS: Record<Provider, string> = {
-  openai: 'gpt-6-luna', google: 'gemini-3.5-flash-lite', deepseek: 'deepseek-flash',
+  openai: 'gpt-6-luna', google: 'gemini-3.1-flash-lite', deepseek: 'deepseek-flash',
   engy: 'deepseek-v4.1-flash-1017',
 };
 // USD / million tokens, reviewed 2026-10-26. DeepSeek uses peak pricing.

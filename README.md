@@ -375,7 +375,7 @@ updates it once. Cost, unknown-usage and fallback engy 402 stops apply to every 
 Unknown usage stops before any fallback/repair. Rolling usage includes
 distinct fallback summary operations (failed and direct cooldown calls included).
 
-**engy is unverified.** The parent must register an enabled AI Gateway
+**engy was verified in production on 2026-10-26.** It requires an enabled AI Gateway
 [custom provider](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/)
 with slug `engy`, base URL `https://api.engy.ai`. `GATEWAY_ROUTES.engy` uses
 `custom-engy/v1/chat/completions`, forwarding `Authorization: Bearer` with the engy
@@ -406,9 +406,8 @@ overrides are preserved; production has none (confirmed by the parent).
 
 Every provider call uses `src/server/ai/gateway.ts`, the provider-specific Gateway
 route, Authenticated Gateway, disabled payload logging/cache and custom token costs.
-**Google is unverified.** Its provisional OpenAI-compatible path and provider auth
-header/prefix are centralized together in `GATEWAY_ROUTES`. The settings page shows
-this status when Google is selected. The [official Google Gateway example](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/)
+**Google was verified in production on 2026-10-26** (connection test and summary). Its OpenAI-compatible path and provider auth
+header/prefix are centralized together in `GATEWAY_ROUTES`. The [official Google Gateway example](https://developers.cloudflare.com/ai-gateway/usage/providers/google-ai-studio/)
 documents the provider base `.../google-ai-studio` and native `generateContent`
 with `x-goog-api-key`. [Google's OpenAI compatibility docs](https://ai.google.dev/gemini-api/docs/openai)
 document `/v1beta/openai/chat/completions` with `Authorization: Bearer`. The current

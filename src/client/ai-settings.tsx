@@ -58,9 +58,8 @@ function ServiceSettings({ slot, settings, request, busy, run, reload, report }:
         {slot === 'fallback' && <option value="">{s.aiFallbackNone}</option>}
         {PROVIDERS.map(p => <option key={p} value={p}>{providerNames[p]}</option>)}
       </select>
-      {provider === 'google' && <><p class="note">{s.aiGoogleUnverified}</p><p class="note">{s.aiGoogleFreeTierNotice}</p></>}
+      {provider === 'google' && <p class="note">{s.aiGoogleFreeTierNotice}</p>}
       {provider === 'google' && <><p class="note">{googleFreeTier ? s.aiGoogleZeroAccounting : s.aiGooglePaidAccounting}</p><p class="note">{s.aiGoogleBillingWarning}</p></>}
-      {provider === 'engy' && <p class="note">{s.aiEngyUnverified}</p>}
       {provider && <><label for={`${id}-model`}>{s.aiModel}</label><input id={`${id}-model`} required maxLength={200} value={model} onInput={event => setModel(event.currentTarget.value)} /></>}
       <button class="text-button" type="submit">{s.saveAiSettings}</button>
     </fieldset></form>

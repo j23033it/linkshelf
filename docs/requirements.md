@@ -111,7 +111,7 @@
 **段階 3 の処理契約**
 
 - 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は本文・引用を合わせて先頭 12,000 文字まで。引用があるときは最大 3,000 文字分を引用用に残す。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
-- DeepSeek は接続テスト・通常要約とも `thinking:{type:"disabled"}` を明示する。Google の経路・認証は本番準備で確認し、現段階では未検証とする
+- DeepSeek は接続テスト・通常要約とも `thinking:{type:"disabled"}` を明示する。Google の経路・認証は 2026-10-26 に本番の接続テストと要約で動作を確認した
 - engy は DeepSeek V4.1 向けに `chat_template_kwargs:{thinking:false}` を送り、`reasoning_effort` は重ねて送らない。モデルは自由入力だが、別モデルの thinking 制御・単価・形式は利用前に確認する。engy の経路と形式も未検証。
 - `detail_summary` は `{points: string[], summary: string}` の JSON TEXT。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。既存タグ名を正規化して優先し、新規タグは最大 1 個。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。移行済みタグは `source='karakeep' AND processed_at IS NULL` の間、初回失敗後の通常枠の自動再試行でも残してAIタグを足す。費用の初回免除とは独立し、初成功後の再要約は通常どおり置き換える。`tags_manual=1` の手動タグ所属は初成功の前後とも変更しない
 - `linkshelf-jobs` 1 個に `{type:"fetch"|"ai",itemId}` を送る。同じ Worker がプロデューサーとコンシューマーを持つ。保存は取得ジョブ、取得成功は AI ジョブ、再要約は AI ジョブを送る。取得と AI は別の呼び出しで実行し、保存後の残り時間による分岐は設けない
@@ -159,7 +159,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 | ID | 内容 |
 |---|---|
 | F-40 | 主と予備の API キーを個別に入力・変更・削除できる。AES-GCM で暗号化し、画面にはそれぞれ末尾 4 文字だけ返す。サービス変更ではその欄のキーだけ消す |
-| F-41 | 「優先するサービス」「予備のサービス」に OpenAI / Google（Gemini）/ DeepSeek / engy とモデルを設定できる。予備は「なし」も選べる。新規の既定は主 Google `gemini-3.5-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。キー未設定の予備は使わない。既存設定は主として保持する。Google / engy の未検証表示と、Google 無料枠では送信内容がサービス改善に使われる場合がある旨を表示する |
+| F-41 | 「優先するサービス」「予備のサービス」に OpenAI / Google（Gemini）/ DeepSeek / engy とモデルを設定できる。予備は「なし」も選べる。新規の既定は主 Google `gemini-3.1-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。キー未設定の予備は使わない。既存設定は主として保持する。Google 無料枠では送信内容がサービス改善に使われる場合がある旨を表示する |
 | F-42 | 主と予備それぞれの保存済みキー・モデルを個別に接続テストできる。テスト中に予備へ自動で切り替えず、共通の回数・費用制限を適用する |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
@@ -173,7 +173,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 - Google の組み込みモデル（`gemini-3.5-flash-lite`・`gemini-3.1-flash-lite`・`gemini-2.5-flash-lite`）はサービスの明示的な「無料枠」として、費用予約・精算・時間別費用集計・Gateway のカスタム費用 4 項目を 0 円で計上する。トークン数・日次件数・1 アイテム最大 4 回・接続テスト回数・429・全体停止の判定は維持する。費用上限 0 でも無料枠は呼べるが、日次件数 0 と全体停止では呼ばない。**請求先アカウントを紐付けると実際には課金されるが、無料枠の設定ではアプリの集計には入らない。** 設定画面の Google 欄にこの注意と「無料枠として 0 円で計上」を表示する。Google のモデル別に有料の正数単価を上書きした場合は通常の費用制限・計上・Gateway 単価を使う。既存の `ai_model_prices` はすべて保持する（司令塔確認では本番の上書きは 0 行）。無料枠は任意の 0 単価を許す一般的な緩和ではなく、Google 専用の `google_free_tier` ポリシーとする。
 - engy の `deepseek-v4.1-flash-1017` は [engy の表示価格](https://engy.ai/pricing)（2026-10-26 確認）に合わせて入力 0.03・キャッシュ入力 0.006・書き込み 0.03・出力 0.12 USD / 100 万トークンを既定とし、Gateway のカスタム費用にも同額を渡す。書き込みの表示はないため入力と同額を使う。DeepSeek 直結の単価は変更しない。単価の上書きは可能。
 - Gemini 3.5 / 3.1 Flash-Lite は要約・接続テストとも `reasoning_effort:"minimal"` を指定する。[Google の OpenAI 互換仕様](https://ai.google.dev/gemini-api/docs/openai)と [thinking 仕様](https://ai.google.dev/gemini-api/docs/generate-content/thinking)では 3.5 Flash-Lite の既定も minimal で、3 系の推論は完全には無効化できない。2.5 Flash / Flash-Lite は `"none"` で無効化し、無効化できない 2.5 Pro は `"low"`。他モデルに一律適用せず、thinking_budget と併用しない。
-- Google の Gateway 経路は Cloudflare 公式の provider base `.../google-ai-studio` に、Google 公式の OpenAI 互換パス `/v1beta/openai/chat/completions` と `Authorization: Bearer` を組み合わせる。公式資料にこの組み合わせの実動作保証はなく、本番の実接続は未検証と表示する。native `generateContent` は `x-goog-api-key` と入出力変換が必要な別方式であり、今回変更しない。
+- Google の Gateway 経路は Cloudflare 公式の provider base `.../google-ai-studio` に、Google 公式の OpenAI 互換パス `/v1beta/openai/chat/completions` と `Authorization: Bearer` を組み合わせる。公式資料にこの組み合わせの実動作保証はないが、2026-10-26 に本番で接続テストと要約が成功した。native `generateContent` は `x-goog-api-key` と入出力変換が必要な別方式であり、今回変更しない。
 - タイムアウトは本文の読み取りを含め接続テスト 20 秒、キュー内の要約は 1 呼び出し 30 秒。最大 3 呼び出しで 90 秒とし、120 秒の処理権の期限内に収める。HTTP の waitUntil は応答後・切断後 30 秒、キューの wall time は 15 分（[Workers](https://developers.cloudflare.com/workers/platform/limits/)・[Queues](https://developers.cloudflare.com/queues/platform/limits/)）。保存後の waitUntil では AI を呼ばない。タイムアウトでも予約費用は維持し、試行上限は増やさない。
 - 1 回のアイテム処理は主 1 回 + 予備 1 回 + DeepSeek / engy の出力修復 1 回の最大 3 呼び出し。主が修復した後の失敗では予備へ切り替えない。クールダウン中の予備だけなら最大 2 回。初回または各手動再要約を起点に、自動試行最大 3 回を通算して **1 アイテム最大 4 呼び出し**とする。予備を使った処理が失敗したら、許した修復を含めて自動再試行を終了し、理由を記録して `failed,ai_retryable=0` にする。上限で次の呼び出しを拒否した場合は `ai_item_call_limit` とする。手動再要約で累積回数を 0 に戻すため、手動で繰り返し依頼した全期間の通算上限は設けない。予備と修復も毎回予約・精算・停止判定を通す。
 - 費用の最初の確保時に、D1 内で最新の主クールダウンと選択した枠を原子的に確認する。設定済みの予備があり主が拒否されたら、試行回数・累積呼び出し数を消費せず予備を選び直す。アイテムの累積呼び出し数も費用予約と同じトランザクションで加算・上限判定する。定数は `src/server/ai/store.ts` の `MAX_AI_CALLS_PER_ITEM=4`。
