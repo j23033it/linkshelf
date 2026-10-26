@@ -100,17 +100,19 @@
 | F-22 | タイトル要約：スマホのホーム画面で 2 行以内に収まる長さ。目安は全角 28〜36 文字、上限 40 文字 |
 | F-23 | 詳細要約：要点の箇条書き 3〜5 個と、短い本文（200〜400 文字程度） |
 | F-24 | タグ：AI が 1 件につき 1〜4 個付ける。既存タグを優先して使い、新規タグは本当に必要なときだけ作る（タグが無秩序に増えるのを防ぐ）。付け方は Q14 |
-| F-25 | 処理に失敗したものは理由を記録し、次回の実行で再試行する（上限 3 回） |
+| F-25 | 処理に失敗したものは理由を記録し、自動試行は最大 3 回。ただし初回または手動再要約からの累積 AI 呼び出しは最大 4 回。予備を使った処理が許可された修復後も失敗した場合は、その時点で自動再試行を終了する。手動再要約で回数をリセットして再開できる |
 | F-26 | 詳細画面から手動で「再要約」を実行できる |
 | F-27 | 実行タイミング：保存後に Cloudflare Queues へ本文取得を送り、成功後に AI 処理を送る。同じ Worker の queue コンシューマーで処理し、毎時 Cron は取りこぼしをキューへ送り直す |
-| F-28 | AI の出力は JSON で受け取り、アプリ側で必ずスキーマを検証してから保存する。OpenAI と Gemini は JSON Schema（構造化出力）でサーバー側でも形を指定する。DeepSeek は `json_object` しか使えないため、プロンプトで形を示し、検証に失敗したら 1 回だけやり直す（やり直し分も費用の上限に含める） |
-| F-29 | 使いすぎ防止：1 日あたりの処理件数の上限（既定 100 件）。上限に達したら翌日に持ち越す。**karakeep から移行したアイテムの初回処理には、この上限と費用の上限（4.6）を適用せず一気に処理する**（8 章） |
+| F-28 | AI の出力は JSON で受け取り、アプリ側で必ずスキーマを検証してから保存する。OpenAI と Gemini は JSON Schema を指定する。DeepSeek 直結と engy は `json_object` とプロンプトで形を指定し、検証に失敗したら 1 回だけ修復する。検証失敗では予備に切り替えない。engy の形式対応は未検証で、400 では形式を変えて呼び直さない |
+| F-28a | 優先するサービスが 429 / Google `RESOURCE_EXHAUSTED`・5xx・タイムアウト・ネットワーク障害で失敗した場合だけ、同じアイテムを予備で 1 回処理する。認証・設定・入力・単価・出力検証の問題では切り替えない。次の処理は主に戻るが、主の 429 後は共有の 60 秒クールダウン中、設定済みの予備から始める。5xx 等のクールダウンは設けない |
+| F-29 | 使いすぎ防止：1 日あたりの処理件数の上限（既定 100 件）。上限に達したら翌日に持ち越す。**karakeep 初回の件数・費用制限の例外には、見込み費用合計 1 ドルの独立した総予算を設ける**。予算が足りない呼び出しから通常の上限に戻す（4.6・8 章） |
 | F-29a | **暴走防止（費用の上限）**：一定時間内に一定額以上を使ったら、AI の呼び出しを止める。詳細は 4.6 |
 
 **段階 3 の処理契約**
 
 - 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は本文・引用を合わせて先頭 12,000 文字まで。引用があるときは最大 3,000 文字分を引用用に残す。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
 - DeepSeek は接続テスト・通常要約とも `thinking:{type:"disabled"}` を明示する。Google の経路・認証は本番準備で確認し、現段階では未検証とする
+- engy は DeepSeek V4.1 向けに `chat_template_kwargs:{thinking:false}` を送り、`reasoning_effort` は重ねて送らない。モデルは自由入力だが、別モデルの thinking 制御・単価・形式は利用前に確認する。engy の経路と形式も未検証。
 - `detail_summary` は `{points: string[], summary: string}` の JSON TEXT。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。既存タグ名を正規化して優先し、新規タグは最大 1 個。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。移行済みタグは `source='karakeep' AND processed_at IS NULL` の間、初回失敗後の通常枠の自動再試行でも残してAIタグを足す。費用の初回免除とは独立し、初成功後の再要約は通常どおり置き換える。`tags_manual=1` の手動タグ所属は初成功の前後とも変更しない
 - `linkshelf-jobs` 1 個に `{type:"fetch"|"ai",itemId}` を送る。同じ Worker がプロデューサーとコンシューマーを持つ。保存は取得ジョブ、取得成功は AI ジョブ、再要約は AI ジョブを送る。取得と AI は別の呼び出しで実行し、保存後の残り時間による分岐は設けない
 - コンシューマーは batch size 1、batch timeout 0、最大同時実行 2。アプリの本文取得・AI 処理はそれぞれ最大 3 回。Queues の `max_retries=2` は配信の上限で、アプリの回数を増やさない。一時失敗は 60 秒・120 秒の遅延再試行、恒久失敗や上限到達は ack して失敗状態を残す。少なくとも 1 回の配信に備え、D1 の処理権で重複実行を防ぐ
@@ -156,9 +158,9 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 | ID | 内容 |
 |---|---|
-| F-40 | AI の API キーを設定画面から入力・変更・削除できる |
-| F-41 | 使う AI サービスとモデルを設定画面で選べる。対応するのは OpenAI / Google（Gemini）/ DeepSeek の 3 つ（Q13）。Google の Gateway 経路・認証は未検証であることを設定画面に表示する |
-| F-42 | 「接続テスト」ボタンで、入力したキーとモデルで実際に呼び出せるか確認できる |
+| F-40 | 主と予備の API キーを個別に入力・変更・削除できる。AES-GCM で暗号化し、画面にはそれぞれ末尾 4 文字だけ返す。サービス変更ではその欄のキーだけ消す |
+| F-41 | 「優先するサービス」「予備のサービス」に OpenAI / Google（Gemini）/ DeepSeek / engy とモデルを設定できる。予備は「なし」も選べる。新規の既定は主 Google `gemini-2.5-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。キー未設定の予備は使わない。既存設定は主として保持する。Google / engy の未検証表示と、Google 無料枠では送信内容がサービス改善に使われる場合がある旨を表示する |
+| F-42 | 主と予備それぞれの保存済みキー・モデルを個別に接続テストできる。テスト中に予備へ自動で切り替えず、共通の回数・費用制限を適用する |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
 | F-45 | iOS ショートカット・Chrome 拡張・MCP で使う API トークンを用途ごとに発行・再発行できる。トークンに有効期限は設けず、再発行するまで使い続けられる（一度設定すれば再認証を求めない） |
@@ -166,7 +168,13 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 ### 4.6 AI 呼び出しの共通仕様と暴走防止
 
-- 3 社とも OpenAI 互換の API（Chat Completions）で呼ぶ。呼び出し部分は 1 つにまとめるが、構造化出力の指定・`usage` の読み方・単価は社ごとの小さな差分として持つ
+- 4 サービスとも OpenAI 互換の API（Chat Completions）で呼ぶ。呼び出し部分は 1 つにまとめるが、構造化出力の指定・`usage` の読み方・単価はサービスごとの差分として持つ
+- engy は Gateway カスタムプロバイダーの slug `engy`、base URL `https://api.engy.ai` を登録して使う。経路は `.../{gateway}/custom-engy/v1/chat/completions`、認証は `Authorization: Bearer`。`GATEWAY_ROUTES` に経路・ヘッダーを集約し、直接 API への迂回はしない。登録と実接続は本番準備時に確認する（[公式](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/)）。
+- Gemini 無料枠も有料版の組み込み単価で費用を見積もる。engy の `deepseek-v4.1-flash-1017` は割引に依存せず、入力 0.30・キャッシュ入力 0.006・書き込み 0.30・出力 1.20 USD / 100 万トークンを既定とし、Gateway のカスタム費用にも同額を渡す。単価の上書きは可能。
+- 1 回のアイテム処理は主 1 回 + 予備 1 回 + DeepSeek / engy の出力修復 1 回の最大 3 呼び出し。主が修復した後の失敗では予備へ切り替えない。クールダウン中の予備だけなら最大 2 回。初回または各手動再要約を起点に、自動試行最大 3 回を通算して **1 アイテム最大 4 呼び出し**とする。予備を使った処理が失敗したら、許した修復を含めて自動再試行を終了し、理由を記録して `failed,ai_retryable=0` にする。上限で次の呼び出しを拒否した場合は `ai_item_call_limit` とする。手動再要約で累積回数を 0 に戻すため、手動で繰り返し依頼した全期間の通算上限は設けない。予備と修復も毎回予約・精算・停止判定を通す。
+- 費用の最初の確保時に、D1 内で最新の主クールダウンと選択した枠を原子的に確認する。設定済みの予備があり主が拒否されたら、試行回数・累積呼び出し数を消費せず予備を選び直す。アイテムの累積呼び出し数も費用予約と同じトランザクションで加算・上限判定する。定数は `src/server/ai/store.ts` の `MAX_AI_CALLS_PER_ITEM=4`。
+- 修復・予備へ続ける途中の精算は `trackOutcome=false` とし、429 の連続回数は処理の最終結果で 1 回だけ更新する。費用の精算、usage 不明・予備 engy 402 による停止は各呼び出しで継続する。
+- engy の 400 は形式等の設定エラー、402 は残高等の設定エラーとして記録し、自動再試行しない。予備 engy の 402 は `ai_payment_required` で全 AI を停止し、確認後に手動再開する。主 engy の 402 はアイテムだけを恒久失敗とし予備に切り替えない。
 - すべての AI 呼び出し（要約・タグ付け・接続テスト）は **Cloudflare AI Gateway** を経由させる。ログ・費用の記録・制限を Cloudflare 側で行う。各社用の入口（`.../{gateway}/openai`、`/deepseek`、`/google-ai-studio`）を使い、API キーは設定画面で入力したものを使う。Gateway は Authenticated Gateway にし、ログに本文を残さない（`cf-aig-collect-log-payload: false`）。本文抽出の `toMarkdown()`（4.1）は Gateway を通せないため対象外
 - 費用の推定：モデルごとに単価（入力・キャッシュ入力・キャッシュ書き込み・出力。DeepSeek は高い方の時間帯の単価）の表を持つ。表にないモデルは単価を設定するまで自動処理しない。`usage` が欠けたりタイムアウトしたりしても 0 円とはせず、呼び出し前に見込みの最大費用を確保し、応答の usage が有効なら設定単価で精算する。直近の集計には確保中の分も含める（同時に処理しても上限を超えないため）
 - 入力・出力・キャッシュ書き込み単価は 100 万トークンあたり 0.001〜1,000,000 USD の有限な正数を必須とする。キャッシュ入力は 0 以上、入力単価以下。組み込み値より安い上書きもこの範囲で認める。DB の CHECK、設定 API、呼び出し前の検証で守り、不正な保存済み単価では呼び出さない。費用上限または日次上限 0 は通常処理・接続テストを呼ばない（移行初回の例外は下記）。
@@ -177,9 +185,9 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
   2. **アプリ側の停止スイッチ**：AI の応答に含まれるトークン数を記録し、設定した単価から費用を推定する。「直近 1 時間で X ドル」「直近 24 時間で Y ドル」を超えたら AI 処理を停止状態にし、手動で再開するまで呼ばない。Spend limits は日単位までなので、1 時間の上限はこちらで担う。Gateway が料金を把握していないモデル（Spend limits が効かない場合）の保険も兼ねる
 - 停止したらホーム画面に分かるように表示する
 - 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面から変更できる
-- AI Gateway の Spend limits は 2026-10 時点でもベータ。超過時は 429 を返すが、各社のレート制限の 429 と区別できない。429 はその場で再試行せず、連続 2 回で停止する。`gateway_429` の停止理由は手動再開まで保持し、並行実行中の成功や費用精算で上書きしない。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。Gateway のキャッシュは使わない
+- AI Gateway の Spend limits は 2026-10 時点でもベータ。超過時は 429 を返すが、サービスの回数制限と区別できない。主の 429 は予備への切り替えの合図として数えず、予備が 429 の場合、または主が 429 で予備を呼べなかった場合に 1 処理につき 1 回数え、連続 2 回で停止する。予備成功は連続数をリセットする。Gateway 全体の上限では予備も 429 となり停止する。予備が未設定の場合は主の従来の再試行を維持する。`gateway_429` の停止理由は手動再開まで保持し、並行実行中の成功や費用精算で上書きしない。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。Gateway のキャッシュは使わない
 - 費用の確保とアイテムの処理権は、条件付き INSERT と D1 のトランザクションで同時に記録する。入力はリクエスト JSON の UTF-8 バイト数 + 1,024 トークンで保守的に見積もり、入力全体に入力・キャッシュ書き込みの高い方の単価を掛け、最大出力 1,800 トークン（接続テストは 64）の費用を加えて確保する。usage が欠ける・不正な数値・タイムアウト・中断の場合は確保額を維持する。精算では入力からキャッシュ読み出し・書き込みの内数を引き、各単価を適用する。OpenAI の `cache_write_tokens` は書き込み単価で計上する。usage は意味の分かる既知の項目だけを受け入れ、未知の項目がある場合、または既知の usage でも計算額が確保額を超える場合（入力の見積もり外れを含む）は、確保額全額を `uncertain` で記録して `usage_unrecognized` で AI 処理を停止する。精算額は確保額を超えない。停止は移行初回・接続テストにも適用し、`/resume` まで成功・429・費用停止で弱い理由に上書きしない。OpenAI の推論分は二重計上せず、Gemini は `max(completion_tokens,total_tokens-prompt_tokens)` を出力として数える
-- 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、DeepSeek の同一実行内のやり直しや接続テストは件数に加えない。費用には全呼び出しを含める。移行の例外は `source='karakeep'` かつ実行回数 0 の最初の実行（DeepSeek のやり直しを含む）だけ。再試行・手動再要約は通常の制限に戻す。429 による停止は移行にも適用する
+- 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、同一実行内の予備・修復や接続テストは件数に加えない。費用には全呼び出しを含める。移行の例外は `source='karakeep'` かつ実行回数 0 の最初の実行（予備・修復を含む）だけで、さらに独立した総予算 **1 USD** を設ける（`src/server/ai/store.ts` の `MIGRATION_EXEMPT_BUDGET_USD=1`）。例外で予約した見込み費用の累積を D1 で原子的に加算し、精算・日付変更・再開・手動再要約では戻さない。次の予約が総予算を超える場合は、その呼び出しから通常の費用・日次件数制限を適用する。同一 operation が途中で通常枠に移る場合も日次件数枠を初めて確保する。再試行・手動再要約も通常制限。429・usage 不明・予備 engy 402 による停止とアイテム最大 4 呼び出しは移行にも適用する。
 
 ### 4.7 ログイン（パスキー）
 
@@ -242,14 +250,14 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
 - `list_items`: list_id, item_id, added_by (`ai` | `user`), added_at
-- `settings`（id = 1 の 1 行だけ）: ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak。旧単価列は保持するが、単価の正本は次の表
+- `settings`（id = 1 の 1 行だけ）: 主の ai_provider, ai_model, ai_api_key_encrypted, ai_api_key_last4、予備の ai_fallback_provider, ai_fallback_model, ai_fallback_api_key_encrypted, ai_fallback_api_key_last4、ai_primary_cooldown_until、daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak、migration_exempt_reserved_cost（移行の例外で予約した見込み費用の累積）。旧単価列は保持するが、単価の正本は次の表
 - `ai_model_prices`: provider + model を主キーとし、input_per_mtok, cached_input_per_mtok, cache_write_per_mtok, output_per_mtok で組み込み単価を上書き・追加する
-- `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, input_tokens, cached_input_tokens, cache_write_tokens, unknown_tokens, output_tokens, estimated_cost, created_at, operation_id, purpose (`summary` | `test`), state (`reserved` | `settled` | `uncertain`), exempt_limits, error
+- `ai_usage`: id, item_id（接続テストでは空。アイテムを消しても費用の記録は残す）, provider, model, service_slot (`primary` | `fallback`), input_tokens, cached_input_tokens, cache_write_tokens, unknown_tokens, output_tokens, estimated_cost, created_at, operation_id, purpose (`summary` | `test`), state (`reserved` | `settled` | `uncertain`), exempt_limits, error。使用量画面に直近 1 時間・24 時間の予備使用 operation 数を出す（クールダウン直行・失敗を含み、修復は重複計上しない）。
 - `mcp_rate_limits`: token_id（外部キー、トークン更新に追従）, window_start, calls（60 秒・最大 60 POST の原子的カウンター）
 - `api_tokens`: id, name, purpose (`ios` | `extension` | `mcp`), token_hash, created_at, last_used_at
 - `passkeys`: id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at
@@ -270,7 +278,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 移行機能はアプリには付けない。ユーザーから受け取ったエクスポートファイルを使って、使い捨てのスクリプトで一度だけ取り込む
 - 元の保存日時（`createdAt`）を `created_at` として引き継ぎ、ホームの並び順を保つ
 - karakeep のタグは残し、新しいアプリの最初のタグ一覧として使う（F-24 の「既存タグを優先」の土台になる）
-- 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す。初回処理は 1 日の件数の上限と費用の上限を適用せず一気に処理する（約 200 件）。移行が終わったら通常の上限（1 日 100 件、費用の上限）に戻る
+- 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す。初回処理の件数・費用上限の例外には、見込み費用合計 **1 ドル**の独立した総予算を設ける。予算に入らない呼び出し以降は通常の上限（1 日 100 件、費用の上限）へ戻す。例外は最初の処理の最大 3 呼び出しまでなので、200 件では上限外の呼び出しは **最大 600 回**。見込み費用によっては 1 ドルの制限でさらに少なくなる。後続の自動試行・手動再要約は例外外で、初回・手動再要約からの累積最大 4 回と全体停止も維持する
 - 取り込み後に件数・重複・全タグとリスト所属・保存日時を確認する。入力に同名リストがあればSQL生成を拒否し、取り込み先に同名リストが2件以上あれば書き込み前に止める。1件ならそのIDを使い、設定と所属も同じ一意のIDで検証する。ログイン済みの設定画面から管理API `POST /api/settings/ai/migration/requeue` を呼び、移行分だけを `requeuePending` で最大25件ずつキューへ送る。完全一致Originが必須で、全セッション共通60秒に1回、`limit` は1〜25の整数。停止理由は解除しない。移行Xの取得メッセージは5秒刻み（25件なら0〜120秒）で遅らせ、Cron・再開にも適用する。Web・AIは遅らせない。Cronは従来どおり最大100件。同時実行2を維持し、手動送信は25件以下・少なくとも2分間隔で取得状況を確認して進める。スレッド内・バッチ間を含む厳密な全体QPS制限ではない。スクリプト/API内で本文取得やAIを直接呼ばない
 - `migration/import-karakeep.ts` が展開済みJSONからdry-runまたは分割SQLを生成する。出力は `migration/data/` 配下のみ。新規行は両retryableフラグを0にして入り、全所属の挿入後に解放する。再実行しても既存の本文・AI状態を上書きしない。検証・バックアップ・本番の承認後の手順は `migration/README.md` を参照。FTS5を含む全体exportは非対応のため、通常テーブルごとのexportとmigrationを退避し、FTSは復元時に再構築する
 
@@ -300,7 +308,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | テキスト 1 件 | 取り込まない。本文は `migration/data/excluded-text-bookmark.md` に残してある（git 管理外） |
 | 画像などの保存ファイル（assets） | 取り込まない。zip は手元にバックアップとして残す |
 | `source` | `karakeep` |
-| AI状態 | `status=pending,ai_runs=0`。初回だけアプリの件数・費用制限を免除し、429・使用量不明停止は維持する |
+| AI状態 | `status=pending,ai_runs=0,ai_call_count=0`。初回だけ総予算 1 USD 内でアプリの件数・費用制限を免除し、累積最大 4 呼び出し・429・使用量不明・予備 engy 402 による停止は維持する |
 
 実装・ローカル検証: `docs/stage7-implementation.md`。正規化後のリンク200件（X175・Web25）、重複0件、タグ所属366件・リスト所属5件。Web本文25件、Xの仮本文172件。SQLの再実行と元保存日時の全件照合で不一致0件を確認する。
 

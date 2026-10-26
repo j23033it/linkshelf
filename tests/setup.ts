@@ -11,5 +11,6 @@ beforeEach(async () => {
   ]);
   await env.DB.prepare(`UPDATE settings SET ai_provider=NULL,ai_model=NULL,ai_api_key_encrypted=NULL,ai_api_key_last4=NULL,
     daily_limit=100,cost_limit_1h=0.5,cost_limit_24h=2,ai_paused=0,ai_pause_reason=NULL,ai_429_streak=0,ai_config_version=0,
-    fx_cooldown_until=0,migration_requeued_at=NULL`).run();
+    fx_cooldown_until=0,migration_requeued_at=NULL,ai_fallback_provider='engy',ai_fallback_model='deepseek-v4.1-flash-1017',
+    ai_fallback_api_key_encrypted=NULL,ai_fallback_api_key_last4=NULL,ai_primary_cooldown_until=0,migration_exempt_reserved_cost=0`).run();
 });

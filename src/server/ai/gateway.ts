@@ -8,6 +8,7 @@ export const GATEWAY_ROUTES: Record<Provider, { path: string; authHeader: string
   openai: { path: 'openai/chat/completions', authHeader: 'Authorization', authPrefix: 'Bearer ' },
   deepseek: { path: 'deepseek/chat/completions', authHeader: 'Authorization', authPrefix: 'Bearer ' },
   google: { path: 'google-ai-studio/v1beta/openai/chat/completions', authHeader: 'Authorization', authPrefix: 'Bearer ' },
+  engy: { path: 'custom-engy/v1/chat/completions', authHeader: 'Authorization', authPrefix: 'Bearer ' },
 };
 export const AI_TIMEOUT_MS = 8000;
 export const MAX_OUTPUT_TOKENS = 1800;
@@ -20,8 +21,9 @@ export function requestBody(provider: Provider, model: string, messages: Message
   const schema = test ? { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } } : SUMMARY_SCHEMA;
   return { model, messages, stream: false,
     ...(provider === 'deepseek' ? { thinking: { type: 'disabled' } } : {}),
+    ...(provider === 'engy' ? { chat_template_kwargs: { thinking: false } } : {}),
     ...(provider === 'openai' ? { max_completion_tokens: maxTokens, ...(model.startsWith('gpt-6') ? { reasoning_effort: 'none' } : {}) } : { max_tokens: maxTokens }),
-    response_format: provider === 'deepseek' ? { type: 'json_object' }
+    response_format: provider === 'deepseek' || provider === 'engy' ? { type: 'json_object' }
       : { type: 'json_schema', json_schema: { name: test ? 'connection_test' : 'bookmark_summary', schema, strict: true } },
   };
 }
@@ -46,10 +48,23 @@ export async function gatewayCall(env: Bindings, provider: Provider, key: string
           per_cache_write_token: price.cache_write_per_mtok / 1e6 }),
       }, body: JSON.stringify(body),
     });
-    if (!response.ok) { await response.body?.cancel(); throw new AiError(response.status === 429 ? 'gateway_429' : `ai_http_${response.status}`); }
+    if (!response.ok) {
+      // Native Google errors can carry RESOURCE_EXHAUSTED without HTTP 429.
+      // Never let the response body override explicit authentication/input errors.
+      let exhausted = false;
+      if (provider === 'google' && ![401, 403, 413].includes(response.status)) {
+        try {
+          const data = JSON.parse(new TextDecoder().decode(await readLimited(response, 16 * 1024, signal)));
+          exhausted = data?.error?.status === 'RESOURCE_EXHAUSTED';
+        } catch { /* HTTP status remains authoritative if the body is unavailable. */ }
+      }
+      await response.body?.cancel();
+      throw new AiError(response.status === 429 || exhausted ? 'gateway_429' : `ai_http_${response.status}`);
+    }
     let data;
     try { data = JSON.parse(new TextDecoder().decode(await readLimited(response, 128 * 1024, signal))); }
     catch { throw new AiError(signal.aborted ? 'ai_timeout' : 'invalid_ai_response'); }
+    if (provider === 'google' && data?.error?.status === 'RESOURCE_EXHAUSTED') throw new AiError('gateway_429');
     return { content: data?.choices?.[0]?.message?.content, usage: readUsage(provider, data?.usage),
       complete: data?.choices?.[0]?.finish_reason === 'stop' && !data?.choices?.[0]?.message?.refusal };
   } catch (error) {

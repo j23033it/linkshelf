@@ -1,10 +1,22 @@
 import { BUILTIN_PRICES, japanDayStart, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
 
+export const MAX_AI_CALLS_PER_ITEM = 4;
+export const MIGRATION_EXEMPT_BUDGET_USD = 1;
+
 export type Settings = {
   ai_provider: Provider | null; ai_model: string | null; ai_api_key_encrypted: string | null; ai_api_key_last4: string | null;
   daily_limit: number; cost_limit_1h: number; cost_limit_24h: number; ai_paused: number; ai_pause_reason: string | null;
   ai_config_version: number; ai_429_streak: number;
+  ai_fallback_provider: Provider | null; ai_fallback_model: string | null;
+  ai_fallback_api_key_encrypted: string | null; ai_fallback_api_key_last4: string | null;
+  ai_primary_cooldown_until: number; migration_exempt_reserved_cost: number;
 };
+export type ServiceSlot = 'primary' | 'fallback';
+export function serviceConfig(settings: Settings, slot: ServiceSlot) {
+  return slot === 'primary'
+    ? { provider: settings.ai_provider, model: settings.ai_model, encryptedKey: settings.ai_api_key_encrypted }
+    : { provider: settings.ai_fallback_provider, model: settings.ai_fallback_model, encryptedKey: settings.ai_fallback_api_key_encrypted };
+}
 export const getSettings = (db: D1Database) => db.prepare('SELECT * FROM settings WHERE id=1').first<Settings>();
 export async function modelPrice(db: D1Database, provider: Provider, model: string): Promise<Price | null> {
   const price = await db.prepare(`SELECT input_per_mtok,cached_input_per_mtok,cache_write_per_mtok,output_per_mtok FROM ai_model_prices
@@ -15,11 +27,13 @@ export async function modelPrice(db: D1Database, provider: Provider, model: stri
 export type Reservation = {
   id: string; operationId: string; itemId: string | null; provider: Provider; model: string;
   input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test'; continuation?: boolean;
+  slot?: ServiceSlot;
 };
 // Each statement is conditional, and batch executes in one SQLite transaction.
 // No read-then-write budget decisions in JS; concurrent admissions serialize in D1.
 const candidate = `WITH candidate AS (
-  SELECT s.*, CASE WHEN ?12='summary' AND (
+  SELECT s.*, CASE WHEN ?12='summary'
+    AND migration_exempt_reserved_cost+?8<=${MIGRATION_EXEMPT_BUDGET_USD} AND (
     (?13=0 AND EXISTS(SELECT 1 FROM items WHERE id=?2 AND source='karakeep' AND ai_runs=0)) OR
     (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=1))
   ) THEN 1 ELSE 0 END AS exempt
@@ -43,31 +57,54 @@ const costsFit = `candidate.cost_limit_1h>0 AND candidate.cost_limit_24h>0
 const testsFit = `(?12!='test' OR (daily_limit>0
   AND (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-60000)<3
   AND (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-3600000)<20))`;
-export async function reserveUsage(db: D1Database, r: Reservation, now = Date.now()): Promise<boolean> {
-  if (!Number.isFinite(r.cost) || r.cost <= 0) return false;
+// An operation that first used an exemption must acquire a daily slot before
+// its first ordinary call; an already counted operation keeps that slot.
+const dailyFits = `(candidate.exempt=1 OR ?12='test' OR daily.n<daily_limit
+  OR EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=0))`;
+const slotFits = `(?12='test' OR ?13=1 OR ?14!='primary' OR ai_primary_cooldown_until<=?9
+  OR ai_fallback_provider IS NULL OR ai_fallback_model IS NULL OR ai_fallback_api_key_encrypted IS NULL)`;
+type AdmissionResult = 'reserved' | 'primary_cooldown' | 'item_call_limit' | 'deferred';
+export async function reserveUsageResult(db: D1Database, r: Reservation, now = Date.now()): Promise<AdmissionResult> {
+  if (!Number.isFinite(r.cost) || r.cost <= 0) return 'deferred';
   const args = [r.id, r.itemId, r.operationId, r.provider, r.model, r.input, r.output, r.cost,
-    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation)];
+    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary'];
   const inserted = db.prepare(`${candidate} INSERT INTO ai_usage
-    (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits)
-    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt FROM candidate,budget,daily
+    (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits,service_slot)
+    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt,?14 FROM candidate,budget,daily
     WHERE (ai_paused=0 OR (candidate.exempt=1 AND COALESCE(ai_pause_reason,'cost_limit')='cost_limit'))
       AND (candidate.exempt=1 OR (${costsFit}))
       AND ${testsFit}
-      AND (candidate.exempt=1 OR ?12='test' OR ?13=1 OR daily.n<daily_limit)`);
-  const results = await db.batch([
+      AND (?12='test' OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND ai_call_count<${MAX_AI_CALLS_PER_ITEM}))
+      AND ${slotFits}
+      AND (?12='test' OR (SELECT COUNT(*) FROM ai_usage WHERE operation_id=?3)<3)
+      AND ${dailyFits}`);
+  const results = await db.batch<{ reason: AdmissionResult }>([
     inserted.bind(...args),
     db.prepare(`UPDATE items SET status='processing',ai_claim_id=?,ai_started_at=?,ai_runs=ai_runs+1,error=NULL
       WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?) AND ?=0`)
       .bind(r.operationId, now, r.itemId, r.id, Number(!!r.continuation)),
+    db.prepare(`UPDATE items SET ai_call_count=ai_call_count+1 WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?)`)
+      .bind(r.itemId, r.id),
+    // Never refund this lifetime migration budget on settlement or day changes.
+    db.prepare(`UPDATE settings SET migration_exempt_reserved_cost=migration_exempt_reserved_cost+?
+      WHERE id=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE id=? AND exempt_limits=1)`).bind(r.cost, r.id),
     db.prepare(`${candidate} UPDATE settings SET ai_paused=1,ai_pause_reason='cost_limit'
       WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE id=?1)
       AND EXISTS(SELECT 1 FROM candidate,budget,daily WHERE candidate.exempt=0 AND ai_paused=0
-        AND (?12='test' OR ?13=1 OR daily.n<daily_limit) AND NOT (${costsFit}))`).bind(...args),
+        AND ${slotFits} AND ${dailyFits} AND NOT (${costsFit}))`).bind(...args),
+    db.prepare(`SELECT CASE WHEN ai_call_count>=? THEN 'item_call_limit'
+      WHEN ?=0 AND ?='primary' AND (SELECT ai_primary_cooldown_until FROM settings WHERE id=1)>? THEN 'primary_cooldown'
+      ELSE 'deferred' END AS reason FROM items WHERE id=?`)
+      .bind(MAX_AI_CALLS_PER_ITEM, Number(!!r.continuation), r.slot ?? 'primary', now, r.itemId),
   ]);
-  return results[0].meta.changes > 0;
+  return results[0].meta.changes > 0 ? 'reserved'
+    : results.at(-1)?.results[0]?.reason ?? 'deferred';
+}
+export async function reserveUsage(db: D1Database, r: Reservation, now = Date.now()): Promise<boolean> {
+  return await reserveUsageResult(db, r, now) === 'reserved';
 }
 
-export async function settleUsage(db: D1Database, id: string, usage: Tokens | null, price: Price, error: string | null = null) {
+export async function settleUsage(db: D1Database, id: string, usage: Tokens | null, price: Price, error: string | null = null, trackOutcome = true) {
   const cost = usage ? tokenCost(usage, price) : null;
   const results = await db.batch<{ error: string | null }>([
     db.prepare(`UPDATE ai_usage SET input_tokens=COALESCE(?,input_tokens),output_tokens=COALESCE(?,output_tokens),
@@ -79,12 +116,15 @@ export async function settleUsage(db: D1Database, id: string, usage: Tokens | nu
       .bind(usage?.input ?? null, usage?.output ?? null, usage?.cached ?? 0, usage?.cacheWrite ?? 0,
         error, cost, usage ? 'settled' : 'uncertain', id),
     db.prepare(`UPDATE settings SET ai_429_streak=CASE WHEN ai_pause_reason IN ('gateway_429','usage_unrecognized') THEN ai_429_streak
-      WHEN ?='gateway_429' THEN ai_429_streak+1 ELSE 0 END WHERE id=1`)
-      .bind(error),
+      WHEN ?='gateway_429' THEN ai_429_streak+1 ELSE 0 END WHERE id=1 AND ?=1`)
+      .bind(error, Number(trackOutcome)),
     db.prepare(`UPDATE settings SET ai_paused=1,ai_pause_reason=CASE
       WHEN ai_pause_reason='usage_unrecognized' OR EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND error='usage_unrecognized') THEN 'usage_unrecognized'
-      WHEN ai_pause_reason='gateway_429' OR ai_429_streak>=2 THEN 'gateway_429' ELSE 'cost_limit' END
+      WHEN ai_pause_reason='gateway_429' OR ai_429_streak>=2 THEN 'gateway_429'
+      WHEN ai_pause_reason='ai_payment_required' OR EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND provider='engy'
+        AND service_slot='fallback' AND error='ai_http_402') THEN 'ai_payment_required' ELSE 'cost_limit' END
       WHERE id=1 AND (EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND error='usage_unrecognized') OR ai_429_streak>=2
+      OR EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND provider='engy' AND service_slot='fallback' AND error='ai_http_402')
       OR (EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND exempt_limits=0) AND (
         (SELECT COALESCE(SUM(estimated_cost),0) FROM ai_usage WHERE created_at>?2 OR state='reserved')>cost_limit_1h OR
         (SELECT COALESCE(SUM(estimated_cost),0) FROM ai_usage WHERE created_at>?3 OR state='reserved')>cost_limit_24h)))`)
@@ -98,10 +138,12 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
+      COUNT(DISTINCT CASE WHEN service_slot='fallback' AND purpose='summary' THEN operation_id END) AS fallback_operations,
       COALESCE(SUM(state='reserved'),0) AS reservations FROM ai_usage WHERE created_at>? OR state='reserved'`).bind(now - 3600000).first(),
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
+      COUNT(DISTINCT CASE WHEN service_slot='fallback' AND purpose='summary' THEN operation_id END) AS fallback_operations,
       COALESCE(SUM(state='reserved'),0) AS reservations FROM ai_usage WHERE created_at>? OR state='reserved'`).bind(now - 86400000).first(),
     db.prepare(`SELECT COUNT(DISTINCT operation_id) AS processed,COUNT(DISTINCT CASE WHEN exempt_limits=0 THEN operation_id END) AS limited
       FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(japanDayStart(now)).first<{ processed: number; limited: number }>(),

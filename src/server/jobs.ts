@@ -1,7 +1,7 @@
 import type { Bindings, Job } from './types';
 import { fetchItemContent, recoverFetching } from './content';
 import { processItem, recoverProcessing } from './ai/process';
-import { getSettings } from './ai/store';
+import { getSettings, MIGRATION_EXEMPT_BUDGET_USD } from './ai/store';
 import { japanDayStart } from './ai/model';
 import { gatewayReady } from './ai/gateway';
 import type { Fetcher } from './content/http';
@@ -76,7 +76,8 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
         AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
       (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
         AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND (
-          (source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit') OR
+          (source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit'
+            AND (SELECT migration_exempt_reserved_cost FROM settings WHERE id=1)<${MIGRATION_EXEMPT_BUDGET_USD}) OR
           (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
             WHERE created_at>=?6 AND purpose='summary' AND exempt_limits=0)<?7)))
     ) ORDER BY COALESCE(job_enqueued_at,0),created_at,id LIMIT ?8

@@ -1,17 +1,19 @@
 import type { Bindings, JobResult } from '../types';
 import { decrypt } from '../crypto';
 import type { Fetcher } from '../content/http';
-import { AiError, estimatedCost, validateSummary, type List, type Summary, type Tag } from './model';
+import { AiError, estimatedCost, validateSummary, type List, type Price, type Summary, type Tag } from './model';
 import { estimateInputTokens, gatewayCall, gatewayReady, MAX_OUTPUT_TOKENS, requestBody, type Message } from './gateway';
-import { getSettings, modelPrice, reserveUsage, settleUsage } from './store';
+import { getSettings, MAX_AI_CALLS_PER_ITEM, modelPrice, reserveUsageResult, serviceConfig, settleUsage, type ServiceSlot } from './store';
 
 export const AI_LEASE_MS = 120_000;
 export const MAX_AI_ATTEMPTS = 3;
 export const MAX_AI_INPUT_CHARS = 12_000;
+export const PRIMARY_COOLDOWN_MS = 60_000;
+const canFallback = (code: string) => code === 'gateway_429' || code === 'ai_timeout' || code === 'ai_network_error' || /^ai_http_5\d\d$/.test(code);
 export type AiItem = {
   id: string; canonical_url: string; kind: string; source_title: string | null; site_name: string | null;
   author: string | null; content_text: string | null; quoted_content: string | null; fetch_status: string;
-  source: string; status: string; retry_count: number; ai_runs: number; ai_claim_id: string | null; ai_retryable: number;
+  source: string; status: string; retry_count: number; ai_runs: number; ai_call_count: number; ai_claim_id: string | null; ai_retryable: number;
 };
 export function summaryMessages(item: AiItem, tags: Tag[], lists: List[]): Message[] {
   const body = (item.content_text ?? '').slice(0, item.quoted_content ? MAX_AI_INPUT_CHARS - 3000 : MAX_AI_INPUT_CHARS);
@@ -37,6 +39,7 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
   const db = env.DB;
   const [settings, item] = await Promise.all([getSettings(db), db.prepare('SELECT * FROM items WHERE id=?').bind(itemId).first<AiItem>()]);
   if (!item || !['pending', 'failed'].includes(item.status) || !item.ai_retryable || item.retry_count >= MAX_AI_ATTEMPTS || item.ai_claim_id) return 'skip';
+  if (item.ai_call_count >= MAX_AI_CALLS_PER_ITEM) return blockItem(db, itemId, 'ai_item_call_limit');
   if (item.fetch_status !== 'done' || !item.content_text?.trim()) { await waitingError(db, itemId, 'content_unavailable'); return 'deferred'; }
   if (!settings?.ai_provider || !settings.ai_model || !settings.ai_api_key_encrypted || !gatewayReady(env)) {
     // Keep the original pending state until AI is configured; this is not an API failure.
@@ -44,8 +47,6 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
   }
   const exempt = item.source === 'karakeep' && item.ai_runs === 0;
   if (settings.ai_paused && !(exempt && settings.ai_pause_reason === 'cost_limit')) return 'deferred';
-  const price = await modelPrice(db, settings.ai_provider, settings.ai_model);
-  if (!price) return blockItem(db, itemId, 'unknown_model_price');
   const [tagRows, listRows] = await Promise.all([
     db.prepare('SELECT id,name FROM tags ORDER BY name LIMIT 501').all<Tag>(),
     db.prepare('SELECT id,name,description FROM lists ORDER BY created_at,id LIMIT 101').all<List>(),
@@ -53,29 +54,68 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
   const tags = tagRows.results, lists = listRows.results;
   if (tags.length > 500 || lists.length > 100) return blockItem(db, itemId, 'taxonomy_too_large');
   const messages = summaryMessages(item, tags, lists);
-  const body = requestBody(settings.ai_provider, settings.ai_model, messages, MAX_OUTPUT_TOKENS);
-  const input = estimateInputTokens(body);
-  if (input > 70_000) return blockItem(db, itemId, 'ai_input_too_large');
-  let key: string;
-  try { key = await decrypt(settings.ai_api_key_encrypted, env.ENCRYPTION_KEY); }
-  catch { await waitingError(db, itemId, 'api_key_unavailable'); return 'deferred'; }
   const operationId = crypto.randomUUID();
-  const cost = estimatedCost(input, MAX_OUTPUT_TOKENS, price);
+  const fallbackConfigured = !!(settings.ai_fallback_provider && settings.ai_fallback_model && settings.ai_fallback_api_key_encrypted);
+  let slot: ServiceSlot = settings.ai_primary_cooldown_until > Date.now() && fallbackConfigured ? 'fallback' : 'primary';
+  let claimed = false, repairUsed = false, fallbackUsed = false;
+  // Intermediate settlements preserve the preceding operation's outcome.
+  // If a continuation cannot be sent, finalize the last actual call once.
+  let pendingOutcome: { id: string; price: Price; error: string } | null = null;
   let lastError = 'invalid_ai_output';
-  for (let attempt = 0; attempt < (settings.ai_provider === 'deepseek' ? 2 : 1); attempt++) {
+  // At most primary + fallback + one DeepSeek repair per operation. Queue
+  // redelivery cannot take an active claim and all continuations reserve cost.
+  for (let call = 0; call < 3; call++) {
+    const config = serviceConfig(settings, slot);
+    if (!config.provider || !config.model || !config.encryptedKey) { lastError = 'ai_not_configured'; break; }
+    const { provider, model, encryptedKey } = config;
+    const price = await modelPrice(db, provider, model);
+    if (!price) {
+      if (!claimed) return blockItem(db, itemId, 'unknown_model_price');
+      lastError = 'unknown_model_price'; break;
+    }
+    const body = requestBody(provider, model, messages, MAX_OUTPUT_TOKENS);
+    const input = estimateInputTokens(body);
+    if (input > 70_000) {
+      if (!claimed) return blockItem(db, itemId, 'ai_input_too_large');
+      lastError = 'ai_input_too_large'; break;
+    }
+    let key: string;
+    try { key = await decrypt(encryptedKey, env.ENCRYPTION_KEY); }
+    catch {
+      if (!claimed) { await waitingError(db, itemId, 'api_key_unavailable'); return 'deferred'; }
+      lastError = 'api_key_unavailable'; break;
+    }
     const id = crypto.randomUUID();
-    const reserved = await reserveUsage(db, { id, operationId, itemId, provider: settings.ai_provider, model: settings.ai_model,
-      input, output: MAX_OUTPUT_TOKENS, cost, version: settings.ai_config_version, purpose: 'summary', continuation: attempt > 0 });
-    if (!reserved) {
-      if (!attempt) { await waitingError(db, itemId, 'ai_admission_deferred'); return 'deferred'; }
+    const reserved = await reserveUsageResult(db, { id, operationId, itemId, provider, model, slot,
+      input, output: MAX_OUTPUT_TOKENS, cost: estimatedCost(input, MAX_OUTPUT_TOKENS, price),
+      version: settings.ai_config_version, purpose: 'summary', continuation: claimed });
+    if (reserved !== 'reserved') {
+      if (!claimed && reserved === 'primary_cooldown' && slot === 'primary' && fallbackConfigured) {
+        slot = 'fallback'; call--; continue;
+      }
+      if (reserved === 'item_call_limit') {
+        if (!claimed) return blockItem(db, itemId, 'ai_item_call_limit');
+        lastError = 'ai_item_call_limit'; break;
+      }
+      if (!claimed) { await waitingError(db, itemId, 'ai_admission_deferred'); return 'deferred'; }
       lastError = 'ai_admission_deferred'; break;
     }
+    claimed = true;
+    pendingOutcome = null;
+    if (slot === 'fallback') fallbackUsed = true;
     let result;
-    try { result = await gatewayCall(env, settings.ai_provider, key, body, price, fetcher); }
+    try { result = await gatewayCall(env, provider, key, body, price, fetcher); }
     catch (error) {
       lastError = error instanceof AiError ? error.message : 'ai_failed';
-      await settleUsage(db, id, null, price, lastError);
-      break; // No immediate retry for HTTP/network/429 failures.
+      const switching = slot === 'primary' && !repairUsed && fallbackConfigured && canFallback(lastError);
+      const stopped = await settleUsage(db, id, null, price, lastError, !switching);
+      if (stopped) { lastError = stopped; break; }
+      if (slot === 'primary' && lastError === 'gateway_429') {
+        await db.prepare(`UPDATE settings SET ai_primary_cooldown_until=MAX(ai_primary_cooldown_until,?)
+          WHERE id=1 AND ai_config_version=?`).bind(Date.now() + PRIMARY_COOLDOWN_MS, settings.ai_config_version).run();
+      }
+      if (switching) { pendingOutcome = { id, price, error: lastError }; slot = 'fallback'; continue; }
+      break;
     }
     let summary: Summary;
     try {
@@ -83,17 +123,24 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
       summary = validateSummary(result.content, tags, lists);
     } catch (error) {
       lastError = error instanceof AiError ? error.message : 'invalid_ai_output';
-      const stopped = await settleUsage(db, id, result.usage, price, lastError);
+      const repairing = (provider === 'deepseek' || provider === 'engy') && !repairUsed;
+      const stopped = await settleUsage(db, id, result.usage, price, lastError, !repairing);
+      if (repairing) pendingOutcome = { id, price, error: stopped ?? lastError };
       if (stopped) { lastError = stopped; break; }
-      continue;
+      if (repairing) { repairUsed = true; continue; }
+      break;
     }
     const stopped = await settleUsage(db, id, result.usage, price);
     if (stopped) { lastError = stopped; break; }
     await saveSummary(db, itemId, operationId, summary);
     return 'done';
   }
+  if (pendingOutcome) await settleUsage(db, pendingOutcome.id, null, pendingOutcome.price, pendingOutcome.error);
+  const callCount = await db.prepare('SELECT ai_call_count FROM items WHERE id=?').bind(itemId).first<number>('ai_call_count');
   const status = /^ai_http_(\d+)$/.exec(lastError);
-  const retryable = !status || [408, 425, 429].includes(Number(status[1])) || Number(status[1]) >= 500;
+  const retryable = !fallbackUsed && (callCount ?? MAX_AI_CALLS_PER_ITEM) < MAX_AI_CALLS_PER_ITEM
+    && !['unknown_model_price', 'ai_input_too_large', 'ai_item_call_limit'].includes(lastError)
+    && (!status || [408, 425, 429].includes(Number(status[1])) || Number(status[1]) >= 500);
   await db.prepare(`UPDATE items SET status='failed',error=?,retry_count=retry_count+1,ai_retryable=?,ai_claim_id=NULL,ai_started_at=NULL
     WHERE id=? AND ai_claim_id=? AND status='processing'`).bind(lastError, Number(retryable), itemId, operationId).run();
   return retryable && item.retry_count + 1 < MAX_AI_ATTEMPTS ? 'retry' : 'failed';
@@ -131,6 +178,8 @@ export async function recoverProcessing(db: D1Database, now = Date.now(), limit 
       ORDER BY created_at LIMIT ?)`)
       .bind(now - AI_LEASE_MS, now - AI_LEASE_MS, limit),
     db.prepare(`UPDATE items SET status='failed',error='processing_interrupted',retry_count=retry_count+1,
+      ai_retryable=CASE WHEN ai_call_count>=${MAX_AI_CALLS_PER_ITEM} OR EXISTS(
+        SELECT 1 FROM ai_usage WHERE operation_id=items.ai_claim_id AND service_slot='fallback') THEN 0 ELSE ai_retryable END,
       ai_claim_id=NULL,ai_started_at=NULL,job_enqueued_at=NULL WHERE id IN (
       SELECT id FROM items WHERE status='processing' AND (ai_started_at IS NULL OR ai_started_at<?) ORDER BY ai_started_at LIMIT ?)`)
       .bind(now - AI_LEASE_MS, limit),

@@ -325,12 +325,12 @@ All endpoints below require a session. Mutations require exact Origin matching.
 
 | Endpoint | Contract |
 | --- | --- |
-| `GET /api/settings/ai` | Provider/model, limits, key last4, built-in prices and overrides; no key ciphertext/plaintext |
-| `PUT /api/settings/ai` | Partial provider/model/daily/cost-limit update; provider changes clear the key |
-| `PUT /api/settings/ai/key` | `{key}`; AES-256-GCM; returns last4 only |
-| `DELETE /api/settings/ai/key` | Remove stored key |
+| `GET /api/settings/ai` | Primary `ai_provider/model/api_key_last4`, fallback `ai_fallback_provider/model/api_key_last4`, primary cooldown, limits and prices; no key ciphertext/plaintext |
+| `PUT /api/settings/ai` | Partial primary/fallback/model/daily/cost update; `ai_fallback_provider:null` disables fallback; provider changes clear only that slot's key |
+| `PUT /api/settings/ai/key?slot=primary\|fallback` | `{key}`; independent AES-256-GCM keys; returns last4 only; omitted slot means primary |
+| `DELETE /api/settings/ai/key?slot=primary\|fallback` | Remove that slot's key; omitted slot means primary |
 | `PUT /api/settings/ai/prices` | `{provider,model,input_per_mtok,cached_input_per_mtok,cache_write_per_mtok,output_per_mtok}` in USD/million tokens |
-| `POST /api/settings/ai/test` | Small call using saved settings/key; normal cost limits/pause/accounting, no daily-item count; atomic global 3/minute and 20/hour admission; zero daily limit blocks tests |
+| `POST /api/settings/ai/test?slot=primary\|fallback` | Test only the saved slot (default primary), without automatic fallback; shared atomic 3/minute and 20/hour quota, cost/pause gates; zero daily limit blocks tests |
 | `GET /api/settings/ai/usage` | Rolling hour/day calls, tokens, estimated USD, reservations; JST today/limited counts, pause state/reason, next day |
 | `POST /api/settings/ai/resume` | Clear pause/429 streak; retain usage, so unchanged costs can immediately pause again |
 | `POST /api/items/:id/resummarize` | 202; existing pending/retry-wait requests keep counters and send nothing; new requests reset retries and atomically queue once; active processing returns 409; normal limits |
@@ -342,6 +342,57 @@ and `job_enqueued_at`. There is no Cron lease table. Earlier migrations
 are unchanged. The original settings price columns remain unused for compatibility;
 `ai_model_prices` overrides the built-in table in `src/server/ai/model.ts`.
 
+`0008_ai_fallback.sql` rebuilds settings and model-price tables to extend provider
+CHECK constraints with `engy`, copying all existing primary settings, encrypted keys,
+prices, pause/counters and FxTwitter cooldown. It adds independent fallback fields,
+`ai_primary_cooldown_until` and `ai_usage.service_slot` (legacy usage is `primary`).
+Migrations 0001–0007 are unchanged. Production currently needs both 0007 and 0008;
+application remains the parent's authorized deployment step.
+
+New setups default to primary Google `gemini-2.5-flash-lite` and fallback engy
+`deepseek-v4.1-flash-1017`; keys start unset. Either slot can select OpenAI, Google,
+DeepSeek or engy; fallback may be disabled. Google free-tier content may be used
+for service improvement; its notice is shown beside the provider selector.
+
+Only primary 429 / Google `RESOURCE_EXHAUSTED`, 5xx, network failures and timeouts
+switch that operation to fallback. Primary 429 starts a shared D1 **60-second**
+cooldown: configured fallback is used directly until expiry, then primary resumes.
+Without a configured fallback, existing primary retry behavior is retained.
+5xx/network/timeout set no cooldown. Authentication, input, pricing, malformed output
+and format rejection never trigger failover. Invalid DeepSeek/engy output gets one
+repair only; a primary repair cannot subsequently fail over. The bound is **3 calls
+per operation** (primary + fallback + one repair), 2 when starting on fallback;
+at most **4 per item across up to 3 automatic attempts**, counted atomically with
+cost reservations (`MAX_AI_CALLS_PER_ITEM` in `src/server/ai/store.ts`). A failed
+operation that used fallback ends automatic retries after any allowed repair and
+records its failure reason. Manual resummary resets the item call counter, granting
+a new maximum of 4 calls including subsequent automatic attempts; repeated explicit
+manual requests have no lifetime call cap. Every call reserves and settles separately.
+The initial reservation rechecks the current D1 cooldown: a stale primary selection
+switches to configured fallback without consuming a call or attempt. Intermediate
+settlements before repair/fallback preserve the 429 streak; only the final result
+updates it once. Cost, unknown-usage and fallback engy 402 stops apply to every call.
+Unknown usage stops before any fallback/repair. Rolling usage includes
+distinct fallback summary operations (failed and direct cooldown calls included).
+
+**engy is unverified.** The parent must register an enabled AI Gateway
+[custom provider](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/)
+with slug `engy`, base URL `https://api.engy.ai`. `GATEWAY_ROUTES.engy` uses
+`custom-engy/v1/chat/completions`, forwarding `Authorization: Bearer` with the engy
+key; there is no direct-provider bypass. The DeepSeek V4.1 request sends only
+`chat_template_kwargs:{thinking:false}`, following [engy's documented template switch](https://engy.ai/docs#turning-thinking-off),
+without duplicating `reasoning_effort`. Other manually entered models require
+checking their template and prices. `json_object` plus prompt/validation/one repair
+is provisional: a 400 records `ai_http_400`, stops that item and does not negotiate
+another format. A primary 402 is permanent for the item; fallback engy 402 also
+pauses all AI with `ai_payment_required` until manual resume after balance review.
+This avoids repeatedly calling an unfunded fallback across items.
+engy usage accepts OpenAI prompt/completion and cached-token fields, and rejects
+unknown fields under the existing fail-closed accounting rule. Default pricing is
+the conservative DeepSeek official rate (input/write $0.30, cached $0.006, output
+$1.20 per million), also supplied as Gateway custom costs; the advertised discount
+is not assumed. Gemini free-tier usage likewise uses existing paid-tier estimates.
+
 Every provider call uses `src/server/ai/gateway.ts`, the provider-specific Gateway
 route, Authenticated Gateway, disabled payload logging/cache and custom token costs.
 **Google is unverified.** Its provisional OpenAI-compatible path and provider auth
@@ -352,7 +403,7 @@ uses a native `google-ai-studio/v1/models/{model}:generateContent` path with
 must verify routing, authentication, schema support and usage during production preparation.
 Mock compatibility is not evidence of real Google Gateway compatibility.
 Per-request headers set one Gateway attempt and prevent Unified Billing fallback.
-OpenAI/Gemini use JSON schema; DeepSeek uses JSON object plus a Japanese prompt/example
+OpenAI/Gemini use JSON schema; DeepSeek/engy use JSON object plus a Japanese prompt/example
 and one repair attempt only for invalid output. DeepSeek explicitly sets
 `thinking:{type:"disabled"}` for both summaries and connection tests, matching the
 [official thinking control](https://api-docs.deepseek.com/guides/thinking_mode/). Each repair reserves its own cost.
@@ -396,10 +447,21 @@ failed/uncertain calls retain their slots until the rolling windows expire.
 
 Daily processing counts are JST operations (including failed/in-flight operations),
 not calls; a DeepSeek repair shares an operation. Imported `source=karakeep,ai_runs=0`
-first operations bypass app cost/daily gates, including a repair. Later retries and
-resummaries use normal limits. Migration costs still appear in rolling totals.
-429 is never immediately retried; two consecutive 429 calls pause all work,
-including imports. A `gateway_429` pause remains latched until `/resume`, even if
+first operations may bypass app cost/daily gates, including fallback/repair, within
+an independent **USD 1 lifetime estimated reservation budget**
+(`MIGRATION_EXEMPT_BUDGET_USD` in `src/server/ai/store.ts`). D1 atomically accumulates
+`settings.migration_exempt_reserved_cost`; settlement, date changes, resume and
+manual resummary never refund it. A call that does not fit uses normal cost/daily
+limits, including a continuation that needs its first ordinary daily slot. Later
+retries and resummaries always use normal limits. For 200 imported items, at most
+**600 exempt calls** (200 × the first operation's 3-call ceiling) are possible;
+the USD 1 budget may cut this further. The 4-call item ceiling and all global stops
+still apply. Migration costs still appear in rolling totals.
+Primary 429 is a failover signal and does not affect the streak when fallback is
+admitted. Count one 429 per operation only when fallback also returns 429 or the
+primary 429 cannot use fallback (including failed budget admission). Two consecutive
+such outcomes pause all work, including imports; fallback success resets the streak.
+A `gateway_429` pause remains latched until `/resume`, even if
 an already-running call succeeds or settles over budget. Gateway Spend limits
 remain an independent production safeguard.
 

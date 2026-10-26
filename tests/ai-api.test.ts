@@ -7,7 +7,7 @@ import { decrypt, randomToken, sha256 } from '../src/server/crypto';
 import { SESSION_COOKIE, SESSION_LIFETIME } from '../src/server/auth/session';
 import type { Bindings } from '../src/server/types';
 import { getSettings, reserveUsage, usageStatus } from '../src/server/ai/store';
-import { BUILTIN_PRICES, estimatedCost } from '../src/server/ai/model';
+import { BUILTIN_PRICES, DEFAULT_MODELS, estimatedCost } from '../src/server/ai/model';
 import { estimateInputTokens } from '../src/server/ai/gateway';
 
 const jobs = mockQueue();
@@ -42,6 +42,72 @@ async function item(id: string, source = 'web') {
 describe('session-only AI settings and resummary API', () => {
   beforeEach(async () => { jobs.send.mockClear(); jobs.sendBatch.mockClear(); cookie = await session(); vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('External requests disabled')); });
   afterEach(() => vi.restoreAllMocks());
+  it('stores independent primary and fallback settings, encrypted keys and last4 without exposing either secret', async () => {
+    await configured();
+    expect((await request('', 'PUT', { ai_fallback_provider: 'engy', ai_fallback_model: DEFAULT_MODELS.engy })).status).toBe(200);
+    expect((await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key-5678' })).status).toBe(200);
+    const row = (await getSettings(env.DB))!;
+    expect(await decrypt(row.ai_fallback_api_key_encrypted!, secret)).toBe('engy-fixture-key-5678');
+    expect(await decrypt(row.ai_api_key_encrypted!, secret)).toBe('test-api-key-1234');
+    const response = await request(), text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ai_provider: 'openai', ai_api_key_last4: '1234', ai_fallback_provider: 'engy', ai_fallback_api_key_last4: '5678' });
+    for (const privateValue of [row.ai_api_key_encrypted!, row.ai_fallback_api_key_encrypted!, 'engy-fixture-key', 'test-api-key', 'encrypted']) expect(text).not.toContain(privateValue);
+    await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key-5678' });
+    expect((await getSettings(env.DB))?.ai_fallback_api_key_encrypted).not.toBe(row.ai_fallback_api_key_encrypted);
+    await request('/key?slot=fallback', 'DELETE');
+    expect(await getSettings(env.DB)).toMatchObject({ ai_fallback_api_key_encrypted: null, ai_fallback_api_key_last4: null, ai_api_key_last4: '1234' });
+    await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key-5678' });
+    await request('', 'PUT', { ai_fallback_provider: 'deepseek', ai_fallback_model: DEFAULT_MODELS.deepseek });
+    expect((await getSettings(env.DB))?.ai_fallback_api_key_encrypted).toBeNull();
+    await request('/key?slot=fallback', 'PUT', { key: 'fallback-test-key' });
+    await request('', 'PUT', { ai_fallback_provider: null });
+    expect(await getSettings(env.DB)).toMatchObject({ ai_fallback_provider: null, ai_fallback_api_key_encrypted: null, ai_api_key_last4: '1234' });
+    expect((await request('/key?slot=fallback', 'PUT', { key: 'fallback-test-key' })).status).toBe(409);
+    expect((await request('/test?slot=fallback', 'POST')).status).toBe(409);
+  });
+  it('allows engy as primary and stores its custom model prices', async () => {
+    await configured();
+    expect((await request('', 'PUT', { ai_provider: 'engy', ai_model: DEFAULT_MODELS.engy })).status).toBe(200);
+    expect((await request('/prices', 'PUT', { provider: 'engy', model: 'custom-engy-model', input_per_mtok: 0.03, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.03, output_per_mtok: 0.12 })).status).toBe(200);
+    expect(await (await request()).json()).toMatchObject({ ai_provider: 'engy', price_overrides: [{ provider: 'engy', model: 'custom-engy-model' }] });
+  });
+  it.each([{ ai_fallback_provider: 'invalid' }, { ai_fallback_model: '' }, { ai_fallback_model: null }])('validates fallback settings %#', async body => {
+    await configured(); expect((await request('', 'PUT', body)).status).toBe(400);
+  });
+  it('authenticates both slot endpoints and rejects arbitrary slot names', async () => {
+    for (const [path, method, body] of [['/key?slot=fallback', 'PUT', { key: 'fixture-key' }], ['/key?slot=fallback', 'DELETE', undefined], ['/test?slot=fallback', 'POST', undefined]] as const) {
+      expect((await request(path, method, body, false)).status).toBe(401);
+      expect((await request(path, method, body, true, 'https://evil.example')).status).toBe(403);
+      expect((await request(path.replace('fallback', 'invalid'), method, body)).status).toBe(400);
+    }
+  });
+  it('tests each saved slot independently with a single shared connection-test quota', async () => {
+    await configured(); await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key' });
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 5 } }));
+    expect((await request('/test?slot=primary', 'POST')).status).toBe(200);
+    expect((await request('/test?slot=fallback', 'POST')).status).toBe(200);
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/openai/chat/completions');
+    expect(String(vi.mocked(fetch).mock.calls[1][0])).toContain('/custom-engy/v1/chat/completions');
+    expect(new Headers(vi.mocked(fetch).mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer engy-fixture-key');
+    expect((await request('/test?slot=fallback', 'POST')).status).toBe(200);
+    expect((await request('/test?slot=primary', 'POST')).status).toBe(409);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(await usageStatus(env.DB)).toMatchObject({ hour: { calls: 3, fallback_operations: 0 } });
+    expect((await env.DB.prepare('SELECT service_slot FROM ai_usage ORDER BY rowid').all()).results).toEqual([{ service_slot: 'primary' }, { service_slot: 'fallback' }, { service_slot: 'fallback' }]);
+  });
+  it('does not automatically fall back when an individual primary connection test gets 429', async () => {
+    await configured(); await request('/key?slot=fallback', 'PUT', { key: 'engy-fixture-key' });
+    vi.mocked(fetch).mockImplementation(async () => new Response('', { status: 429 }));
+    expect((await request('/test?slot=primary', 'POST')).status).toBe(502);
+    expect(fetch).toHaveBeenCalledOnce(); expect((await getSettings(env.DB))?.ai_429_streak).toBe(1);
+  });
+  it('clears primary cooldown on a provider/model or primary key change and retains it on budget changes', async () => {
+    await configured(); await env.DB.prepare('UPDATE settings SET ai_primary_cooldown_until=9999999999999').run();
+    await request('', 'PUT', { daily_limit: 20 }); expect((await getSettings(env.DB))?.ai_primary_cooldown_until).toBe(9999999999999);
+    await request('', 'PUT', { ai_model: 'another-model' }); expect((await getSettings(env.DB))?.ai_primary_cooldown_until).toBe(0);
+    await env.DB.prepare('UPDATE settings SET ai_primary_cooldown_until=9999999999999').run();
+    await request('/key?slot=primary', 'PUT', { key: 'updated-primary-key' }); expect((await getSettings(env.DB))?.ai_primary_cooldown_until).toBe(0);
+  });
   it('requires a session on every AI endpoint and exact Origin on mutations', async () => {
     for (const [path, method, body] of [['', 'GET', undefined], ['/usage', 'GET', undefined], ['', 'PUT', config],
       ['/key', 'PUT', { key: 'test-123456' }], ['/key', 'DELETE', undefined], ['/test', 'POST', undefined], ['/resume', 'POST', undefined],

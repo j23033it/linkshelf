@@ -11,7 +11,7 @@ export default defineConfig({
     miniflare: {
       compatibilityDate: config.compatibility_date,
       compatibilityFlags: config.compatibility_flags,
-      d1Databases: ['DB'],
+      d1Databases: ['DB', 'LEGACY_DB'],
       bindings: { TEST_MIGRATIONS: await readD1Migrations('./migrations') },
     },
   })],

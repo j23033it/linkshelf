@@ -49,7 +49,7 @@ AI 処理・費用制御・本文の Markdown 変換を実装し、非同期処�
 - `detail_summary` は `{points:string[],summary:string}` の JSON TEXT。本文・引用・Markdown を HTML として挿入しない。既存タグを優先して新規タグは 1 個まで。AI のリスト所属だけを置き換え、利用者の所属は残す。移行初回のタグ所属は維持する。
 - 費用予約はリクエスト JSON の UTF-8 バイト数 + 1,024 を入力見込みにし、入力/キャッシュ書き込みの高い単価と最大出力 1,800（テスト 64）で確保する。設定バージョンも照合する。usage 不明・中断・タイムアウトでも 0 円にせず見込みを残す。
 - 日次件数は日本時間の 0 時区切りで、失敗・処理中を含む操作単位。DeepSeek の修復と接続テストは件数に追加しないが費用には含める。
-- karakeep の上限例外は `source=karakeep AND ai_runs=0` の最初の操作とその修復のみ。後続の失敗再試行と手動再要約は通常制限。移行費用も使用量に含め、429 停止は移行にも適用する。
+- karakeep の上限例外は `source=karakeep AND ai_runs=0` の最初の操作とその予備・修復のみで、見込み費用合計 1 USD の独立した総予算内に限る。後続の失敗再試行と手動再要約は通常制限。移行費用も使用量に含め、429 停止とアイテム累積最大 4 呼び出しは移行にも適用する。
 - Gateway は認証必須、payload ログとキャッシュを無効化し、`cf-aig-max-attempts:1` と `cf-aig-no-wholesale:true` を指定する。入力・キャッシュ入力・キャッシュ書き込み・出力の単価を `cf-aig-custom-cost` に渡す（書き込みは `per_cache_write_token`）。
 - HTML 1 MiB、PDF 2 MiB、保存本文 30,000 単位。メタ情報は先頭 8,192、HTML の失敗時代替抽出は先頭 64 KiB・32 イベント。変換失敗後に代替本文が空なら一時失敗を維持する。ローカルは AI バインディングを除いて最大 128 イベントの抽出。本文が後半にある場合などは欠落し得る。
 
@@ -90,3 +90,44 @@ batch size は 1 を採用した。モック DB の AI 全体は軽いが、重�
 - toMarkdown の埋め込み画像無効化と実 Neurons 消費の確認。公開資料は画像変換による追加費用を説明しているが、全 HTML/PDF が絶対に課金されないことの実測は未実施。
 - 本番の consumer CPU と運用時の Workers / D1 / Queues 無料枠を観測する。費用予約は保守的な見込みで、外部プロバイダーの請求保証ではない。
 - 再送は通常最大 100 件/時。大きな停止復帰の残りは後続の Cron へ回る。既にキューに送られたものは消費を進めるので、通常の一括移行処理の速度制約にはならない。
+
+## 主・予備と engy の追加（2026-10-26）
+
+主と予備にサービス・モデル・AES-GCM 暗号化キーを個別に保存する設定へ拡張した。新規の既定は主 Google `gemini-2.5-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。既存の `ai_provider` / `ai_model` / キー列は主として保持し、予備は「なし」も選べる。キーを未設定なら予備を呼ばない。接続テスト・キーの保存/削除には `?slot=primary|fallback` を付け、省略時は既存どおり主を使う。接続テストは個別の確認なので自動切り替えせず、両欄で共通の 3 回/分・20 回/時、費用・停止制限を使う。
+
+### 判断した動作
+
+- 主の HTTP 429、Google `RESOURCE_EXHAUSTED`、5xx、タイムアウト、ネットワーク障害だけ予備へ切り替える。401/403、400/402/413、入力過大、単価不明、出力検証失敗は切り替えない。Google のエラー本文は最大 16 KiB とし、401/403/413 を本文の status で回数制限に読み替えない。外部のエラー本文は保存しない。
+- 主 429 の後は `settings.ai_primary_cooldown_until` を少なくとも 60 秒先に延長する。設定済みの予備があれば、その期間は他アイテムも予備から始め、期限後は主へ戻る。最初の費用予約 INSERT でも最新のクールダウンと選択した枠を原子的に検証し、古い設定から主を選んでいた場合は、試行回数を消費せず予備で予約し直す。予備が未設定なら従来の主の再試行を維持する。5xx・タイムアウト・ネットワーク障害ではクールダウンを入れず、次の処理は主を使う。すでに主の費用予約を済ませた並行処理は取り消さない。
+- 主の 429 を含む切り替え前の失敗、および修復前の不正出力の精算は `trackOutcome=false` とし、連続 429 数を増減しない。最終結果で 1 回だけ更新する。予備 429、または主 429 の後に予備を予約できなかった場合だけ、その処理の 429 を 1 回数える。予備が 429 を返した次のアイテムではクールダウン中の予備直行でも 1 回数え、連続 2 回で従来の停止へ進む。予備成功は連続数を戻す。費用精算・usage 不明・予備 engy 402 の停止判定は途中の呼び出しでも維持する。個別の接続テストは予備を呼ばないため、テスト対象の 429 を従来どおり数える。
+- 出力検証失敗では切り替えず、DeepSeek / engy だけ既存相当の修復を 1 回許す。主の修復で 5xx 等になっても予備へ進まない。最大は **1 operation = 主 1 + 予備 1 + 修復 1 の 3 呼び出し**。クールダウン中の予備直行は最大 2。初回・各手動再要約からは自動試行最大 3 回を含めて **1 アイテム累積最大 4 呼び出し**（`MAX_AI_CALLS_PER_ITEM`）。D1 の費用予約と同じトランザクションで `items.ai_call_count` を検証・加算し、呼べない場合は `ai_item_call_limit` で恒久失敗にする。予備を使った処理が許した修復後も失敗した場合は、その時点で `ai_retryable=0` とし、元の失敗理由を記録する。中断した予備処理の復旧でも自動再試行しない。手動再要約は回数をリセットするので、繰り返し手動で依頼した全期間の通算上限は設けない。
+- 全呼び出しに別の費用予約を必要とし、失敗した主の不明費用は全額保持する。日次件数と karakeep 初回例外は同じ operation 内の予備・修復へ引き継ぎ、次の自動試行には例外を適用しない。例外には独立した総予算 **1 USD**（`MIGRATION_EXEMPT_BUDGET_USD`）を設け、例外で予約した見込み費用を `settings.migration_exempt_reserved_cost` に同じトランザクションで累積する。精算・日付変更・再開・手動再要約で予算を戻さない。次の予約が予算に入らない場合は通常の費用・日次制限へ戻す。同一 operation の途中でも初めて通常枠に移る呼び出しは日次枠を確保する。200 件では初回 operation の 3 呼び出しずつで上限外は **最大 600 回**、見込み費用によっては 1 USD でさらに減る。設定バージョン変更や停止を検知したら予備も予約できない。未知の usage / 確保額超過は修復・切り替え前に停止する。
+- engy の 400 は形式等の設定エラーとしてアイテムを恒久失敗にし、`json_object` を外して呼び直す交渉はしない。402 も自動再試行・切り替えなし。予備 engy の 402 は後続で残高不足の呼び出しを繰り返すのを避け、`ai_payment_required` で全 AI を停止する。主 engy の 402 はそのアイテムの失敗にとどめる。予備 402 で失敗したアイテム自体の再処理は、残高確認と全体再開に加え、明示的な再要約が必要。
+
+### engy と料金
+
+`GATEWAY_ROUTES.engy` に `custom-engy/v1/chat/completions` と Bearer 認証を集約した。Cloudflare の [Custom Providers](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/) に slug `engy`、base URL `https://api.engy.ai` の登録が必要。直接 API へ迂回しない。登録・実接続は司令塔の作業とする。
+
+[engy の公式資料](https://engy.ai/docs#turning-thinking-off)に従い、DeepSeek V4.1 用の `chat_template_kwargs:{thinking:false}` だけを送る。`reasoning_effort` は重複して送らない。モデルの自由入力は維持するが、別モデルの thinking スイッチ・単価・対応形式の確認は別途必要。`json_object` 対応は未検証で、アプリ側の全フィールド検証・修復 1 回を通す。usage は prompt/completion と `prompt_tokens_details.cached_tokens` を読み、知らない項目は既存どおり fail-closed。
+
+engy の割引を前提にせず、既定単価と `cf-aig-custom-cost` は入力/書き込み 0.30・キャッシュ入力 0.006・出力 1.20 USD / 100 万トークン。Gemini 無料枠も既存の有料単価で見積もる。いずれも従来の条件内で単価を上書きできる。
+
+### スキーマ・画面・文書
+
+`0008_ai_fallback.sql` だけを追加した。settings と ai_model_prices を新しい CHECK 制約で作り直し、既存の全列・キー暗号文・単価・停止理由・回数・FxTwitter クールダウンをコピーする。未設定の主には Google の既定値を補い、予備設定・主クールダウンを追加。ai_usage に `service_slot` を追加し、旧記録は primary とする。レビュー反映で items に `ai_call_count`、settings に `migration_exempt_reserved_cost` を追加し、旧 usage の要約件数・例外費用を保守的に引き継ぐ。旧記録では精算前の見込み費用や過去の手動リセット境界が残っていないため、移行時は保存済み費用・累積件数を使う。新規の予約からは見込み費用を減額しない。**0001〜0007 と wrangler.jsonc は変更していない。** 本番適用は今回実施していない。本番では 0007 が未適用なので、司令塔は承認後に 0007・0008 を順に適用する必要がある。
+
+設定画面に主・予備の 2 欄、各キー・単価・接続テスト、Google / engy の未検証表示、Google 無料枠の送信内容の注意、時間別の予備使用 operation 数を追加した。予備回数には失敗・クールダウン直行を含み、修復は重複計上しない。アイテム詳細への新しい欄は追加していない。サービス・モデルの未保存変更中は、その欄のキー・単価・テストを無効にし、保存を先に促す。
+
+追加した strings のキー：`aiPrimary`、`aiFallback`、`aiFallbackNone`、`aiFallbackHint`、`aiGoogleFreeTierNotice`、`aiEngyUnverified`、`aiSaveServiceFirst`、`aiFallbackUsage`。errors には `ai_http_400`、`ai_http_401`、`ai_http_402`、`ai_http_403`、`ai_payment_required`、`ai_item_call_limit` を追加した。既存の値は変更していない。追加日本語は仮文言。
+
+変更ファイル：`src/server/ai/{model,gateway,store,process,routes}.ts`、`src/client/{ai-settings.tsx,strings.ts}`、`migrations/0008_ai_fallback.sql`、`tests/{ai-fallback.test.ts,ai-fallback-migration.test.ts,ai-api.test.ts,setup.ts,env.d.ts}`、`vitest.config.ts`、`README.md`、`docs/requirements.md`（4.3 / 4.5 / 4.6 / データモデル）、`docs/design/screens.md`（⑦）、本報告。旧設定の移行確認専用のローカル D1 を Vitest に追加した。
+
+### 検証と限界
+
+- 主・予備の対応で追加したテストはレビュー反映後に計 56 件。`ai-fallback.test.ts` 46 件：主 429 → 予備成功、共有クールダウン・期限、5xx / timeout / network、400/401/402/403/413、RESOURCE_EXHAUSTED、未設定/壊れたキー/単価不明の予備、連続 429 停止、予備の予約・修復の予算不足、設定変更・停止・重複配信、operation 最大 3 回・アイテム累積最大 4 回、karakeep 初回、未知 usage、engy 400/402 を確認。
+- 今回は 407 件から 12 件追加。修復前の精算が前処理の 429 を保持することと修復成功時のリセット、古い設定を読んだ並行処理の予備選び直し、予備未設定時の互換性、クールダウンで拒否した主の不要な費用停止防止、複数処理通算 4 回・最後の 1 枠の並行確保・5 回目の修復拒否、中断した予備処理の恒久失敗、移行予算の並行確保と精算・翌日での非返却、予算到達後の通常枠とキュー抑制、処理途中で通常日次枠が必要になることを検証。既存の最大 9 回テストは予備失敗後の終了・手動再要約リセットへ更新した。
+- `ai-fallback-migration.test.ts` 1 件：0007 までの別ローカル DB に旧設定・単価・記録を入れて 0008 を適用し、保持・既定値・CHECK 制約を確認。`ai-api.test.ts` 追加 9 件：個別キー暗号化・last4・削除/サービス変更、engy 主と単価、入力検証、認証、個別接続テストと共通枠、主テスト 429 非切り替え、クールダウン解除を確認。
+- `npm run typecheck`、`npm test`（21 ファイル・419 件）、`npm run build`、`npm run check` は成功。check は `wrangler deploy --dry-run` のみ。AI の実 API 呼び出し、Cloudflare 上の操作、commit / push / デプロイ、`migration/data/` の参照はしていない。
+- 公式の Workers best practices / Custom Providers / engy の公開資料と、最新 workers-types `5.20261026.1` の D1 型を確認した。依存関係・ロックファイルは変更していない。
+- 実際の AiSettings を使う一時 Vite ハーネス（通信はモックのみ）で、主 Google / 予備 engy、双方の未検証表示、無料枠注意、予備変更中の接続テスト無効化、設定保存後の再有効化を Chrome のアクセシビリティツリーで確認した。T3 preview snapshot が 2 回 `Preview automation snapshot timed out after 15000ms.` となったため Chrome に切り替えた。Chrome の screenshot は `Timed out after 5000ms waiting for CDP command Page.captureScreenshot.`、接続テストの確認ダイアログ操作も timeout。見た目・狭幅レイアウト・確認ダイアログ経由の完了は未確認（API テストは成功）。一時ハーネスとサーバーは撤去する。
+- 残る確認は Google の既存互換経路と engy のカスタムプロバイダー登録・実際の `json_object` / usage。実接続で検証したとは扱わない。本番の無料 Workers CPU 上限について、今回の予備経路を含む追加測定はしていない。
