@@ -130,3 +130,10 @@ describe('explicit Google free-tier accounting and engy prices', () => {
       .toEqual({ error: 'usage_unrecognized', unknown_usage_paths: '["usage.cost"]' });
   });
 });
+
+describe('built-in Gemini free tier', () => {
+  it('treats gemini-3.1-flash-lite as Google free tier', async () => {
+    const { BUILTIN_PRICES, GOOGLE_FREE_TIER_PRICE } = await import('../src/server/ai/model');
+    expect(BUILTIN_PRICES.google['gemini-3.1-flash-lite']).toEqual(GOOGLE_FREE_TIER_PRICE);
+  });
+});

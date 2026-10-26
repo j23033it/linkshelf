@@ -18,6 +18,7 @@ export const BUILTIN_PRICES: Record<Provider, Record<string, Price>> = {
   openai: { 'gpt-6-luna': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.125, output_per_mtok: 0.50 } },
   google: {
     'gemini-3.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
+    'gemini-3.1-flash-lite': GOOGLE_FREE_TIER_PRICE,
     'gemini-2.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
   },
   deepseek: { 'deepseek-flash': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
