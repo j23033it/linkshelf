@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, useAction, useRead, type List, type Tag, type Usage } from './api';
 import { strings as s } from './strings';
 import { Auth, Settings, type AuthStatus } from './account';
-import { Browse, type BrowseCache } from './browse';
+import { Browse, expireFiltered, recordPatch, type BrowseCache, type ItemOverlay, type ItemPatch } from './browse';
 import { Detail, SaveSheet } from './detail';
 import { ErrorMessage, Icon } from './ui';
 import { useRouter } from './router';
@@ -13,15 +13,21 @@ import { isStale, onVisible } from './reads';
 export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null), [usage, setUsage] = useState<Usage | null>(null), [tags, setTags] = useState<Tag[]>([]), [lists, setLists] = useState<List[]>([]);
   const library = useRead(), refreshedAt = useRef(0), sharedRevision = useRef(-1);
-  const [revision, setRevision] = useState(0), cache = useRef<BrowseCache>(new Map()), action = useAction();
+  const [revision, setRevision] = useState(0), cache = useRef<BrowseCache>(new Map()), overlay = useRef<ItemOverlay>(new Map()), action = useAction();
+  const [overlayRevision, setOverlayRevision] = useState(0);
   const { route, navigate, back } = useRouter(), detail = route.url.startsWith('/items/'), saving = route.url === '/save';
   const base = detail || saving ? route.from ?? '/' : route.url, settings = base === '/settings';
   const id = detail ? route.url.slice(7).split('?')[0] : null;
   const tabs = [{ path: '/', name: s.home, icon: 'home' }, { path: '/lists', name: s.lists, icon: 'lists' }, { path: '/tags', name: s.tags, icon: 'tags' }, { path: '/settings', name: s.settings, icon: 'settings' }];
-  const active = (path: string) => path === '/' ? base === '/' : base.startsWith(path);
-  async function refresh() { const next = await api<AuthStatus>('/api/auth/status'); setStatus(next); if (!next.authenticated) { cache.current.clear(); setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0; } }
+  const active = (path: string) => path === '/' ? base === '/' || base.startsWith('/?') : base.startsWith(path);
+  const patched = (patch: ItemPatch) => {
+    recordPatch(overlay.current, patch);
+    expireFiltered(cache.current);
+    setOverlayRevision(value => value + 1);
+  };
+  async function refresh() { const next = await api<AuthStatus>('/api/auth/status'); setStatus(next); if (!next.authenticated) { cache.current.clear(); overlay.current.clear(); setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0; } }
   const changed = () => { for (const entry of cache.current.values()) entry.updatedAt = 0; setRevision(value => value + 1); };
-  useEffect(() => { void action.run(refresh); const expired = () => { cache.current.clear(); setStatus({ authenticated: false, setupRequired: false }); }; window.addEventListener('session-expired', expired); return () => window.removeEventListener('session-expired', expired); }, []);
+  useEffect(() => { void action.run(refresh); const expired = () => { cache.current.clear(); overlay.current.clear(); setStatus({ authenticated: false, setupRequired: false }); }; window.addEventListener('session-expired', expired); return () => window.removeEventListener('session-expired', expired); }, []);
   useEffect(() => {
     if (!status?.authenticated) { library.cancel(); return; }
     if (sharedRevision.current === revision && !isStale(refreshedAt.current)) return;
@@ -41,8 +47,8 @@ export function App() {
   const collections = base === '/tags' || base === '/lists';
   return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
     <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
-    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={base} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} />}
-    {!settings && (id ? <Detail key={id} id={id} back={back} navigate={navigate} changed={changed} revision={revision} lists={lists} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={base} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} />}
+    {!settings && (id ? <Detail key={id} id={id} back={back} navigate={navigate} changed={changed} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
     {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
     {saving && <SaveSheet close={back} saved={() => { changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
   </div>;

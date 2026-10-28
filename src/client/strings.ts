@@ -10,6 +10,9 @@ export const strings = {
   appName: 'linkshelf', loading: '読み込み中…', working: '処理中…', retry: '再読み込み',
   lists: 'リスト', tags: 'タグ', search: '検索', saveUrl: 'URL を保存', save: '保存', cancel: 'キャンセル', close: '閉じる', back: '戻る', more: 'その他の操作',
   empty: 'アイテムはまだありません。', emptyHint: '「URL を保存」から追加すると、ここに並びます。', noResults: '見つかりませんでした。',
+  filter: '絞り込み', filterAll: 'すべて', filterUnread: '未読', filterFavorites: 'お気に入り',
+  noUnread: '未読のアイテムはありません。', noFavorites: 'お気に入りのアイテムはありません。',
+  favorite: 'お気に入り', addFavorite: 'お気に入りに追加', removeFavorite: 'お気に入りから外す', markUnread: '未読にする',
   loadMore: 'もっと見る', end: 'すべて表示しました', count: (n: number) => `${n} 件`,
   waiting: '要約待ち', processing: '要約中', paused: '停止中', failed: '要約失敗', fetchFailed: '本文未取得', fetching: '本文の取得待ち',
   failedItems: '失敗したアイテム', failedNotice: (n: number) => `要約や本文取得に失敗したアイテムが ${n} 件あります。`, showFailed: '一覧を見る',
@@ -88,6 +91,7 @@ export const strings = {
   } as Record<string, string>,
   errors: {
     invalid_search: '検索キーワードは 300 文字・12 語以内で入力してください。', invalid_cursor: 'ページの情報を更新できませんでした。一覧を再読み込みしてください。',
+    invalid_filter: '絞り込みの指定に誤りがあります。一覧を開き直してください。', invalid_favorite: 'お気に入りの指定に誤りがあります。画面を開き直してください。',
     invalid_list: '入力内容に誤りがあります。リストの名前・アイコン・説明を確認してください。', list_limit: 'リストが上限（100 個）に達しました。不要なリストを削除してください。',
     invalid_classification: '分類の指定に誤りがあります。タグは 20 個・各 64 文字以内で入力してください。',
     not_found: 'アイテムまたはリストが見つかりませんでした。', invalid_url: 'URL の形式が正しくありません。http または https で始まる URL を入力してください。', ai_busy: '現在要約中です。完了してから再度お試しください。',

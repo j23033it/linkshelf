@@ -137,20 +137,23 @@
 | F-39 | 画面下のタブバー（ホーム / リスト / タグ / 設定）と検索ボタンから、リスト別・タグ別の一覧や検索結果を開ける（画面は `design/screens.md`） |
 | — | 自動要約に失敗したアイテム（AI 要約失敗・本文取得失敗）だけの一覧を `/failed` で開ける。ホームの通知から移動する。AI は呼ばない |
 | — | 条件で自動的に集めるリスト（スマートリスト）は作らない |
-| — | 既読・アーカイブ機能は作らない |
+| — | 既読・未読：詳細表示時に自動で既読にする（`POST /api/items/:id/read`）。詳細の ⋯ メニューから「未読にする」（`DELETE /api/items/:id/read`）が可能。ホームで未読アイテムのみに絞り込める（2026-10-28 決定） |
+| — | お気に入り：詳細の ★ ボタンで登録・解除（`PUT /api/items/:id/favorite`）。ホームでお気に入りアイテムのみに絞り込める（2026-10-28 決定） |
+| — | アーカイブ機能は作らない（既読とお気に入りは作る。2026-10-28 決定） |
 
 F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone 実機（PWA の standalone）では未検証。公開前に確認する。
 
 **段階 4 の実装契約**
 
-- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags` だけ。`content_text` と `detail_summary` は返さない
-- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at` を返す
+- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。`filter=unread|favorites` で未読・お気に入りの絞り込み（他の値は 400 `invalid_filter`。tag / list / q / status / cursor と併用可、並び順は `created_at DESC, id DESC` のまま）。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags, read, favorite` だけ。`content_text` と `detail_summary` は返さない
+- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない
+- 既読・未読・お気に入り API：`POST /api/items/:id/read`（既読化。画面で詳細を開いたときに 1 回だけ自動送信。失敗時も画面エラーなし）、`DELETE /api/items/:id/read`（未読化。詳細の ⋯ メニューから実行）、`PUT /api/items/:id/favorite`（`{favorite: boolean}` で登録・解除。JSON として読めない本文は 400 `invalid_json`、形式が不正な入力は 400 `invalid_favorite`、存在しない ID は 404）。AI 呼び出しや外部通信は発生しない
 - 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
 - 削除・タグ・リストの手動修正：`DELETE /api/items/:id`、`PUT /api/items/:id/classification`（`{tags, list_ids}`）。手動修正は `items.tags_manual` / `items.lists_manual` を立て、以後の再要約では AI がタグ・リストを変更しない（明示的に外した分類も戻らない）。再び AI に任せる操作は段階 4 では用意しない。手動で入れたリストは `added_by='user'`
 - 一覧は `(created_at DESC, id DESC)` インデックスと行値カーソル比較を使う。タグ・リストは所属の複合インデックスから対象を取得してから並べる
 - 一覧のスクロール復元と鮮度を分ける。「再読み込み」、アプリが非表示から表示に戻ったとき、60 秒以上経過後の画面再表示で 1 回更新し、常時ポーリングはしない。読み込み中に保存しても新しい世代の取得を実行し、古い応答は反映しない。分類と件数は App で共有し、詳細選択では再集計しない。再要約・削除の失敗は詳細画面内に表示する。再読み込みはタグ・リストの取得もやり直す
 - タグ一覧：`GET /api/tags`（件数付き、`sort=name` で名前順、既定は件数順）。リスト：`GET /api/lists`（アイコン・名前・説明・件数）、`POST /api/lists`、`PUT /api/lists/:id`、`DELETE /api/lists/:id`。リストを削除してもアイテムは消えない
-- エクスポート：`GET /api/export?cursor=` は 200 件ずつ返す。タグ・リストは初回だけ、書き出し時刻は全ページに含み、`next_cursor` が null になるまでブラウザが順番に取得し、従来の形式の JSON 1 ファイルにまとめる。各リクエストの D1 クエリ数は固定の少数にし、途中で失敗したら自動再試行せずエラーを表示する。明示的な許可リストだけを出力し、AI キーの暗号文・API トークンのハッシュ・パスキー・セッション・AI の処理権や費用記録は含めない
+- エクスポート：`GET /api/export?cursor=` は 200 件ずつ返す。各アイテムは `read_at`・`favorited_at` を含み、タグ・リストは初回だけ、書き出し時刻は全ページに含み、`next_cursor` が null になるまでブラウザが順番に取得し、従来の形式の JSON 1 ファイルにまとめる。各リクエストの D1 クエリ数は固定の少数にし、途中で失敗したら自動再試行せずエラーを表示する。明示的な許可リストだけを出力し、AI キーの暗号文・API トークンのハッシュ・パスキー・セッション・AI の処理権や費用記録は含めない
 - X の開き方：iPhone（User-Agent の `iPhone` / `iPod`）の X は `https://x.com/i/status/{ID}` のユニバーサルリンクで「X アプリで開く」。PC・iPad・Android の X と、全端末の Web は元の URL をブラウザで開く。iPhone 実機（PWA の standalone）では未検証。公開前に確認する
 - 画面：スマホは下部タブバー + 検索 + ＋。768〜1023px はサイドメニュー + 一覧で詳細は全画面レイヤー。1024px 以上はサイドメニュー + 一覧 + 詳細の 3 列で、詳細の「戻る」は隠す（1023px 以下では表示）。アイテム選択時は URL を `/items/:id` に更新し、別のアイテム選択は履歴を置き換える。タグ・リスト・設定は PC でも読みやすい幅に収める。第三者の本文・引用・タイトルはテキストとして描画し、HTML として挿入しない
 - 画面の日本語文言は `src/client/strings.ts` に集約する。AI を呼ぶ操作（再要約・接続テスト）は確認ダイアログを出し、処理中は無効化する。再開も費用が発生し得るため確認する
@@ -235,7 +238,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、キューのコンシューマーからも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
-- データ：全件を JSON でエクスポートできる。本文・要約・引用・タグ・リスト・状態を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
+- データ：全件を JSON でエクスポートできる。本文・要約・引用・タグ・リスト・状態・既読日時・お気に入り日時を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
 
 ## 6. 構成案
 
@@ -258,7 +261,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual, read_at（NULL=未読）, favorited_at（NULL=お気に入りでない）
 - `tags`: id, name
 - `item_tags`: item_id, tag_id
 - `lists`: id, name, icon, description, created_at
@@ -277,7 +280,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
-`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に移行キュー起動の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
+`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に移行キュー起動の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。`0011_read_favorite.sql` で items に read_at・favorited_at 列と部分インデックスを追加し、既存アイテムの read_at を created_at で既読化する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
 
 ## 8. karakeep からの移行
 
@@ -327,7 +330,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | Q1 | スマホの OS | 決定：iPhone |
 | Q2 | 提供形態 | 決定：Web アプリ本体 + PWA + Chrome 拡張（+ iOS ショートカット） |
 | Q4 | karakeep の移行 | 決定：移行する。ファイルを受け取ってスクリプトで取り込む |
-| Q5 | 既読・アーカイブ | 決定：不要 |
+| Q5 | 既読・アーカイブ | 決定（2026-10-28）：既読とお気に入りは作る、アーカイブは作らない |
 | Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者への返信も本人の本文・引用を保存し、相手の本文は含めない |
 | Q7 | 要約の言語 | 決定：日本語固定 |
 | Q9 | AI 処理の方式 | 決定：AI サービスの API を使う。キーは設定画面から入力する（ChatGPT のサブスク枠を使う案は取りやめ。経緯は付録 A） |

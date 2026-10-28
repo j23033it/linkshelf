@@ -6,7 +6,7 @@ import { DEFAULT_MODELS } from '../src/server/ai/model';
 describe('0008 AI fallback migration', () => {
   it('copies all existing primary configuration and prices while preserving usage and pause/cooldown state', async () => {
     const db = env.LEGACY_DB;
-    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0008')));
+    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0008') && !m.name.startsWith('0011')));
     await db.prepare(`UPDATE settings SET ai_provider='deepseek',ai_model='custom-model',ai_api_key_encrypted='fixture-ciphertext',
       ai_api_key_last4='1234',daily_limit=17,cost_limit_1h=0.25,cost_limit_24h=0.75,price_input_per_mtok=1.5,
       price_output_per_mtok=2.5,ai_paused=1,ai_config_version=7,ai_pause_reason='gateway_429',ai_429_streak=2,
@@ -21,6 +21,8 @@ describe('0008 AI fallback migration', () => {
       ai_fallback_provider: 'engy', ai_fallback_model: DEFAULT_MODELS.engy, ai_fallback_api_key_encrypted: null,
       ai_fallback_api_key_last4: null, ai_primary_cooldown_until: 0, migration_exempt_reserved_cost: 0.1 });
     expect(await db.prepare('SELECT ai_call_count FROM items WHERE id=?').bind('legacy-item').first('ai_call_count')).toBe(1);
+    expect(await db.prepare('SELECT read_at,favorited_at FROM items WHERE id=?').bind('legacy-item').first())
+      .toEqual({ read_at: 123, favorited_at: null });
     await expect(db.prepare('UPDATE items SET ai_call_count=-1').run()).rejects.toThrow();
     await expect(db.prepare('UPDATE settings SET migration_exempt_reserved_cost=-1').run()).rejects.toThrow();
     expect(await db.prepare('SELECT * FROM ai_model_prices').first()).toEqual({ provider: 'deepseek', model: 'custom-model', input_per_mtok: 0.5,

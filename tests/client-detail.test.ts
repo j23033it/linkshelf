@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { itemErrorMessage } from '../src/client/detail';
+import { itemErrorMessage, mergeItemResponse } from '../src/client/detail';
+import { changeClock } from '../src/client/reads';
 import { strings as s } from '../src/client/strings';
 
 describe('detail processing errors', () => {
@@ -16,5 +17,46 @@ describe('detail processing errors', () => {
       expect(itemErrorMessage(code, 'fetch')).toBe('');
       expect(itemErrorMessage(code, 'ai')).toBe('');
     }
+  });
+});
+describe('detail response merging', () => {
+  const local = { id: 'a', read_at: 10, favorited_at: 2_000, title_summary: 'before' };
+  const late = { id: 'a', read_at: null, favorited_at: null, title_summary: 'after' };
+  it('keeps local read/favorite timestamps when a GET started before the change lands late', () => {
+    const merged = mergeItemResponse(late, local, 0, 1);
+    expect(merged).toEqual({ ...late, read_at: 10, favorited_at: 2_000 });
+    expect(merged.title_summary).toBe('after');
+  });
+  it('uses the response when no change happened or it belongs to another item', () => {
+    expect(mergeItemResponse(late, local, 1, 1)).toBe(late);
+    expect(mergeItemResponse(late, { ...local, id: 'b' }, 0, 1)).toBe(late);
+    expect(mergeItemResponse(late, null, 0, 1)).toBe(late);
+  });
+});
+describe('detail mutation ordering', () => {
+  it('keeps the star when a GET that started during the PUT lands late', () => {
+    const clock = changeClock();
+    clock.begin(); // PUT starts
+    const startedAt = clock.value; // a reload GET starts while the PUT is in flight
+    clock.commit(); // PUT succeeds and its result is applied locally
+    const local = { id: 'a', read_at: null, favorited_at: 2_000 };
+    const lateGet = { id: 'a', read_at: null, favorited_at: null };
+    expect(mergeItemResponse(lateGet, local, startedAt, clock.value).favorited_at).toBe(2_000);
+  });
+  it('keeps the unread state when a GET that started during mark-unread lands late', () => {
+    const clock = changeClock();
+    clock.begin();
+    const startedAt = clock.value;
+    clock.commit();
+    const local = { id: 'a', read_at: null, favorited_at: 2_000 };
+    const lateGet = { id: 'a', read_at: 500, favorited_at: 2_000 };
+    expect(mergeItemResponse(lateGet, local, startedAt, clock.value).read_at).toBeNull();
+  });
+  it('accepts a GET that started after the mutation succeeded', () => {
+    const clock = changeClock();
+    clock.begin(); clock.commit();
+    const startedAt = clock.value;
+    const response = { id: 'a', read_at: null, favorited_at: null };
+    expect(mergeItemResponse(response, { id: 'a', read_at: 10, favorited_at: 2_000 }, startedAt, clock.value)).toBe(response);
   });
 });

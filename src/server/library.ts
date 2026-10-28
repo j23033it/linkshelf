@@ -6,7 +6,8 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const text = (v: unknown, max: number, empty = false): v is string => typeof v === 'string' && (empty || !!v.trim()) && [...v].length <= max;
 export const itemFields = `i.id,i.url,i.canonical_url,i.kind,i.source_title,i.author,i.site_name,i.content_text,
   i.quoted_content,i.thread_post_ids,i.thread_partial,i.image_urls,i.title_summary,i.detail_summary,i.status,i.error,
-  i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual`;
+  i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual,
+  i.read_at,i.favorited_at`;
 const tagsSql = `(SELECT json_group_array(json_object('id',t.id,'name',t.name)) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)`;
 const listsSql = `(SELECT json_group_array(json_object('id',l.id,'name',l.name,'icon',l.icon,'added_by',li.added_by)) FROM list_items li JOIN lists l ON l.id=li.list_id WHERE li.item_id=i.id)`;
 export function decodeItem(row: Record<string, unknown>): Record<string, unknown> {
@@ -42,15 +43,18 @@ function searchConditions(query: string, values: (string | number)[]) {
 export class LibraryError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message); }
 }
-export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; cursor?: string; limit?: number } = {}) {
-  const { q = '', tag, list, status, cursor, limit = 20 } = options;
+export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; filter?: string; cursor?: string; limit?: number } = {}) {
+  const { q = '', tag, list, status, filter, cursor, limit = 20 } = options;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new LibraryError('invalid_limit');
   if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) throw new LibraryError('invalid_search');
   if (status !== undefined && status !== 'failed') throw new LibraryError('invalid_status');
+  if (filter !== undefined && filter !== 'unread' && filter !== 'favorites') throw new LibraryError('invalid_filter');
   const values: (string | number)[] = [], where = searchConditions(q, values);
   if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
   if (list !== undefined) { where.push('i.id IN (SELECT li.item_id FROM list_items li WHERE li.list_id=?)'); values.push(list); }
   if (status === 'failed') where.push(`(i.status='failed' OR i.fetch_status='failed')`);
+  if (filter === 'unread') where.push('i.read_at IS NULL');
+  if (filter === 'favorites') where.push('i.favorited_at IS NOT NULL');
   if (cursor !== undefined) {
     let decoded: unknown;
     try { decoded = JSON.parse(atob(cursor)); } catch { throw new LibraryError('invalid_cursor'); }
@@ -59,20 +63,42 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
   }
   const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
-    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,${tagsSql} AS tags
+    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,${tagsSql} AS tags
     FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT ${limit + 1}`).bind(...values).all()).results;
   const page = rows.slice(0, limit), last = page.at(-1);
-  return { items: page.map(row => ({ ...row, tags: JSON.parse(String(row.tags)) })),
-    next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
+  return { items: page.map(row => {
+    const { read_at, favorited_at, ...card } = row;
+    return { ...card, read: read_at !== null, favorite: favorited_at !== null, tags: JSON.parse(String(row.tags)) };
+  }), next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
 }
 libraryRoutes.get('/items', async c => {
-  const { q, tag, list, status, cursor } = c.req.query();
-  try { return c.json(await listItems(c.env.DB, { q, tag, list, status, cursor })); }
+  const { q, tag, list, status, filter, cursor } = c.req.query();
+  try { return c.json(await listItems(c.env.DB, { q, tag, list, status, filter, cursor })); }
   catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.delete('/items/:id', async c => {
   const result = await c.env.DB.prepare('DELETE FROM items WHERE id=?').bind(c.req.param('id')).run();
   return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.post('/items/:id/read', async c => {
+  const id = c.req.param('id'), db = c.env.DB;
+  const result = await db.prepare('UPDATE items SET read_at=? WHERE id=? AND read_at IS NULL').bind(Date.now(), id).run();
+  if (!result.meta.changes && !await db.prepare('SELECT id FROM items WHERE id=?').bind(id).first()) return c.json({ error: 'not_found' }, 404);
+  return c.json({ ok: true });
+});
+libraryRoutes.delete('/items/:id/read', async c => {
+  const result = await c.env.DB.prepare('UPDATE items SET read_at=NULL WHERE id=?').bind(c.req.param('id')).run();
+  return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.put('/items/:id/favorite', async c => {
+  const body: unknown = await c.req.json();
+  if (!object(body) || Object.keys(body).sort().join(',') !== 'favorite' || typeof body.favorite !== 'boolean')
+    return c.json({ error: 'invalid_favorite' }, 400);
+  const now = Date.now();
+  const row = await c.env.DB.prepare('UPDATE items SET favorited_at=CASE WHEN ? THEN COALESCE(favorited_at,?) ELSE NULL END WHERE id=? RETURNING favorited_at')
+    .bind(body.favorite ? 1 : 0, now, c.req.param('id')).first<{ favorited_at: number | null }>();
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  return c.json({ ok: true, favorite: row.favorited_at !== null, favorited_at: row.favorited_at });
 });
 libraryRoutes.put('/items/:id/classification', async c => {
   const body: unknown = await c.req.json();

@@ -30,7 +30,7 @@ async function insert(id: string, created = 100, title = '日本語の開発資�
       '本文には学習と日本の情報。記号 % _ \\ " * NEAR(a) OR を含む。', JSON.stringify({ points: ['要点'], summary: '詳細な要約です' }),
       JSON.stringify([{ post_id: '1', url: 'https://x.com/test/status/1', author: { name: '引用者', screen_name: 'test' }, text: '引用の中の固有語' }])).run();
 }
-type Page = { items: { id: string; tags: { name: string }[] }[]; next_cursor: string | null };
+type Page = { items: { id: string; read: boolean; favorite: boolean; tags: { name: string }[] }[]; next_cursor: string | null };
 const page = async (path = '/items') => (await request(path)).json() as Promise<Page>;
 
 describe('library APIs', () => {
@@ -109,13 +109,64 @@ describe('library APIs', () => {
     expect(await env.DB.prepare("SELECT item_id,estimated_cost FROM ai_usage WHERE id='usage'").first()).toEqual({ item_id: null, estimated_cost: 0.01 });
     expect((await request('/items/a', 'DELETE')).status).toBe(404);
   });
+  it('marks read once, keeps GET side-effect free, and can mark unread again', async () => {
+    await insert('a');
+    expect(await (await request('/items/a')).json()).toMatchObject({ read_at: null, favorited_at: null });
+    expect(await (await request('/items/a')).json()).toMatchObject({ read_at: null });
+    expect(await (await request('/items/a/read', 'POST')).json()).toEqual({ ok: true });
+    const first = await env.DB.prepare('SELECT read_at FROM items WHERE id=?').bind('a').first<{ read_at: number }>();
+    expect(first!.read_at).toBeGreaterThan(0);
+    expect((await request('/items/a/read', 'POST')).status).toBe(200);
+    expect(await env.DB.prepare('SELECT read_at FROM items WHERE id=?').bind('a').first()).toEqual(first);
+    expect((await request('/items/a/read', 'DELETE')).status).toBe(200);
+    expect(await (await request('/items/a')).json()).toMatchObject({ read_at: null });
+    for (const method of ['POST', 'DELETE']) expect((await request('/items/missing/read', method)).status).toBe(404);
+  });
+  it('toggles favorites without changing an existing timestamp and validates the exact body', async () => {
+    await insert('a');
+    await env.DB.prepare("UPDATE items SET favorited_at=123 WHERE id='a'").run();
+    expect(await (await request('/items/a/favorite', 'PUT', { favorite: true })).json()).toEqual({ ok: true, favorite: true, favorited_at: 123 });
+    expect(await (await request('/items/a/favorite', 'PUT', { favorite: false })).json()).toEqual({ ok: true, favorite: false, favorited_at: null });
+    expect(await (await request('/items/a/favorite', 'PUT', { favorite: false })).json()).toEqual({ ok: true, favorite: false, favorited_at: null });
+    for (const body of [{}, { favorite: 'yes' }, { favorite: true, extra: true }, null]) {
+      const response = await request('/items/a/favorite', 'PUT', body);
+      expect(response.status).toBe(400); expect(await response.json()).toEqual({ error: 'invalid_favorite' });
+    }
+    expect((await request('/items/missing/favorite', 'PUT', { favorite: true })).status).toBe(404);
+  });
+  it('filters unread and favorites with cursors, tags, and read/favorite card flags', async () => {
+    for (let i = 0; i < 25; i++) await insert(String(i).padStart(2, '0'), 100 + i);
+    await request('/items/00/read', 'POST');
+    await request('/items/23/read', 'POST');
+    await request('/items/24/favorite', 'PUT', { favorite: true });
+    await request('/items/23/favorite', 'PUT', { favorite: true });
+    await request('/items/23/classification', 'PUT', { tags: ['お気に入り'], list_ids: [] });
+    const all = await page();
+    expect(all.items.find(item => item.id === '24')).toMatchObject({ read: false, favorite: true });
+    expect(all.items.find(item => item.id === '23')).toMatchObject({ read: true, favorite: true });
+    expect(all.items.find(item => item.id === '22')).toMatchObject({ read: false, favorite: false });
+    expect(all.items.find(item => item.id === '24')).not.toHaveProperty('read_at');
+    const unreadFirst = await page('/items?filter=unread');
+    expect(unreadFirst.items).toHaveLength(20); expect(unreadFirst.items.every(item => !item.read)).toBe(true);
+    const unreadSecond = await page('/items?filter=unread&cursor=' + encodeURIComponent(unreadFirst.next_cursor!));
+    const unreadIds = [...unreadFirst.items, ...unreadSecond.items].map(item => item.id);
+    expect(unreadIds).toHaveLength(23); expect(unreadIds).not.toContain('00'); expect(unreadIds).not.toContain('23');
+    expect((await page('/items?filter=favorites')).items.map(item => item.id)).toEqual(['24', '23']);
+    expect((await page('/items?filter=favorites&tag=' + encodeURIComponent('お気に入り'))).items.map(item => item.id)).toEqual(['23']);
+    expect((await page('/items?filter=unread&tag=' + encodeURIComponent('お気に入り'))).items).toEqual([]);
+    const invalid = await request('/items?filter=bad');
+    expect(invalid.status).toBe(400); expect(await invalid.json()).toEqual({ error: 'invalid_filter' });
+  });
   it('exports all bodies and associations with an explicit secret-free schema', async () => {
     for (let i = 0; i < 28; i++) await insert(String(i));
     await env.DB.prepare("UPDATE settings SET ai_api_key_encrypted='secret-ciphertext',ai_api_key_last4='abcd'").run();
     await env.DB.prepare("INSERT INTO api_tokens(id,name,purpose,token_hash,created_at) VALUES('t','test','ios','secret-hash',100)").run();
+    await request('/items/0/read', 'POST'); await request('/items/0/favorite', 'PUT', { favorite: true });
     const response = await request('/export'), raw = await response.text(), data = JSON.parse(raw);
     expect(response.headers.get('Cache-Control')).toBe('no-store'); expect(data.items).toHaveLength(28); expect(data.next_cursor).toBeNull();
     expect(data.items[0]).toMatchObject({ content_text: expect.any(String), detail_summary: { summary: '詳細な要約です' } });
+    expect(data.items.find((item: { id: string }) => item.id === '0')).toMatchObject({ read_at: expect.any(Number), favorited_at: expect.any(Number) });
+    expect(data.items.find((item: { id: string }) => item.id === '1')).toMatchObject({ read_at: null, favorited_at: null });
     for (const forbidden of ['secret-ciphertext', 'secret-hash', 'token_hash', 'passkeys', 'sessions', 'ai_api_key', 'ai_claim_id']) expect(raw).not.toContain(forbidden);
     expect(Object.keys(data).sort()).toEqual(['exported_at', 'items', 'lists', 'next_cursor', 'tags', 'version']);
   });

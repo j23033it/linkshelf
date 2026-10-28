@@ -43,6 +43,16 @@ describe('D1 migrations and FTS5', () => {
     expect(await env.DB.prepare('SELECT * FROM item_tags').first()).toBeNull();
     expect(await env.DB.prepare('SELECT * FROM tags').first()).not.toBeNull();
   });
+  it('adds nullable read/favorite timestamps and partial list indexes', async () => {
+    const columns = (await env.DB.prepare('PRAGMA table_info(items)').all()).results as { name: string; notnull: number; dflt_value: unknown }[];
+    expect(columns.map(column => column.name)).toEqual(expect.arrayContaining(['read_at', 'favorited_at']));
+    for (const name of ['read_at', 'favorited_at']) expect(columns.find(column => column.name === name)).toMatchObject({ notnull: 0, dflt_value: null });
+    const indexes = (await env.DB.prepare("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='items'").all()).results as { name: string; sql: string }[];
+    expect(indexes.find(index => index.name === 'items_unread_created_at')?.sql).toContain('WHERE read_at IS NULL');
+    expect(indexes.find(index => index.name === 'items_favorites_created_at')?.sql).toContain('WHERE favorited_at IS NOT NULL');
+    await item('new', 'https://example.com/new', 'new bookmark');
+    expect(await env.DB.prepare('SELECT read_at,favorited_at FROM items WHERE id=?').bind('new').first()).toEqual({ read_at: null, favorited_at: null });
+  });
   it('retains usage counts and costs after deleting the associated item', async () => {
     await item('one', 'https://example.com', 'test');
     await env.DB.prepare(`INSERT INTO ai_usage(id,item_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at)

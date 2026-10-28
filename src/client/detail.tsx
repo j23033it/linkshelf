@@ -3,11 +3,20 @@ import { api, date, domain, errorMessage, safeUrl, useAction, type Item, type Li
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
+import type { ItemPatch } from './browse';
+import { autoReadOnce, changeClock, type AutoRead } from './reads';
 
 export function itemErrorMessage(code: string | null | undefined, phase: 'fetch' | 'ai') {
   if (!code) return '';
   const messages = phase === 'fetch' ? s.fetchErrors : s.errors;
   return Object.hasOwn(messages, code) ? messages[code] : phase === 'fetch' ? s.fetchErrorFallback : s.aiErrorFallback;
+}
+
+type ReadTimestamps = { id: string; read_at: number | null; favorited_at: number | null };
+// A GET that started before a local read/favorite change must not bring back the
+// old timestamps; the other fields in its response are still fresh.
+export function mergeItemResponse<T extends ReadTimestamps>(response: T, local: ReadTimestamps | null, startedAt: number, changedAt: number): T {
+  return changedAt === startedAt || local?.id !== response.id ? response : { ...response, read_at: local.read_at, favorited_at: local.favorited_at };
 }
 
 function Classification({ item, close, changed, lists }: { item: Item; lists: List[]; close: () => void; changed: () => void }) {
@@ -24,13 +33,26 @@ function Classification({ item, close, changed, lists }: { item: Item; lists: Li
   </fieldset><ErrorMessage error={action.error} /></form></Modal>;
 }
 
-export function Detail({ id, back, navigate, changed, revision, lists }: { id: string; back: () => void; navigate: Navigate; changed: () => void; revision: number; lists: List[] }) {
+export function Detail({ id, back, navigate, changed, revision, lists, patched }: { id: string; back: () => void; navigate: Navigate; changed: () => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
   const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
+  const autoRead = useRef<AutoRead | null>(null), latest = useRef<Item | null>(null), mutations = useRef(changeClock()).current;
+  autoRead.current ??= autoReadOnce(itemId => api('/api/items/' + itemId + '/read', 'POST'));
+  latest.current = item;
   useEffect(() => {
     let cancelled = false; setLoading(true); setLoadError('');
-    void api<Item>('/api/items/' + id).then(result => { if (!cancelled) { setItem(result); setLoading(false); } })
+    const startedAt = mutations.value;
+    void api<Item>('/api/items/' + id).then(result => { if (cancelled) return;
+      const merged = mergeItemResponse(result, latest.current, startedAt, mutations.value);
+      latest.current = merged; setItem(merged); setLoading(false);
+      patched({ id: merged.id, values: { read: merged.read_at !== null, favorite: merged.favorited_at !== null } });
+      if (autoRead.current!.firstLoad(merged.id, merged.read_at)) {
+        mutations.commit();
+        setItem(current => { const next = current?.id === merged.id ? { ...current, read_at: Date.now() } : current; latest.current = next; return next; });
+        patched({ id: merged.id, values: { read: true } });
+      }
+    })
       .catch(error => { if (!cancelled) { setLoadError(errorMessage(error)); setLoading(false); } });
     return () => { cancelled = true; };
   }, [id, revision, attempt]);
@@ -50,14 +72,33 @@ export function Detail({ id, back, navigate, changed, revision, lists }: { id: s
   const link = item ? safeUrl(xApp ? item.canonical_url : item.url) ?? safeUrl(item.canonical_url) : undefined;
   const fetchNote = itemErrorMessage(item?.fetch_error, 'fetch');
   const aiNote = itemErrorMessage(item?.error, 'ai');
+  const favorite = item?.favorited_at != null;
+  const toggleFavorite = () => { if (item) void action.run(async () => {
+    mutations.begin();
+    const result = await api<{ favorited_at: number | null }>('/api/items/' + id + '/favorite', 'PUT', { favorite: !favorite });
+    mutations.commit();
+    setItem(current => { const next = current?.id === id ? { ...current, favorited_at: result.favorited_at } : current; latest.current = next; return next; });
+    patched({ id, values: { favorite: result.favorited_at !== null } });
+  }); };
   return <article class="detail-pane" ref={pane} tabIndex={-1} aria-label={s.detail}>
     <div class="detail-scroll" ref={scroll}>
       <div class="detail-toolbar"><button class="icon-button detail-back" aria-label={s.back} onClick={back}><Icon name="back" /></button>
-        {item && <details class="item-menu" ref={menu}><summary aria-label={s.more}><Icon name="more" /></summary><div class="menu">
-          <button disabled={action.busy || item.status === 'processing' || item.status === 'pending' || item.fetch_status !== 'done'} onClick={() => { closeMenu(); if (confirm(s.confirmResummarize)) void action.run(async () => { await api('/api/items/' + id + '/resummarize', 'POST'); setNotice(s.resummarizeAccepted); changed(); }); }}>{s.resummarize}</button>
-          <button disabled={action.busy} onClick={() => { closeMenu(); setEditing(true); }}>{s.editClassification}</button>
-          <button class="danger" disabled={action.busy} onClick={() => { closeMenu(); if (confirm(s.confirmItemDelete)) void action.run(async () => { await api('/api/items/' + id, 'DELETE'); changed(); back(); }); }}>{s.remove}</button>
-        </div></details>}
+        {item && <div class="detail-actions">
+          <button class={`icon-button favorite-button ${favorite ? 'active' : ''}`} aria-label={favorite ? s.removeFavorite : s.addFavorite} aria-pressed={favorite} disabled={action.busy} onClick={toggleFavorite}><Icon name="star" /></button>
+          <details class="item-menu" ref={menu}><summary aria-label={s.more}><Icon name="more" /></summary><div class="menu">
+            <button disabled={action.busy || item.status === 'processing' || item.status === 'pending' || item.fetch_status !== 'done'} onClick={() => { closeMenu(); if (confirm(s.confirmResummarize)) void action.run(async () => { await api('/api/items/' + id + '/resummarize', 'POST'); setNotice(s.resummarizeAccepted); changed(); }); }}>{s.resummarize}</button>
+            <button disabled={action.busy} onClick={() => { closeMenu(); setEditing(true); }}>{s.editClassification}</button>
+            <button disabled={action.busy || item.read_at === null} onClick={() => { closeMenu(); void action.run(async () => {
+              mutations.begin();
+              await autoRead.current!.wait();
+              await api('/api/items/' + id + '/read', 'DELETE');
+              mutations.commit();
+              setItem(current => { const next = current?.id === id ? { ...current, read_at: null } : current; latest.current = next; return next; });
+              patched({ id, values: { read: false } });
+            }); }}>{s.markUnread}</button>
+            <button class="danger" disabled={action.busy} onClick={() => { closeMenu(); if (confirm(s.confirmItemDelete)) void action.run(async () => { await api('/api/items/' + id, 'DELETE'); changed(); back(); }); }}>{s.remove}</button>
+          </div></details>
+        </div>}
       </div>
       <div class="detail-content">
         <ErrorMessage error={action.error} /><ErrorMessage error={loadError} />{loadError && <button disabled={loading} onClick={() => setAttempt(value => value + 1)}>{s.retry}</button>}

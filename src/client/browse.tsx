@@ -7,13 +7,39 @@ import { isStale } from './reads';
 
 type Page = { items: CardItem[]; next_cursor: string | null };
 export type BrowseCache = Map<string, Page & { scroll: number; updatedAt: number }>;
+export type ItemPatch = { id: string; values: Partial<Pick<CardItem, 'read' | 'favorite'>> };
+// Read/favorite values confirmed by the detail view during this session. They
+// are overlaid when rendering so a list response that started before the change
+// cannot restore the old card state.
+export type ItemOverlay = Map<string, ItemPatch['values']>;
+export function recordPatch(overlay: ItemOverlay, patch: ItemPatch) {
+  overlay.set(patch.id, { ...overlay.get(patch.id), ...patch.values });
+}
+export function overlayItems(items: CardItem[], overlay: ItemOverlay) {
+  return items.map(item => { const patch = overlay.get(item.id); return patch ? { ...item, ...patch } : item; });
+}
+// Read/favorite changes move items in or out of filtered lists. Expire every
+// cached filtered view so reopening it re-fetches through the normal staleness check.
+export function expireFiltered(cache: BrowseCache) {
+  for (const [url, entry] of cache) if (url.includes('filter=')) entry.updatedAt = 0;
+}
+// A filtered view that is still mounted when an overlay changes must be stored
+// as stale on unmount, even if it created its cache entry after the change.
+export function overlayNeedsRefetch(previousRevision: number, revision: number, filtered: boolean) {
+  return revision !== previousRevision && filtered;
+}
+export function storeBrowse(cache: BrowseCache, url: string, page: { items: CardItem[]; next: string | null; scroll: number }, updatedAt: number, invalidated: boolean) {
+  if (cache.size >= 12 && !cache.has(url)) cache.delete(cache.keys().next().value!);
+  const expired = invalidated || cache.get(url)?.updatedAt === 0;
+  cache.set(url, { items: page.items, next_cursor: page.next, scroll: page.scroll, updatedAt: expired ? 0 : updatedAt });
+}
 export function ItemCard({ item, selected, paused, open }: { item: CardItem; selected: boolean; paused: boolean; open: () => void }) {
   const pending = item.status !== 'done';
   const badge = item.fetch_status === 'failed' ? s.fetchFailed : item.status === 'failed' ? s.failed
     : pending ? paused ? s.paused : item.status === 'processing' ? s.processing : s.waiting : '';
   return <a class={`item-card ${pending ? 'pending' : ''} ${selected ? 'selected' : ''}`} href={`/items/${item.id}`} onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) { event.preventDefault(); open(); } }} aria-current={selected ? 'true' : undefined}>
-    <div class="item-title">{item.title_summary || item.source_title || domain(item.canonical_url)}</div>
-    <div class="meta"><span class={`kind ${item.kind}`}>{item.kind === 'x' ? 'X' : 'Web'}</span><span class="source">{item.kind === 'x' ? item.author : domain(item.canonical_url)}</span><time dateTime={new Date(item.created_at).toISOString()}>{date(item.created_at)}</time>{badge && <span class="badge">{badge}</span>}{item.tags.map(tag => <span class="tag" key={tag.id}>#{tag.name}</span>)}</div>
+    <div class={`item-title ${item.read ? '' : 'unread'}`}>{!item.read && <span class="unread-dot" aria-hidden="true" />}{item.title_summary || item.source_title || domain(item.canonical_url)}</div>
+    <div class="meta"><span class={`kind ${item.kind}`}>{item.kind === 'x' ? 'X' : 'Web'}</span><span class="source">{item.kind === 'x' ? item.author : domain(item.canonical_url)}</span><time dateTime={new Date(item.created_at).toISOString()}>{date(item.created_at)}</time>{badge && <span class="badge">{badge}</span>}{item.favorite && <span class="favorite-mark" role="img" aria-label={s.favorite}>★</span>}{item.tags.map(tag => <span class="tag" key={tag.id}>#{tag.name}</span>)}</div>
   </a>;
 }
 export function ListEditor({ list, close, changed }: { list: List | null; close: () => void; changed: () => void }) {
@@ -31,8 +57,10 @@ export function ListEditor({ list, close, changed }: { list: List | null; close:
   </Modal>;
 }
 
-export function Browse({ url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh }: { url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void }) {
-  const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search', isFailed = path.pathname === '/failed';
+export function Browse({ url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh, overlay, overlayRevision }: { url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void; overlay: ItemOverlay; overlayRevision: number }) {
+  const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search', isFailed = path.pathname === '/failed', isHome = path.pathname === '/';
+  const rawFilter = isHome ? path.searchParams.get('filter') : null;
+  const filter = rawFilter === 'unread' || rawFilter === 'favorites' ? rawFilter : null;
   const tagName = path.pathname.startsWith('/tags/') ? decodeURIComponent(path.pathname.slice(6)) : null;
   const listId = path.pathname.startsWith('/lists/') ? path.pathname.slice(7) : null;
   const [tagQuery, setTagQuery] = useState(''), [sort, setSort] = useState<'count' | 'name'>('count');
@@ -42,15 +70,20 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   const pane = useRef<HTMLElement>(null), sentinel = useRef<HTMLDivElement>(null);
   const reader = useRead(), resume = useAction(), loading = reader.busy;
   const latest = useRef({ items, next }); latest.current = { items, next };
+  const invalidated = useRef(false), seenOverlayRevision = useRef(overlayRevision);
+  useEffect(() => {
+    if (overlayNeedsRefetch(seenOverlayRevision.current, overlayRevision, filter !== null)) invalidated.current = true;
+    seenOverlayRevision.current = overlayRevision;
+  }, [overlayRevision, filter]);
   useLayoutEffect(() => {
     const element = pane.current;
     if (element) element.scrollTop = cache.get(url)?.scroll ?? 0;
-    return () => { if (cache.size >= 12 && !cache.has(url)) cache.delete(cache.keys().next().value!); cache.set(url, { items: latest.current.items, next_cursor: latest.current.next, scroll: element?.scrollTop ?? 0, updatedAt: updatedAt.current }); };
+    return () => { storeBrowse(cache, url, { items: latest.current.items, next: latest.current.next, scroll: element?.scrollTop ?? 0 }, updatedAt.current, invalidated.current); };
   }, [url]);
   function load(cursor: string | null) {
     const params = new URLSearchParams();
     if (tagName !== null) params.set('tag', tagName); if (listId) params.set('list', listId);
-    if (isFailed) params.set('status', 'failed');
+    if (isFailed) params.set('status', 'failed'); if (filter) params.set('filter', filter);
     if (isSearch) params.set('q', path.searchParams.get('q') ?? ''); if (cursor) params.set('cursor', cursor);
     return reader.run(() => api<Page>('/api/items?' + params), page => {
       setItems(current => cursor ? [...current, ...page.items.filter(item => !current.some(i => i.id === item.id))] : page.items);
@@ -75,16 +108,17 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   return <section class="browse page" ref={pane} aria-label={title}>
     {(tagName !== null || listId) && <a class="back-link" href={tagName !== null ? '/tags' : '/lists'} onClick={e => { e.preventDefault(); navigate(tagName !== null ? '/tags' : '/lists'); }}><Icon name="back" />{tagName !== null ? s.tags : s.lists}</a>}
     <div class="page-heading"><h1>{title} {(tag || list) && <small>{s.count((tag ?? list)!.count)}</small>}</h1><button class="text-button" disabled={loading || refreshing} onClick={refresh}>{s.retry}</button>{isLists && <button class="text-button" onClick={() => setEditing(null)}><Icon name="add" />{s.newList}</button>}</div>
+    {isHome && <div class="segments" role="group" aria-label={s.filter}>{([['', s.filterAll], ['unread', s.filterUnread], ['favorites', s.filterFavorites]] as const).map(([value, label]) => <button aria-pressed={filter === (value || null)} onClick={() => navigate(value ? '/?filter=' + value : '/')}>{label}</button>)}</div>}
     {isFailed && <p class="muted">{s.failedHint}</p>}
     {isSearch && <form class="search-form" onSubmit={event => { event.preventDefault(); navigate('/search?q=' + encodeURIComponent(search)); }}><label class="sr-only" for="keyword">{s.search}</label><div class="search-field"><Icon name="search" /><input id="keyword" autoFocus type="search" value={search} maxLength={300} placeholder={s.searchPlaceholder} onInput={e => setSearch(e.currentTarget.value)} /><button type="submit">{s.search}</button></div><p class="muted">{s.searchHint}</p></form>}
-    {url === '/' && (usage?.ai_paused || usage?.daily_limit_reached) && <div class="banner" role="status"><div>{usage.ai_paused ? s.pauseBanner : s.aiDailyReached}{usage.pause_reason && <small>{s.pauseReason}: {s.errors[usage.pause_reason] ?? usage.pause_reason}</small>}</div>{usage.ai_paused && <button class="text-button" disabled={resume.busy} onClick={() => { if (confirm(s.confirmResume)) void resume.run(async () => { await api('/api/settings/ai/resume', 'POST'); changed(); }); }}>{s.aiResume}</button>}</div>}
+    {isHome && (usage?.ai_paused || usage?.daily_limit_reached) && <div class="banner" role="status"><div>{usage.ai_paused ? s.pauseBanner : s.aiDailyReached}{usage.pause_reason && <small>{s.pauseReason}: {s.errors[usage.pause_reason] ?? usage.pause_reason}</small>}</div>{usage.ai_paused && <button class="text-button" disabled={resume.busy} onClick={() => { if (confirm(s.confirmResume)) void resume.run(async () => { await api('/api/settings/ai/resume', 'POST'); changed(); }); }}>{s.aiResume}</button>}</div>}
     {url === '/' && failedItems > 0 && <div class="banner" role="status"><div>{s.failedNotice(failedItems)}</div><button class="text-button" onClick={() => navigate('/failed')}>{s.showFailed}</button></div>}
     <ErrorMessage error={reader.error || metadataError || resume.error} />
     {isTags && <><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}</>}
     {isLists && <><div class="rows">{lists.map(list => <div class="list-row" key={list.id}><a class="collection-row" href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }} onContextMenu={e => { e.preventDefault(); setEditing(list); }}><div><span>{list.icon} {list.name}</span><small class="list-description">{list.description}</small></div><span class="muted">{list.count} ›</span></a><button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button></div>)}</div><p class="muted">{s.listHint}</p></>}
-    {!isLists && !isTags && <><div class="item-list">{items.map(item => <ItemCard key={item.id} item={item} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />)}</div>
+    {!isLists && !isTags && <><div class="item-list">{overlayItems(items, overlay).map(item => <ItemCard key={item.id} item={item} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />)}</div>
       {(loading || !loaded) && !reader.error && <p class="empty" role="status">{s.loading}</p>}
-      {loaded && !items.length && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isFailed ? s.noFailedItems : isSearch ? search.trim() ? s.noResults : s.searchStart : s.empty}</p>{!isSearch && !isFailed && <p class="muted">{s.emptyHint}</p>}</div>}
+      {loaded && !items.length && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isFailed ? s.noFailedItems : isSearch ? search.trim() ? s.noResults : s.searchStart : filter === 'unread' ? s.noUnread : filter === 'favorites' ? s.noFavorites : s.empty}</p>{!isSearch && !isFailed && !filter && <p class="muted">{s.emptyHint}</p>}</div>}
       {next && <div ref={sentinel} class="load-more"><button disabled={loading} onClick={() => void load(next)}>{loading ? s.loading : s.loadMore}</button></div>}
       {loaded && items.length > 0 && !next && <p class="list-end">{s.end}</p>}
     </>}

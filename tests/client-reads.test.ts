@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isStale, latestRead, onVisible } from '../src/client/reads';
+import { autoReadOnce, isStale, latestRead, markReadOnce, onVisible } from '../src/client/reads';
+import { expireFiltered, type BrowseCache } from '../src/client/browse';
 import { collectExport, type ExportPage } from '../src/client/export';
 
 describe('replaceable library reads', () => {
@@ -36,6 +37,68 @@ describe('replaceable library reads', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     remove(); target.hidden = true; target.dispatchEvent(new Event('visibilitychange')); target.hidden = false; target.dispatchEvent(new Event('visibilitychange'));
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+});
+describe('detail read marker', () => {
+  it('sends once per item, including after mark-unread in the same view', async () => {
+    const send = vi.fn(async (_id: string) => undefined), mark = markReadOnce(send);
+    expect(mark('a')).toBe(true); expect(mark('a')).toBe(false); expect(mark('b')).toBe(true);
+    expect(send.mock.calls).toEqual([['a'], ['b']]);
+  });
+  it('ignores a failed send without unhandled rejection', async () => {
+    const send = vi.fn(async () => { throw new Error('offline'); }), mark = markReadOnce(send);
+    expect(mark('a')).toBe(true); expect(mark('a')).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+describe('first-load auto-read', () => {
+  it('does not POST when the first response is already read, even after mark-unread', () => {
+    const send = vi.fn(async (_id: string) => undefined), auto = autoReadOnce(send);
+    expect(auto.firstLoad('a', 1_000)).toBe(false); // migrated item opens as read
+    expect(auto.firstLoad('a', null)).toBe(false); // mark-unread or revision reload
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('sends once when the first response is unread and never again', () => {
+    const send = vi.fn(async (_id: string) => undefined), auto = autoReadOnce(send);
+    expect(auto.firstLoad('a', null)).toBe(true);
+    expect(auto.firstLoad('a', null)).toBe(false);
+    expect(send.mock.calls).toEqual([['a']]);
+  });
+  it('lets mark-unread wait for the pending automatic POST before DELETE', async () => {
+    let finish!: () => void;
+    const events: string[] = [], send = vi.fn((_id: string) => new Promise<void>(resolve => { finish = () => { events.push('post'); resolve(); }; }));
+    const auto = autoReadOnce(send);
+    expect(auto.firstLoad('a', null)).toBe(true);
+    const unread = (async () => { await auto.wait(); events.push('delete'); })();
+    await Promise.resolve();
+    expect(events).toEqual([]);
+    finish(); await unread;
+    expect(events).toEqual(['post', 'delete']);
+  });
+  it('releases the wait when the automatic POST fails', async () => {
+    let fail!: () => void;
+    const send = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('offline')); }));
+    const auto = autoReadOnce(send);
+    expect(auto.firstLoad('a', null)).toBe(true);
+    const unread = (async () => { await auto.wait(); return 'deleted'; })();
+    fail();
+    await expect(unread).resolves.toBe('deleted');
+  });
+});
+describe('filtered list cache expiry', () => {
+  it('expires only cached filter views so reopening re-fetches', () => {
+    const page = { items: [], next_cursor: null, scroll: 0, updatedAt: 1_000 };
+    const cache: BrowseCache = new Map([
+      ['/?filter=favorites', { ...page }], ['/?filter=unread', { ...page }],
+      ['/', { ...page }], ['/tags/foo', { ...page }],
+    ]);
+    expireFiltered(cache);
+    expect(cache.get('/?filter=favorites')!.updatedAt).toBe(0);
+    expect(cache.get('/?filter=unread')!.updatedAt).toBe(0);
+    expect(isStale(cache.get('/?filter=favorites')!.updatedAt, 60_000)).toBe(true);
+    expect(cache.get('/')!.updatedAt).toBe(1_000);
+    expect(cache.get('/tags/foo')!.updatedAt).toBe(1_000);
   });
 });
 describe('browser export assembly', () => {

@@ -44,7 +44,7 @@ export const mcpTools: Tool[] = [
       const limit = a.body_limit as number ?? 0, row = await detail(env.DB, a.id as string, limit);
       if (!row) throw new LibraryError('not_found', 404);
       const summary = row.detail_summary as { points?: unknown[]; summary?: unknown } | null;
-      return { ...card(row), source_title: cut(row.source_title, 500),
+      return { ...card(row), source_title: cut(row.source_title, 500), read_at: row.read_at, favorited_at: row.favorited_at,
         detail_summary: summary ? { points: (summary.points ?? []).slice(0, 5).map(v => cut(v, 300)), summary: cut(summary.summary, 3000) } : null,
         lists: (row.lists as { id: string; name: string }[]).slice(0, 100).map(l => ({ id: l.id, name: cut(l.name, 100) })),
         content_text: row.content_text ?? '', body_truncated: Number(row.body_length ?? 0) > limit };
