@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractFirstUrl, normalizeUrl, TRACKING_PARAMS } from '../src/shared/url';
+import { dedupeKey, extractFirstUrl, normalizeUrl, TRACKING_PARAMS } from '../src/shared/url';
 
 describe('shared URL normalization', () => {
   it.each(['x.com', 'twitter.com', 'mobile.twitter.com', 'mobile.x.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'fixvx.com'])('normalizes %s by post ID', host => {
@@ -46,4 +46,28 @@ describe('shared URL normalization', () => {
     ['<HTTPS://EXAMPLE.COM/a> https://second.example/', 'HTTPS://EXAMPLE.COM/a'],
     ['URL なし', null],
   ])('extracts the first shared URL: %s', (text, expected) => { expect(extractFirstUrl(text)).toBe(expected); });
+});
+
+describe('dedupe keys', () => {
+  it('identifies X posts by normalized post ID', () => {
+    expect(dedupeKey('https://x.com/i/status/123')).toBe('x:123');
+    expect(dedupeKey('https://www.x.com/i/status/000123/')).toBe('x:123');
+    expect(dedupeKey('https://twitter.com/i/status/1999999999999999999')).toBe('x:1999999999999999999');
+  });
+  it('ignores www, one trailing slash and the scheme for web pages', () => {
+    expect(dedupeKey('https://www.example.com/article/')).toBe('web:example.com/article');
+    expect(dedupeKey('http://example.com/article')).toBe('web:example.com/article');
+    expect(dedupeKey('HTTPS://WWW.Example.COM/article')).toBe('web:example.com/article');
+    expect(dedupeKey('https://example.com/')).toBe('web:example.com');
+    expect(dedupeKey('https://example.com')).toBe('web:example.com');
+  });
+  it('keeps case-sensitive paths, ports and query ordering exactly', () => {
+    expect(dedupeKey('https://example.com:8443/Article/?b=2&a=1')).toBe('web:example.com:8443/Article?b=2&a=1');
+    expect(dedupeKey('https://example.com/path?a=%2F&a=1')).toBe('web:example.com/path?a=%2F&a=1');
+    expect(dedupeKey('https://example.com/path/?' + 'q=' + 'x'.repeat(10))).toBe('web:example.com/path?q=xxxxxxxxxx');
+  });
+  it('keeps non-post X URLs distinct from posts', () => {
+    expect(dedupeKey('https://x.com/user')).toBe('web:x.com/user');
+    expect(dedupeKey('https://x.com/user/status/123')).toBe('web:x.com/user/status/123');
+  });
 });

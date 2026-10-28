@@ -7,6 +7,7 @@ import { processItem } from '../src/server/ai/process';
 import { encrypt } from '../src/server/crypto';
 import type { Bindings } from '../src/server/types';
 import type { Fetcher } from '../src/server/content/http';
+import { dedupeKey } from '../src/shared/url';
 import { mockQueue } from './queue-mock';
 
 afterEach(() => vi.restoreAllMocks());
@@ -21,9 +22,9 @@ async function configure() {
     .bind(await encrypt('fixture-google-key', secret)).run();
 }
 async function item() {
-  const id = crypto.randomUUID();
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at)
-    VALUES(?,?,?,'web','web','記事の本文です。','done','pending',?)`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, Date.now()).run();
+  const id = crypto.randomUUID(), url = `https://example.com/${id}`;
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at,dedupe_key)
+    VALUES(?,?,?,'web','web','記事の本文です。','done','pending',?,?)`).bind(id, url, url, Date.now(), dedupeKey(url)).run();
   return id;
 }
 const r = (id: string): Reservation => ({ id, operationId: id, itemId: null, provider: 'google', model: DEFAULT_MODELS.google,

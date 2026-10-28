@@ -7,6 +7,7 @@ import { AI_LEASE_MS, processItem, recoverProcessing, saveSummary, summaryMessag
 import { getSettings, modelPrice, reserveUsage, settleUsage, usageStatus, type Reservation } from '../src/server/ai/store';
 import { BUILTIN_PRICES, estimatedCost, type Provider } from '../src/server/ai/model';
 import { estimateInputTokens, gatewayCall } from '../src/server/ai/gateway';
+import { dedupeKey } from '../src/shared/url';
 import { mockQueue } from './queue-mock';
 
 const jobs = mockQueue();
@@ -22,8 +23,9 @@ async function configure(provider: Provider = 'openai') {
     .bind(provider, provider === 'openai' ? 'gpt-6-luna' : provider === 'google' ? 'gemini-2.5-flash-lite' : 'deepseek-flash', await encrypt('test-provider-key', secret)).run();
 }
 async function item(id = crypto.randomUUID(), source = 'web', status = 'pending') {
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at)
-    VALUES(?,?,?,'web',?,'ページの本文です。','done',?,?)`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, source, status, Date.now()).run();
+  const url = `https://example.com/${id}`;
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at,dedupe_key)
+    VALUES(?,?,?,'web',?,'ページの本文です。','done',?,?,?)`).bind(id, url, url, source, status, Date.now(), dedupeKey(url)).run();
   return id;
 }
 const reservation = (id: string, itemId: string | null, cost = 0.1, purpose: 'summary' | 'test' = 'summary'): Reservation => ({

@@ -9,6 +9,7 @@ import type { Bindings } from '../src/server/types';
 import { getSettings, reserveUsage, usageStatus } from '../src/server/ai/store';
 import { BUILTIN_PRICES, DEFAULT_MODELS, estimatedCost } from '../src/server/ai/model';
 import { AI_TEST_TIMEOUT_MS, estimateInputTokens } from '../src/server/ai/gateway';
+import { dedupeKey } from '../src/shared/url';
 
 const jobs = mockQueue();
 const origin = 'http://localhost:5173', secret = btoa('b'.repeat(32));
@@ -36,8 +37,9 @@ async function configured() {
   expect((await request('/key', 'PUT', { key: 'test-api-key-1234' })).status).toBe(200);
 }
 async function item(id: string, source = 'web') {
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,retry_count,created_at)
-    VALUES(?,?,?,'web',?,'ページの本文です。','done','failed',3,0)`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, source).run();
+  const url = `https://example.com/${id}`;
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,retry_count,created_at,dedupe_key)
+    VALUES(?,?,?,'web',?,'ページの本文です。','done','failed',3,0,?)`).bind(id, url, url, source, dedupeKey(url)).run();
 }
 describe('session-only AI settings and resummary API', () => {
   beforeEach(async () => { jobs.send.mockClear(); jobs.sendBatch.mockClear(); cookie = await session(); vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('External requests disabled')); });

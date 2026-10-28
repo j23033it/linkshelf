@@ -12,6 +12,7 @@ import type { Fetcher } from '../src/server/content/http';
 import { delivery, mockQueue } from './queue-mock';
 import { FX_COOLDOWN_SECONDS } from '../src/server/content/x-cooldown';
 import { MIGRATION_X_INTERVAL_SECONDS } from '../src/server/jobs';
+import { dedupeKey } from '../src/shared/url';
 
 const jobs = mockQueue(), origin = 'http://localhost:5173';
 const bindings: Bindings = { ...env, JOBS: jobs, AI: undefined, RP_ID: 'localhost', APP_ORIGIN: origin,
@@ -82,6 +83,19 @@ describe('offline karakeep conversion and import queue admission', () => {
     }
     expect(await env.DB.prepare('SELECT COUNT(*) FROM item_tags').first('COUNT(*)')).toBe(1);
     expect(await env.DB.prepare('SELECT COUNT(*) FROM list_items').first('COUNT(*)')).toBe(1);
+  });
+  it('writes dedupe_key and canonical X post IDs in the generated import SQL', async () => {
+    const converted = await seed();
+    const statements = importStatements(converted);
+    expect(statements.some(sql => sql.includes('dedupe_key'))).toBe(true);
+    expect(statements.some(sql => sql.startsWith('INSERT OR IGNORE INTO item_posts'))).toBe(true);
+    for (const item of converted.items) {
+      expect(await env.DB.prepare('SELECT dedupe_key FROM items WHERE id=?').bind(item.id).first('dedupe_key'))
+        .toBe(dedupeKey(item.canonicalUrl));
+    }
+    const x = converted.items.find(item => item.kind === 'x')!;
+    expect((await env.DB.prepare('SELECT post_id,item_id FROM item_posts WHERE item_id=?').bind(x.id).all()).results)
+      .toEqual([{ post_id: '123', item_id: x.id }]);
   });
   it('bounds SQL batches and refuses oversized statements and invalid input before writing', () => {
     expect(splitStatements(Array.from({ length: 81 }, () => 'SELECT 1;'))).toHaveLength(3);

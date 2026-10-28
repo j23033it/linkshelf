@@ -4,6 +4,7 @@ import { fetchWeb, type MarkdownConverter } from './web';
 import { fetchX } from './x';
 import type { JobResult } from '../types';
 import { FxCooldownError, withFxCooldown } from './x-cooldown';
+import { mergeItems } from '../dedupe';
 
 export const MAX_FETCH_ATTEMPTS = 3;
 export const FETCH_LEASE_MS = 60_000;
@@ -42,7 +43,7 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
     if (url.kind === 'web' && isXHost(new URL(url.canonicalUrl).hostname)) throw new FetchError('unsupported_x_url');
     const content = url.kind === 'x' ? await fetchX(url.postId!, withFxCooldown(db, fetcher)) : await fetchWeb(url.canonicalUrl, fetcher, ai);
     const willRetry = !content.text && retryable(content.warning ?? 'empty_content') && item.fetch_attempts < MAX_FETCH_ATTEMPTS;
-    await db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,
+    const saved = await db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,
       thread_post_ids=?,thread_partial=?,image_urls=?,published_at=?,fetch_status=?,fetch_error=?,fetched_at=?,fetch_retryable=?,
       job_enqueued_at=CASE WHEN ? THEN job_enqueued_at ELSE NULL END
       WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`)
@@ -51,7 +52,21 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
         JSON.stringify(content.postIds), Number(content.threadPartial), JSON.stringify(content.images), content.publishedAt,
         content.text ? 'done' : 'failed', content.warning, content.text ? Date.now() : null,
         Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(willRetry), itemId, now).run();
-    return content.text ? 'done' : willRetry ? 'retry' : fallback ? await useFallback() : 'failed';
+    if (!content.text) return willRetry ? 'retry' : fallback ? await useFallback() : 'failed';
+    if (saved.meta.changes && url.kind === 'x' && content.postIds.length) {
+      const postIds = JSON.stringify(content.postIds);
+      await db.prepare('INSERT OR IGNORE INTO item_posts(post_id,item_id) SELECT value,? FROM json_each(?)').bind(itemId, postIds).run();
+      const others = await db.prepare(`SELECT DISTINCT item_id FROM item_posts
+        WHERE post_id IN (SELECT value FROM json_each(?)) AND item_id<>?`).bind(postIds, itemId).all<{ item_id: string }>();
+      if (others.results.length) {
+        const merged = await mergeItems(db, [itemId, ...others.results.map(row => row.item_id)]);
+        // A duplicate that cannot be merged yet (in-flight claim or fetch) must
+        // not be sent to AI: the survivor owns the work after a later sweep.
+        if (!merged) return 'deferred';
+        if (merged.kept !== itemId) return 'merged';
+      }
+    }
+    return 'done';
   } catch (error) {
     if (error instanceof FxCooldownError) {
       // Backpressure is not an item failure. Refund the claim's attempt and keep

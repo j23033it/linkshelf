@@ -14,7 +14,8 @@ export function readAiTestResult(data: unknown): AiTestResult | undefined {
       && /^usage(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(p)).slice(0, 16) };
 }
 export class ApiError extends Error {
-  constructor(readonly code: string, readonly status: number, readonly aiTestResult?: AiTestResult) { super(code); }
+  constructor(readonly code: string, readonly status: number, readonly aiTestResult?: AiTestResult,
+    readonly mergedInto?: string) { super(code); }
 }
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? s.errors[error.code] ?? s.error : s.error;
@@ -26,8 +27,10 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
-    throw new ApiError((data as { error: string }).error, response.status,
-      path.startsWith('/api/settings/ai/test') ? readAiTestResult(data) : undefined);
+    const body = data as { error: string; merged_into?: unknown };
+    throw new ApiError(body.error, response.status,
+      path.startsWith('/api/settings/ai/test') ? readAiTestResult(data) : undefined,
+      typeof body.merged_into === 'string' && body.merged_into.length <= 200 ? body.merged_into : undefined);
   }
   return data as T;
 }

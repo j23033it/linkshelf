@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { itemErrorMessage, mergeItemResponse } from '../src/client/detail';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../src/client/api';
+import { itemErrorMessage, mergeItemResponse, mergedIntoId } from '../src/client/detail';
 import { changeClock } from '../src/client/reads';
 import { strings as s } from '../src/client/strings';
 
@@ -58,5 +59,21 @@ describe('detail mutation ordering', () => {
     const startedAt = clock.value;
     const response = { id: 'a', read_at: null, favorited_at: null };
     expect(mergeItemResponse(response, { id: 'a', read_at: 10, favorited_at: 2_000 }, startedAt, clock.value)).toBe(response);
+  });
+});
+describe('merged item redirects', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it('carries merged_into from a 404 response into ApiError', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'not_found', merged_into: 'keeper' }, { status: 404 }));
+    await expect(api('/api/items/gone')).rejects.toMatchObject({ code: 'not_found', status: 404, mergedInto: 'keeper' });
+  });
+  it('ignores malformed merged_into values', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'not_found', merged_into: 42 }, { status: 404 }));
+    await expect(api('/api/items/gone')).rejects.toMatchObject({ mergedInto: undefined });
+  });
+  it('extracts only the survivor id from API errors', () => {
+    expect(mergedIntoId(new ApiError('not_found', 404, undefined, 'keeper'))).toBe('keeper');
+    expect(mergedIntoId(new ApiError('not_found', 404))).toBeNull();
+    expect(mergedIntoId(new Error('network'))).toBeNull();
   });
 });

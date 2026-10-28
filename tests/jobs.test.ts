@@ -6,6 +6,7 @@ import { reserveUsage } from '../src/server/ai/store';
 import { encrypt } from '../src/server/crypto';
 import type { Bindings } from '../src/server/types';
 import type { Fetcher } from '../src/server/content/http';
+import { dedupeKey } from '../src/shared/url';
 import { delivery, mockQueue } from './queue-mock';
 
 const key = btoa('q'.repeat(32)), jobs = mockQueue();
@@ -16,9 +17,10 @@ const completion = () => Response.json({ choices: [{ message: { content: JSON.st
   usage: { prompt_tokens: 100, completion_tokens: 50 } });
 const row = (id: string) => env.DB.prepare('SELECT * FROM items WHERE id=?').bind(id).first();
 async function item(id: string, fetched = true, source = 'web') {
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,fetch_status,content_text,created_at)
-    VALUES(?,?,?,'web',?,?,?,0)`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, source,
-      fetched ? 'done' : 'pending', fetched ? '日本語の本文です。' : null).run();
+  const url = `https://example.com/${id}`;
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,fetch_status,content_text,created_at,dedupe_key)
+    VALUES(?,?,?,'web',?,?,?,0,?)`).bind(id, url, url, source,
+      fetched ? 'done' : 'pending', fetched ? '日本語の本文です。' : null, dedupeKey(url)).run();
   return id;
 }
 async function configure() {

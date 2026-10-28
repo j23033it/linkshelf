@@ -10,6 +10,7 @@ import { requeuePending } from '../src/server/jobs';
 import * as store from '../src/server/ai/store';
 import { BUILTIN_PRICES, DEFAULT_MODELS, estimatedCost, readUsage, type Provider } from '../src/server/ai/model';
 import { estimateInputTokens, GATEWAY_ROUTES, requestBody } from '../src/server/ai/gateway';
+import { dedupeKey } from '../src/shared/url';
 import { mockQueue } from './queue-mock';
 
 const secret = btoa('f'.repeat(32));
@@ -22,8 +23,8 @@ const http = (status: number) => new Response('private upstream error must not b
 const rows = async () => (await env.DB.prepare('SELECT * FROM ai_usage ORDER BY rowid').all()).results;
 async function item(source = 'web') {
   const id = crypto.randomUUID(), url = `https://example.com/${id}`;
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at)
-    VALUES(?,?,?,'web',?,'記事の本文です。','done','pending',?)`).bind(id, url, url, source, Date.now()).run();
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,status,created_at,dedupe_key)
+    VALUES(?,?,?,'web',?,'記事の本文です。','done','pending',?,?)`).bind(id, url, url, source, Date.now(), dedupeKey(url)).run();
   return id;
 }
 async function configure(primary: Provider = 'google', fallback: Provider | null = 'engy') {

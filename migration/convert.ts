@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { normalizeUrl } from '../src/shared/url.ts';
+import { dedupeKey, normalizeUrl } from '../src/shared/url.ts';
 
 type RecordValue = Record<string, unknown>;
 export type ExportData = { bookmarks: RecordValue[]; tags: RecordValue[]; lists: RecordValue[]; memberships: RecordValue[] };
@@ -122,7 +122,11 @@ export function importStatements(data: ConvertedExport): string[] {
   for (const item of data.items) {
     // Cron cannot observe partially imported classifications. The final statement
     // releases only new rows carrying this marker; replays preserve existing state.
-    statements.push(`INSERT OR IGNORE INTO items(id,url,canonical_url,kind,source_title,author,content_text,fetch_status,source,created_at,status,ai_runs,ai_retryable,fetch_retryable,error) VALUES(${[item.id, item.url, item.canonicalUrl, item.kind, item.title, item.author, item.text, item.fetchStatus, 'karakeep', item.createdAt, 'pending', 0, 0, 0, 'karakeep_import_staged'].map(sqlValue).join(',')});`);
+    const key = dedupeKey(item.canonicalUrl);
+    statements.push(`INSERT OR IGNORE INTO items(id,url,canonical_url,kind,source_title,author,content_text,fetch_status,source,created_at,status,ai_runs,ai_retryable,fetch_retryable,error,dedupe_key) VALUES(${[item.id, item.url, item.canonicalUrl, item.kind, item.title, item.author, item.text, item.fetchStatus, 'karakeep', item.createdAt, 'pending', 0, 0, 0, 'karakeep_import_staged', key].map(sqlValue).join(',')});`);
+    // The saved X post is a canonical post ID, so a later save of the same post
+    // matches before the first fetch. Select by URL so replays attach safely.
+    if (key.startsWith('x:')) statements.push(`INSERT OR IGNORE INTO item_posts(post_id,item_id) SELECT ${sqlValue(key.slice(2))},id FROM items WHERE canonical_url=${sqlValue(item.canonicalUrl)};`);
     for (const name of item.tagNames) statements.push(`INSERT OR IGNORE INTO item_tags(item_id,tag_id) SELECT i.id,t.id FROM items i,tags t WHERE i.canonical_url=${sqlValue(item.canonicalUrl)} AND t.name=${sqlValue(name)};`);
   }
   for (const list of data.lists) for (const url of list.urls) statements.push(`INSERT OR IGNORE INTO list_items(list_id,item_id,added_by,added_at) SELECT l.id,i.id,'user',i.created_at FROM lists l,items i WHERE l.id=${resolvedListId(list.name)} AND i.canonical_url=${sqlValue(url)};`);

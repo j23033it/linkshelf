@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv } from './types';
-import { extractFirstUrl, isXHost, normalizeUrl } from '../shared/url';
+import { dedupeKey, extractFirstUrl, isXHost, normalizeUrl } from '../shared/url';
+import { findDuplicate, redirectTarget } from './dedupe';
 import { enqueueJob } from './jobs';
 import { detail } from './library';
 
@@ -20,21 +21,36 @@ export async function saveItem(c: Context<AppEnv>) {
     normalized = normalizeUrl(original);
   } catch { return c.json({ ok: false, error: 'invalid_url' }, 400); }
   const source = c.req.path === '/api/ingest' ? c.get('tokenPurpose') === 'ios' ? 'share' : 'extension' : 'web';
+  const key = dedupeKey(normalized.canonicalUrl);
   const id = crypto.randomUUID();
   const unsupportedX = normalized.kind === 'web' && isXHost(new URL(normalized.canonicalUrl).hostname);
-  const inserted = await c.env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,fetch_status,fetch_error)
-    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(canonical_url) DO NOTHING RETURNING id`)
-    .bind(id, original, normalized.canonicalUrl, normalized.kind, source, Date.now(),
-      unsupportedX ? 'failed' : 'pending', unsupportedX ? 'unsupported_x_url' : null).first<{ id: string }>();
-  const item = inserted ?? await c.env.DB.prepare('SELECT id FROM items WHERE canonical_url=?')
-    .bind(normalized.canonicalUrl).first<{ id: string }>();
-  if (!item) throw new Error('item_missing');
-  if (inserted && !unsupportedX) c.executionCtx.waitUntil(enqueueJob(c.env, { type: 'fetch', itemId: item.id }));
-  return c.json({ ok: true, id: item.id, duplicate: !inserted, canonical_url: normalized.canonicalUrl }, inserted ? 201 : 200);
+  const postId = normalized.postId;
+  // One transaction: the uniqueness checks and the insert cannot be split by a
+  // concurrent save of another URL variant with the same dedupe_key.
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,fetch_status,fetch_error,dedupe_key)
+      SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM items WHERE dedupe_key=?)
+      ${postId ? 'AND NOT EXISTS(SELECT 1 FROM item_posts WHERE post_id=?)' : ''}
+      ON CONFLICT(canonical_url) DO NOTHING RETURNING id`)
+      .bind(id, original, normalized.canonicalUrl, normalized.kind, source, Date.now(),
+        unsupportedX ? 'failed' : 'pending', unsupportedX ? 'unsupported_x_url' : null, key, key,
+        ...(postId ? [postId] : [])),
+    ...(postId ? [c.env.DB.prepare(`INSERT OR IGNORE INTO item_posts(post_id,item_id)
+      SELECT ?,? WHERE EXISTS(SELECT 1 FROM items WHERE id=?)`).bind(postId, id, id)] : []),
+  ]);
+  const inserted = (results[0].results[0] as { id?: string } | undefined)?.id;
+  const itemId = inserted ?? await findDuplicate(c.env.DB, normalized.canonicalUrl, key, postId);
+  if (!itemId) throw new Error('item_missing');
+  if (inserted && !unsupportedX) c.executionCtx.waitUntil(enqueueJob(c.env, { type: 'fetch', itemId }));
+  return c.json({ ok: true, id: itemId, duplicate: !inserted, canonical_url: normalized.canonicalUrl }, inserted ? 201 : 200);
 }
 
 export async function getItem(c: Context<AppEnv>) {
-  const item = await detail(c.env.DB, c.req.param('id')!);
-  if (!item) return c.json({ error: 'not_found' }, 404);
+  const id = c.req.param('id')!;
+  const item = await detail(c.env.DB, id);
+  if (!item) {
+    const mergedInto = await redirectTarget(c.env.DB, id);
+    return mergedInto ? c.json({ error: 'not_found', merged_into: mergedInto }, 404) : c.json({ error: 'not_found' }, 404);
+  }
   return c.json(item);
 }

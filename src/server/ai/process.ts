@@ -4,6 +4,7 @@ import type { Fetcher } from '../content/http';
 import { AiError, estimatedCost, validateSummary, type List, type Price, type Summary, type Tag } from './model';
 import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, MAX_OUTPUT_TOKENS, requestBody, type Message } from './gateway';
 import { getSettings, MAX_AI_CALLS_PER_ITEM, modelPrice, reserveUsageResult, serviceConfig, settleUsage, type ServiceSlot } from './store';
+import { aiBlockedByDedupe } from '../dedupe';
 
 export const AI_LEASE_MS = 120_000;
 export const MAX_AI_ATTEMPTS = 3;
@@ -39,6 +40,9 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
   const db = env.DB;
   const [settings, item] = await Promise.all([getSettings(db), db.prepare('SELECT * FROM items WHERE id=?').bind(itemId).first<AiItem>()]);
   if (!item || !['pending', 'failed'].includes(item.status) || !item.ai_retryable || item.retry_count >= MAX_AI_ATTEMPTS || item.ai_claim_id) return 'skip';
+  // Never reserve or spend cost for an item whose duplicate is still unresolved.
+  // The deferred result keeps counters untouched; Cron retries after the merge.
+  if (await aiBlockedByDedupe(db, itemId)) return 'deferred';
   if (item.ai_call_count >= MAX_AI_CALLS_PER_ITEM) return blockItem(db, itemId, 'ai_item_call_limit');
   if (item.fetch_status !== 'done' || !item.content_text?.trim()) { await waitingError(db, itemId, 'content_unavailable'); return 'deferred'; }
   if (!settings?.ai_provider || !settings.ai_model || !settings.ai_api_key_encrypted || !gatewayReady(env)) {

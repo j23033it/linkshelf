@@ -6,6 +6,7 @@ import { randomToken, sha256 } from '../src/server/crypto';
 import { mcpTools, MCP_VERSIONS } from '../src/server/mcp';
 import { mockQueue } from './queue-mock';
 import { saveSummary } from '../src/server/ai/process';
+import { dedupeKey } from '../src/shared/url';
 
 const origin = 'http://localhost:5173', jobs = mockQueue();
 let token: string;
@@ -35,8 +36,9 @@ async function call(name: string, args: unknown = {}) {
   return { ...result.result, data: envelope.data };
 }
 async function item(id: string, status = 'done', body = '日本語の保存本文') {
-  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,source_title,content_text,fetch_status,status)
-    VALUES(?,?,?,'web','web',100,'保存記事',?,'done',?)`).bind(id, `https://example.com/${id}`, `https://example.com/${id}`, body, status).run();
+  const url = `https://example.com/${id}`;
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,source_title,content_text,fetch_status,status,dedupe_key)
+    VALUES(?,?,?,'web','web',100,'保存記事',?,'done',?,?)`).bind(id, url, url, body, status, dedupeKey(url)).run();
 }
 async function list(id = 'list') { await env.DB.prepare("INSERT INTO lists(id,name,created_at) VALUES(?,'List',0)").bind(id).run(); }
 async function tag(id: string, name: string) { await env.DB.prepare('INSERT INTO tags(id,name) VALUES(?,?)').bind(id, name).run(); }
@@ -183,6 +185,10 @@ describe('MCP bookmark tools', () => {
     for (const args of [{ cursor: 'bad' }, { cursor: '' }, { limit: 21 }, { limit: 0 }, { q: Array(14).fill('a').join(' ') }])
       expect((await call('items_list', args)).isError).toBe(true);
     expect((await call('items_get', { id: 'missing' })).data.error).toBe('not_found');
+    await env.DB.prepare("INSERT INTO item_redirects(id,target_id,created_at) VALUES('merged','item-00',0)").run();
+    const merged = await call('items_get', { id: 'merged' });
+    expect(merged.isError).toBe(true);
+    expect(merged.data).toMatchObject({ error: 'not_found', merged_into: 'item-00' });
     expect((await call('items_list', { q: '" OR *' })).isError).toBe(false);
   });
   it('creates, updates and paginates lists/tags; dry-run deletion preserves bookmarks', async () => {

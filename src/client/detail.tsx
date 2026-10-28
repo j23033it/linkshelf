@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, date, domain, errorMessage, safeUrl, useAction, type Item, type List } from './api';
+import { api, ApiError, date, domain, errorMessage, safeUrl, useAction, type Item, type List } from './api';
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
@@ -17,6 +17,10 @@ type ReadTimestamps = { id: string; read_at: number | null; favorited_at: number
 // old timestamps; the other fields in its response are still fresh.
 export function mergeItemResponse<T extends ReadTimestamps>(response: T, local: ReadTimestamps | null, startedAt: number, changedAt: number): T {
   return changedAt === startedAt || local?.id !== response.id ? response : { ...response, read_at: local.read_at, favorited_at: local.favorited_at };
+}
+
+export function mergedIntoId(error: unknown) {
+  return error instanceof ApiError && error.mergedInto ? error.mergedInto : null;
 }
 
 function Classification({ item, close, changed, lists }: { item: Item; lists: List[]; close: () => void; changed: () => void }) {
@@ -53,7 +57,12 @@ export function Detail({ id, back, navigate, changed, revision, lists, patched }
         patched({ id: merged.id, values: { read: true } });
       }
     })
-      .catch(error => { if (!cancelled) { setLoadError(errorMessage(error)); setLoading(false); } });
+      .catch(error => {
+        if (cancelled) return;
+        const merged = mergedIntoId(error);
+        if (merged && merged !== id) { navigate('/items/' + merged, null, true); return; }
+        setLoadError(errorMessage(error)); setLoading(false);
+      });
     return () => { cancelled = true; };
   }, [id, revision, attempt]);
   useEffect(() => { setItem(null); setEditing(false); setNotice(''); scroll.current?.scrollTo({ top: 0 }); pane.current?.focus({ preventScroll: true }); }, [id]);

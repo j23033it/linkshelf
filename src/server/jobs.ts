@@ -4,6 +4,7 @@ import { processItem, recoverProcessing } from './ai/process';
 import { getSettings, MIGRATION_EXEMPT_BUDGET_USD } from './ai/store';
 import { japanDayStart } from './ai/model';
 import { gatewayReady } from './ai/gateway';
+import { dedupeSweep, AI_BLOCKED_BY_DEDUPE } from './dedupe';
 import type { Fetcher } from './content/http';
 
 export const REQUEUE_LIMIT = 100;
@@ -45,6 +46,9 @@ export async function consumeJobs(batch: MessageBatch<Job>, env: Bindings, fetch
         // Per-item counters are authoritative, independently of deliveries.
         if (message.attempts >= 3) await clearEnqueued(env, job.itemId);
         message.retry({ delaySeconds: RETRY_DELAY_SECONDS * Math.min(message.attempts, 5) });
+      } else if (result === 'merged') {
+        // The fetched item was deleted by a merge; its survivor owns the AI work.
+        message.ack();
       } else {
         if (result === 'deferred' || result === 'failed') await clearEnqueued(env, job.itemId);
         if (job.type === 'fetch' && result === 'done') await enqueueJob(env, { type: 'ai', itemId: job.itemId });
@@ -75,7 +79,7 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
         AND (kind!='x' OR (SELECT fx_cooldown_until FROM settings WHERE id=1)<=?1)
         AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
       (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
-        AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND (
+        AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND (
           (source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit'
             AND (SELECT migration_exempt_reserved_cost FROM settings WHERE id=1)<${MIGRATION_EXEMPT_BUDGET_USD}) OR
           (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
@@ -101,5 +105,7 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
 }
 
 export async function runScheduled(env: Bindings): Promise<void> {
+  // Merge first so duplicates already saved are not sent to AI in this sweep.
+  await dedupeSweep(env.DB);
   await requeuePending(env);
 }

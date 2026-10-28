@@ -5,6 +5,7 @@ import { AiError, BUILTIN_PRICES, estimatedCost, isProvider, validPrice, type Ca
 import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, requestBody } from './gateway';
 import { getSettings, modelPrice, reserveUsage, serviceConfig, settleUsage, usageStatus } from './store';
 import { enqueueJob, requeuePending } from '../jobs';
+import { AI_BLOCKED_BY_DEDUPE } from '../dedupe';
 
 export const aiRoutes = new Hono<AppEnv>();
 const object = (body: unknown): body is Record<string, unknown> => !!body && typeof body === 'object' && !Array.isArray(body);
@@ -140,7 +141,8 @@ aiRoutes.post('/test', async c => {
 
 export const resummarizeRoutes = new Hono<AppEnv>();
 export async function requestResummary(env: AppEnv['Bindings'], id: string) {
-  const row = await env.DB.prepare('SELECT status FROM items WHERE id=?').bind(id).first<{ status: string }>();
+  const row = await env.DB.prepare(`SELECT status,${AI_BLOCKED_BY_DEDUPE('items')} AS blocked FROM items WHERE id=?`)
+    .bind(id).first<{ status: string; blocked: number }>();
   if (!row) return { error: 'not_found' } as const;
   if (row.status === 'processing') return { error: 'ai_busy' } as const;
   if (row.status === 'pending') return { ok: true, status: 'pending' } as const;
@@ -152,7 +154,9 @@ export async function requestResummary(env: AppEnv['Bindings'], id: string) {
     const current = await env.DB.prepare('SELECT status FROM items WHERE id=?').bind(id).first<{ status: string }>();
     return current?.status === 'processing' ? { error: 'ai_busy' } as const : { ok: true, status: 'pending' } as const;
   }
-  await enqueueJob(env, { type: 'ai', itemId: id });
+  // A duplicate or keyless member stays pending but is not enqueued. Cron
+  // picks it up after the merge, or after filling dedupe_key.
+  if (!row.blocked) await enqueueJob(env, { type: 'ai', itemId: id });
   return { ok: true, status: 'pending' } as const;
 }
 resummarizeRoutes.post('/:id/resummarize', async c => {

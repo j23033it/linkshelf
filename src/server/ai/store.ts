@@ -1,4 +1,5 @@
 import { BUILTIN_PRICES, GOOGLE_FREE_TIER_PRICE, japanDayStart, safeUsagePaths, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
+import { AI_BLOCKED_BY_DEDUPE } from '../dedupe';
 
 export const MAX_AI_CALLS_PER_ITEM = 4;
 export const MIGRATION_EXEMPT_BUDGET_USD = 1;
@@ -42,7 +43,8 @@ const candidate = `WITH candidate AS (
     (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=1))
   ) THEN 1 ELSE 0 END AS exempt
   FROM settings s WHERE id=1 AND ai_config_version=?11 AND (
-    ?12='test' OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND fetch_status='done' AND length(trim(content_text))>0
+    ?12='test' OR EXISTS(SELECT 1 FROM items i WHERE i.id=?2 AND fetch_status='done' AND length(trim(content_text))>0
+      AND NOT ${AI_BLOCKED_BY_DEDUPE('i')}
       AND ((?13=0 AND status IN ('pending','failed') AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL)
         OR (?13=1 AND status='processing' AND ai_claim_id=?3)))
   )
@@ -86,7 +88,7 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
   const results = await db.batch<{ reason: AdmissionResult }>([
     inserted.bind(...args),
     db.prepare(`UPDATE items SET status='processing',ai_claim_id=?,ai_started_at=?,ai_runs=ai_runs+1,error=NULL
-      WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?) AND ?=0`)
+      WHERE id=? AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?) AND ?=0`)
       .bind(r.operationId, now, r.itemId, r.id, Number(!!r.continuation)),
     db.prepare(`UPDATE items SET ai_call_count=ai_call_count+1 WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?)`)
       .bind(r.itemId, r.id),

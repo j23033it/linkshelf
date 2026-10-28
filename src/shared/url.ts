@@ -20,6 +20,18 @@ export function extractFirstUrl(text: string): string | null {
   return url;
 }
 
+export function dedupeKey(canonicalUrl: string) {
+  const url = new URL(canonicalUrl);
+  if (isXHost(url.hostname)) {
+    const match = /^\/i\/status\/(\d{1,20})\/?$/.exec(url.pathname);
+    if (match && !url.port && !/^0+$/.test(match[1])) return `x:${BigInt(match[1]).toString()}`;
+  }
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  // A single trailing slash is equivalent to none; the root path collapses to empty.
+  const path = url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname;
+  return `web:${host}${url.port ? `:${url.port}` : ''}${path}${url.search}`;
+}
+
 export function normalizeUrl(input: string) {
   const url = new URL(input.trim());
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('invalid_url');

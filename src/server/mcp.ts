@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { AppEnv, Bindings } from './types';
 import { createList, detail, LibraryError, listItems, updateList } from './library';
 import { changeMembership, metadataPage, removeList, renameTag } from './library-operations';
+import { redirectTarget } from './dedupe';
 import { requestResummary } from './ai/routes';
 import { getSettings } from './ai/store';
 
@@ -42,7 +43,10 @@ export const mcpTools: Tool[] = [
   tool('items_get', 'Read one bookmark. body_limit defaults to 0 (no body), maximum 8000 Unicode characters; body_truncated reports omitted text. Quotes are omitted.',
     { id, body_limit: { type: 'integer', minimum: 0, maximum: 8000, default: 0 } }, ['id'], async (env, a) => {
       const limit = a.body_limit as number ?? 0, row = await detail(env.DB, a.id as string, limit);
-      if (!row) throw new LibraryError('not_found', 404);
+      if (!row) {
+        const mergedInto = await redirectTarget(env.DB, a.id as string);
+        return mergedInto ? { error: 'not_found', merged_into: mergedInto } : { error: 'not_found' };
+      }
       const summary = row.detail_summary as { points?: unknown[]; summary?: unknown } | null;
       return { ...card(row), source_title: cut(row.source_title, 500), read_at: row.read_at, favorited_at: row.favorited_at,
         detail_summary: summary ? { points: (summary.points ?? []).slice(0, 5).map(v => cut(v, 300)), summary: cut(summary.summary, 3000) } : null,
