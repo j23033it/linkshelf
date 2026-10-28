@@ -32,12 +32,14 @@ export function markReadOnce(send: (id: string) => Promise<unknown>): ReadMarker
 // already read the opportunity is spent, so a later "mark unread" or a revision
 // reload never sends a POST. "Mark unread" waits for an in-flight POST so its
 // DELETE cannot be overtaken.
-export type AutoRead = { firstLoad(id: string, readAt: number | null): boolean; wait(): Promise<void> };
-export function autoReadOnce(send: (id: string) => Promise<unknown>): AutoRead {
-  const mark = markReadOnce(send);
+export type AutoRead = { firstLoad(id: string, readAt: number | null, watermark?: { from: [number, string]; to: [number, string]; ids: string[] } | null): boolean; wait(): Promise<void> };
+export function autoReadOnce(send: (id: string, watermark?: { from: [number, string]; to: [number, string]; ids: string[] } | null) => Promise<unknown>): AutoRead {
+  let currentWatermark: { from: [number, string]; to: [number, string]; ids: string[] } | null | undefined;
+  const mark = markReadOnce(id => currentWatermark === undefined ? send(id) : send(id, currentWatermark));
   let used = false, marked: string | null = null;
   return {
-    firstLoad(id, readAt) {
+    firstLoad(id, readAt, watermark) {
+      currentWatermark = watermark;
       if (used) return false;
       used = true;
       if (readAt !== null || !mark(id)) return false;

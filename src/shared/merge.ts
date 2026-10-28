@@ -85,6 +85,8 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
       AND SUM(status='done')=${doneCount}
     FROM items WHERE id IN ${group})
     AND (SELECT status FROM items WHERE id=?)=?)`;
+  // Duplicate rows all spent calls on the same content: sum them so a merge
+  // cannot grant fresh per-content capacity.
   return [
     {
       sql: `UPDATE items SET
@@ -95,10 +97,40 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
           THEN NULL ELSE (SELECT read_at FROM items WHERE id=?) END,
         tags_manual=(SELECT MAX(tags_manual) FROM items WHERE id IN ${group}),
         lists_manual=(SELECT MAX(lists_manual) FROM items WHERE id IN ${group}),
+        quote_judged=(SELECT MAX(quote_judged) FROM items WHERE id IN ${group}),
+        retry_count=(SELECT MAX(retry_count) FROM items WHERE id IN ${group}),
+        ai_call_count=CASE WHEN status!='done' THEN (SELECT SUM(ai_call_count) FROM items WHERE id IN ${group}) ELSE ai_call_count END,
+        ai_retryable=CASE WHEN status!='done' THEN (SELECT MIN(ai_retryable) FROM items WHERE id IN ${group}) ELSE ai_retryable END,
+        ai_runs=CASE WHEN status!='done' THEN (SELECT MAX(ai_runs) FROM items WHERE id IN ${group}) ELSE ai_runs END,
         dedupe_key=?
         WHERE id=? AND ${eligible}`,
-      binds: [groupIds, keeper.id, groupIds, groupIds, keeper.id, groupIds, groupIds,
+      binds: [groupIds, keeper.id, groupIds, groupIds, keeper.id, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds,
         dedupe_key, keeper.id, groupIds, keeper.id, keeper.status],
+    },
+    {
+      // Evaluate each dependency in the graph after losers are repointed. Reject
+      // cycles, missing targets and chains too long to verify (fail closed).
+      sql: `WITH RECURSIVE candidates(owner,target) AS (
+        SELECT id,quote_target_id FROM items WHERE id IN ${group} AND quote_target_id IS NOT NULL
+      ), walk(owner,id,path,depth,cycle) AS (
+        SELECT owner,target,json_array(target),0,0 FROM candidates
+        UNION ALL
+        SELECT w.owner, CASE WHEN n.quote_target_id IN ${group} THEN ? ELSE n.quote_target_id END,
+          json_insert(w.path,'$[#]',CASE WHEN n.quote_target_id IN ${group} THEN ? ELSE n.quote_target_id END),
+          w.depth+1, EXISTS(SELECT 1 FROM json_each(w.path) WHERE value=CASE WHEN n.quote_target_id IN ${group} THEN ? ELSE n.quote_target_id END)
+        FROM walk w JOIN items n ON n.id=w.id
+        WHERE w.cycle=0 AND w.depth<10 AND n.quote_pending=1 AND n.quote_target_id IS NOT NULL
+      ), chosen AS (
+        SELECT c.target FROM candidates c WHERE c.target NOT IN ${group}
+          AND NOT EXISTS(SELECT 1 FROM walk w LEFT JOIN items n ON n.id=w.id
+            WHERE w.owner=c.owner AND (w.id=? OR w.cycle=1 OR n.id IS NULL
+              OR (w.depth=10 AND n.quote_pending=1 AND n.quote_target_id IS NOT NULL)))
+        ORDER BY (c.owner=?) DESC,c.owner LIMIT 1
+      ) UPDATE items SET quote_target_id=(SELECT target FROM chosen),
+        quote_pending=CASE WHEN EXISTS(SELECT 1 FROM chosen) THEN 1 ELSE 0 END
+        WHERE id=? AND status!='done' AND quote_judged=1 AND ${eligible}`,
+      binds: [groupIds, loserIds, keeper.id, loserIds, keeper.id, loserIds, keeper.id,
+        groupIds, keeper.id, keeper.id, keeper.id, groupIds, keeper.id, keeper.status],
     },
     {
       sql: `INSERT OR IGNORE INTO item_tags(item_id,tag_id)
@@ -119,6 +151,47 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
       binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
     },
     {
+      sql: `INSERT OR IGNORE INTO item_refs(ref_key,item_id)
+        SELECT ref_key,? FROM item_refs WHERE item_id IN ${group} AND ${eligible}`,
+      binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      sql: `INSERT OR IGNORE INTO item_keys(dedupe_key,item_id)
+        SELECT dedupe_key,? FROM items WHERE id IN ${group} AND dedupe_key IS NOT NULL AND ${eligible}`,
+      binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      sql: `UPDATE item_addenda SET item_id=? WHERE item_id IN ${group} AND ${eligible}`,
+      binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      sql: `UPDATE item_keys SET item_id=? WHERE item_id IN ${group} AND ${eligible}`,
+      binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      // Repoint first, preserving a judged keeper's self-reference so it stays blocked.
+      sql: `UPDATE items SET quote_pending=CASE WHEN id=? AND quote_judged=0 THEN 0 ELSE quote_pending END,
+        quote_target_id=CASE WHEN id=? AND quote_judged=0 THEN NULL ELSE ? END
+        WHERE quote_target_id IN ${group} AND ${eligible}`,
+      binds: [keeper.id, keeper.id, keeper.id, loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      // Only an unclaimed, never-judged member of the newly formed cycle can
+      // become a normal item. An all-judged cycle is handled by the sweep.
+      sql: `WITH RECURSIVE chain(id,depth) AS (
+        SELECT ?,0 UNION ALL SELECT n.quote_target_id,depth+1
+        FROM chain JOIN items n ON n.id=chain.id
+        WHERE n.quote_pending=1 AND n.quote_target_id IS NOT NULL AND depth<10
+      ), victim AS MATERIALIZED (
+        SELECT MIN(i.id) AS id FROM chain JOIN items i ON i.id=chain.id
+        WHERE i.quote_judged=0 AND i.ai_claim_id IS NULL AND i.status IN ('pending','failed')
+          AND i.processed_at IS NULL AND i.id NOT IN ${group}
+          AND EXISTS(SELECT 1 FROM chain WHERE depth>0 AND id=?)
+      ) UPDATE items SET quote_pending=0,quote_target_id=NULL
+        WHERE id=(SELECT id FROM victim) AND ${eligible}`,
+      binds: [keeper.id, loserIds, keeper.id, groupIds, keeper.id, keeper.status],
+    },
+    {
       sql: `UPDATE item_redirects SET target_id=? WHERE target_id IN ${group} AND ${eligible}`,
       binds: [keeper.id, loserIds, groupIds, keeper.id, keeper.status],
     },
@@ -128,9 +201,33 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
       binds: [keeper.id, now, loserIds, groupIds, keeper.id, keeper.status],
     },
     {
-      sql: `DELETE FROM items WHERE id IN ${group} AND ai_claim_id IS NULL AND fetch_status!='fetching' AND ${eligible}
-        RETURNING id`,
+      sql: `DELETE FROM items WHERE id IN ${group} AND ai_claim_id IS NULL AND fetch_status!='fetching' AND ${eligible}`,
       binds: [loserIds, groupIds, keeper.id, keeper.status],
+    },
+    {
+      // No verified dependency means judgment cannot safely be retried or summarized.
+      sql: `UPDATE items SET status='failed',error='addendum_failed',ai_retryable=0
+        WHERE id=? AND status!='done' AND quote_judged=1 AND quote_target_id IS NULL
+          AND NOT EXISTS(SELECT 1 FROM items WHERE id IN ${group})
+          AND (SELECT COUNT(*) FROM item_redirects WHERE id IN ${group} AND target_id=? AND created_at=?)=${losers.length}`,
+      binds: [keeper.id, loserIds, loserIds, keeper.id, now],
+    },
+    {
+      // The redirect timestamp and missing losers prove this batch completed its
+      // guarded merge before changing statuses outside the merge group.
+      sql: `WITH RECURSIVE chain(id,depth) AS (
+        SELECT ?,0 UNION ALL SELECT n.quote_target_id,depth+1
+        FROM chain JOIN items n ON n.id=chain.id
+        WHERE n.quote_pending=1 AND n.quote_target_id IS NOT NULL AND depth<10
+      ), cycle AS MATERIALIZED (SELECT DISTINCT id FROM chain WHERE depth<10)
+      UPDATE items SET status='failed',error='quote_cycle',ai_retryable=0
+      WHERE id IN (SELECT id FROM cycle)
+        AND EXISTS(SELECT 1 FROM chain WHERE depth>0 AND id=?)
+        AND NOT EXISTS(SELECT 1 FROM cycle JOIN items i ON i.id=cycle.id
+          WHERE i.quote_judged=0 OR i.ai_claim_id IS NOT NULL OR i.status NOT IN ('pending','failed'))
+        AND NOT EXISTS(SELECT 1 FROM items WHERE id IN ${group})
+        AND (SELECT COUNT(*) FROM item_redirects WHERE id IN ${group} AND target_id=? AND created_at=?)=${losers.length}`,
+      binds: [keeper.id, keeper.id, loserIds, loserIds, keeper.id, now],
     },
   ];
 }

@@ -32,19 +32,21 @@ export type Reservation = {
   id: string; operationId: string; itemId: string | null; provider: Provider; model: string;
   input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test' | 'tag_suggest'; continuation?: boolean;
   slot?: ServiceSlot;
-  accounting?: 'google_free_tier';
+  accounting?: 'google_free_tier'; targetId?: string | null;
 };
 // Each statement is conditional, and batch executes in one SQLite transaction.
 // No read-then-write budget decisions in JS; concurrent admissions serialize in D1.
 const candidate = `WITH candidate AS (
   SELECT s.*, CASE WHEN ?12='summary'
     AND migration_exempt_reserved_cost+?8<=${MIGRATION_EXEMPT_BUDGET_USD} AND (
-    (?13=0 AND EXISTS(SELECT 1 FROM items WHERE id=?2 AND source='karakeep' AND ai_runs=0)) OR
+    (?13=0 AND ?16 IS NULL AND EXISTS(SELECT 1 FROM items WHERE id=?2 AND source='karakeep' AND ai_runs=0)) OR
     (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=1))
   ) THEN 1 ELSE 0 END AS exempt
   FROM settings s WHERE id=1 AND ai_config_version=?11 AND (
     ?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items i WHERE i.id=?2 AND fetch_status='done' AND length(trim(content_text))>0
       AND NOT ${AI_BLOCKED_BY_DEDUPE('i')}
+      AND ((?16 IS NULL AND i.quote_pending=0 AND i.quote_judged=0) OR (?16 IS NOT NULL AND i.quote_pending=1))
+      AND ((?13=0 AND i.quote_target_id IS ?16) OR (?13=1 AND ((?16 IS NULL AND i.quote_target_id IS NULL) OR (?16 IS NOT NULL AND i.quote_target_id IS NOT NULL))))
       AND ((?13=0 AND status IN ('pending','failed') AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL)
         OR (?13=1 AND status='processing' AND ai_claim_id=?3)))
   )
@@ -74,7 +76,7 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
   const freeTier = r.provider === 'google' && r.accounting === 'google_free_tier' && r.cost === 0;
   if (!Number.isFinite(r.cost) || (r.cost <= 0 && !freeTier)) return 'deferred';
   const args = [r.id, r.itemId, r.operationId, r.provider, r.model, r.input, r.output, r.cost,
-    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary', Number(freeTier)];
+    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary', Number(freeTier), r.targetId ?? null];
   const inserted = db.prepare(`${candidate} INSERT INTO ai_usage
     (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits,service_slot)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt,?14 FROM candidate,budget,daily
@@ -87,9 +89,9 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
       AND ${dailyFits}`);
   const results = await db.batch<{ reason: AdmissionResult }>([
     inserted.bind(...args),
-    db.prepare(`UPDATE items SET status='processing',ai_claim_id=?,ai_started_at=?,ai_runs=ai_runs+1,error=NULL
+    db.prepare(`UPDATE items SET status='processing',ai_claim_id=?,ai_started_at=?,ai_runs=ai_runs+1,error=NULL,quote_judged=MAX(quote_judged,?)
       WHERE id=? AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?) AND ?=0`)
-      .bind(r.operationId, now, r.itemId, r.id, Number(!!r.continuation)),
+      .bind(r.operationId, now, Number(r.targetId != null), r.itemId, r.id, Number(!!r.continuation)),
     db.prepare(`UPDATE items SET ai_call_count=ai_call_count+1 WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?)`)
       .bind(r.itemId, r.id),
     // Never refund this lifetime migration budget on settlement or day changes.

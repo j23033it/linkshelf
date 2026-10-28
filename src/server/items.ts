@@ -30,11 +30,18 @@ export async function saveItem(c: Context<AppEnv>) {
   const results = await c.env.DB.batch([
     c.env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,fetch_status,fetch_error,dedupe_key)
       SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM items WHERE dedupe_key=?)
+      AND NOT EXISTS(SELECT 1 FROM item_refs WHERE ref_key=?)
+      AND NOT EXISTS(SELECT 1 FROM item_keys WHERE dedupe_key=?)
       ${postId ? 'AND NOT EXISTS(SELECT 1 FROM item_posts WHERE post_id=?)' : ''}
       ON CONFLICT(canonical_url) DO NOTHING RETURNING id`)
       .bind(id, original, normalized.canonicalUrl, normalized.kind, source, Date.now(),
-        unsupportedX ? 'failed' : 'pending', unsupportedX ? 'unsupported_x_url' : null, key, key,
+        unsupportedX ? 'failed' : 'pending', unsupportedX ? 'unsupported_x_url' : null, key, key, key, key,
         ...(postId ? [postId] : [])),
+    c.env.DB.prepare(`INSERT OR IGNORE INTO item_keys(dedupe_key,item_id)
+      SELECT ?,id FROM items WHERE id IN (SELECT item_id FROM item_refs WHERE ref_key=?)
+        AND NOT EXISTS(SELECT 1 FROM items WHERE id=? OR dedupe_key=? OR canonical_url=?)
+        AND NOT EXISTS(SELECT 1 FROM item_posts WHERE post_id=?)
+      ORDER BY (status='done') DESC,created_at,id LIMIT 1`).bind(key, key, id, key, normalized.canonicalUrl, postId),
     ...(postId ? [c.env.DB.prepare(`INSERT OR IGNORE INTO item_posts(post_id,item_id)
       SELECT ?,? WHERE EXISTS(SELECT 1 FROM items WHERE id=?)`).bind(postId, id, id)] : []),
   ]);

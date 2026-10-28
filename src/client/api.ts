@@ -60,11 +60,11 @@ export type ListRef = { id: string; name: string; icon: string; added_by?: 'ai' 
 export type List = ListRef & { description: string; count: number };
 export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | null; source_title: string | null; author: string | null;
   canonical_url: string; created_at: number; status: string; error: string | null; fetch_status: string; fetch_error: string | null;
-  read: boolean; favorite: boolean; tags: TagRef[] };
-export type Item = Omit<CardItem, 'read' | 'favorite'> & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
+  read: boolean; favorite: boolean; has_unread_addenda: boolean; tags: TagRef[] };
+export type Item = Omit<CardItem, 'read' | 'favorite' | 'has_unread_addenda'> & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
   quoted_content: { post_id: string; url: string; author: { name: string; screen_name: string }; text: string }[];
   thread_partial: boolean; lists: ListRef[]; published_at: number | null; tags_manual: boolean; lists_manual: boolean;
-  read_at: number | null; favorited_at: number | null };
+  read_at: number | null; favorited_at: number | null; addenda_watermark: { from: [number, string]; to: [number, string]; ids: string[] } | null; addenda: { id: string; text: string; source_url: string; author: string | null; created_at: number; unread: boolean }[] };
 export type Usage = { ai_paused: boolean; pause_reason: string | null; daily_limit_reached: boolean; failed_items?: number };
 export const date = (value: number, full = false) => new Date(value).toLocaleDateString('ja-JP', full ? { year: 'numeric', month: 'numeric', day: 'numeric' } : { month: 'numeric', day: 'numeric' });
 export function safeUrl(value: string) { try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } }

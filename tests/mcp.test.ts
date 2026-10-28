@@ -259,3 +259,23 @@ describe('MCP bookmark tools', () => {
     expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM ai_usage').first<{ n: number }>())!.n).toBe(0);
   });
 });
+
+it('returns addenda from items_get', async () => {
+  await item('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,author,created_at) VALUES('x','a','追記','https://example.com/post','作者',123)").run();
+  expect((await call('items_get',{id:'a'})).data).toMatchObject({addenda:[{text:'追記',source_url:'https://example.com/post',author:'作者',created_at:123}]});
+});
+
+it('finds addendum text via MCP search', async () => {
+  await item('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('x','a','zebracorn 猫犬','https://e.test',1)").run();
+  for (const q of ['zebracorn','猫犬']) expect((await call('items_list',{q})).data.items.map((i:{id:string})=>i.id)).toEqual(['a']);
+});
+
+it('rejects MCP resummary of a judged done survivor', async () => {
+  await item('judged');
+  await env.DB.prepare("UPDATE items SET quote_judged=1 WHERE id='judged'").run();
+  expect((await call('items_resummarize',{id:'judged'})).data).toEqual({error:'resummary_unavailable'});
+  expect(await env.DB.prepare("SELECT status FROM items WHERE id='judged'").first('status')).toBe('done');
+  expect(jobs.send).not.toHaveBeenCalled();
+});

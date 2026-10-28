@@ -17,14 +17,19 @@ export function decodeItem(row: Record<string, unknown>): Record<string, unknown
     ...Object.fromEntries(['quoted_content', 'thread_post_ids', 'image_urls', 'tags', 'lists'].map(key => [key, JSON.parse(String(row[key] ?? '[]'))])),
     detail_summary: row.detail_summary ? JSON.parse(String(row.detail_summary)) : null };
 }
-export async function detail(db: D1Database, id: string, bodyLimit?: number) {
+export async function detail(db: D1Database, id: string, bodyLimit?: number): Promise<Record<string, unknown> | null> {
   // MCP can request a bounded body without loading quotes or the full text.
   const fields = bodyLimit === undefined ? itemFields : itemFields
     .replace('i.content_text', 'substr(i.content_text,1,?) AS content_text,length(i.content_text) AS body_length')
     .replace('i.quoted_content', 'NULL AS quoted_content');
   const row = await db.prepare(`SELECT ${fields},${tagsSql} AS tags,${listsSql} AS lists FROM items i WHERE i.id=?`)
     .bind(...(bodyLimit === undefined ? [id] : [bodyLimit, id])).first();
-  return row ? decodeItem(row) : null;
+  if (!row) return null;
+  const addenda = (await db.prepare(`SELECT id,text,source_url,author,created_at,read_at FROM item_addenda
+    WHERE item_id=? ORDER BY created_at,id`).bind(id).all()).results;
+  const first = addenda[0], last = addenda.at(-1);
+  const addenda_watermark = first && last ? { from: [first.created_at, first.id], to: [last.created_at, last.id], ids: addenda.map(a => a.id) } : null;
+  return { ...decodeItem(row), addenda_watermark, addenda: addenda.map(({ read_at, ...entry }) => ({ ...entry, unread: read_at === null })) };
 }
 
 // Every whitespace-delimited term must occur in at least one searchable field.
@@ -33,13 +38,13 @@ export async function detail(db: D1Database, id: string, bodyLimit?: number) {
 function searchConditions(query: string, values: (string | number)[]) {
   return query.trim().split(/\s+/u).filter(Boolean).map(term => {
     if ([...term].length >= 3 && !term.includes('\0')) {
-      values.push(`"${term.replaceAll('"', '""')}"`);
-      return 'i.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)';
+      values.push(`"${term.replaceAll('"', '""')}"`, `"${term.replaceAll('"', '""')}"`);
+      return '(i.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) OR i.id IN (SELECT a.item_id FROM item_addenda a JOIN addenda_fts f ON f.rowid=a.rowid WHERE addenda_fts MATCH ?))';
     }
     const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
     const fields = ['title_summary', 'detail_summary', 'source_title', 'content_text', 'quoted_content'];
-    values.push(...fields.map(() => pattern));
-    return `(${fields.map(field => `i.${field} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+    values.push(...fields.map(() => pattern), pattern);
+    return `(${fields.map(field => `i.${field} LIKE ? ESCAPE '\\'`).join(' OR ')} OR EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.text LIKE ? ESCAPE '\\'))`;
   });
 }
 export class LibraryError extends Error {
@@ -65,12 +70,12 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
   }
   const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
-    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,${tagsSql} AS tags
+    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.read_at IS NULL) AS has_unread_addenda,${tagsSql} AS tags
     FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT ${limit + 1}`).bind(...values).all()).results;
   const page = rows.slice(0, limit), last = page.at(-1);
   return { items: page.map(row => {
     const { read_at, favorited_at, ...card } = row;
-    return { ...card, read: read_at !== null, favorite: favorited_at !== null, tags: JSON.parse(String(row.tags)) };
+    return { ...card, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
   }), next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
 }
 libraryRoutes.get('/items', async c => {
@@ -84,8 +89,22 @@ libraryRoutes.delete('/items/:id', async c => {
 });
 libraryRoutes.post('/items/:id/read', async c => {
   const id = c.req.param('id'), db = c.env.DB;
-  const result = await db.prepare('UPDATE items SET read_at=? WHERE id=? AND read_at IS NULL').bind(Date.now(), id).run();
-  if (!result.meta.changes && !await db.prepare('SELECT id FROM items WHERE id=?').bind(id).first()) return c.json({ error: 'not_found' }, 404);
+  let body: unknown = {};
+  if (c.req.header('content-type')?.includes('application/json')) {
+    const raw = await c.req.text();
+    if (raw) { try { body = JSON.parse(raw); } catch { return c.json({ error: 'invalid_watermark' }, 400); } }
+  }
+  if (!object(body) || Object.keys(body).some(k => k !== 'watermark')) return c.json({ error: 'invalid_watermark' }, 400);
+  const watermark = body.watermark;
+  const validPoint = (v: unknown): v is [number, string] => Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && v[0] >= 0 && text(v[1], 200);
+  if (watermark != null && (!object(watermark) || Object.keys(watermark).sort().join(',') !== 'from,ids,to' || !Array.isArray(watermark.ids) || !watermark.ids.every(id => text(id, 200)) || !validPoint(watermark.from) || !validPoint(watermark.to) || watermark.from[0] > watermark.to[0] || (watermark.from[0] === watermark.to[0] && watermark.from[1] > watermark.to[1]))) return c.json({ error: 'invalid_watermark' }, 400);
+  const now = Date.now();
+  const statements: D1PreparedStatement[] = [];
+  if (watermark && object(watermark) && validPoint(watermark.from) && validPoint(watermark.to)) statements.push(
+    db.prepare('UPDATE item_addenda SET read_at=? WHERE item_id=? AND read_at IS NULL AND (created_at,id)>=(?,?) AND (created_at,id)<=(?,?) AND id IN (SELECT value FROM json_each(?))').bind(now, id, ...watermark.from, ...watermark.to, JSON.stringify(watermark.ids)));
+  statements.push(db.prepare('UPDATE items SET read_at=CASE WHEN EXISTS(SELECT 1 FROM item_addenda WHERE item_id=? AND read_at IS NULL) THEN NULL ELSE COALESCE(read_at,?) END WHERE id=?').bind(id, now, id));
+  const results = await db.batch(statements), result = results[results.length - 1];
+  if (!result.meta.changes) return c.json({ error: 'not_found' }, 404);
   return c.json({ ok: true });
 });
 libraryRoutes.delete('/items/:id/read', async c => {
@@ -185,7 +204,8 @@ libraryRoutes.get('/export', async c => {
   }
   // A fixed number of D1 queries per request, never a loop inside the Worker.
   // Metadata is sent once; subsequent pages contain only allowed item fields.
-  const statements = [db.prepare(`SELECT i.rowid AS export_row,${itemFields},${tagsSql} AS tags,${listsSql} AS lists
+  const statements = [db.prepare(`SELECT i.rowid AS export_row,${itemFields},${tagsSql} AS tags,${listsSql} AS lists,
+    (SELECT json_group_array(json_object('id',a.id,'text',a.text,'source_url',a.source_url,'author',a.author,'created_at',a.created_at,'read_at',a.read_at)) FROM item_addenda a WHERE a.item_id=i.id) AS addenda
     FROM items i WHERE i.rowid>? AND i.rowid<=? ORDER BY i.rowid LIMIT 201`).bind(after, upper)];
   if (cursor === undefined) statements.push(
     db.prepare('SELECT id,name FROM tags ORDER BY name'),
@@ -194,6 +214,6 @@ libraryRoutes.get('/export', async c => {
   c.header('Cache-Control', 'no-store');
   return c.json({ version: 1, exported_at: exportedAt,
     ...(tags ? { tags: tags.results, lists: lists.results } : {}),
-    items: page.map(({ export_row: _, ...row }) => decodeItem(row)),
+    items: page.map(({ export_row: _, addenda, ...row }) => ({ ...decodeItem(row), addenda: JSON.parse(String(addenda)) })),
     next_cursor: rows.results.length > 200 && last ? btoa(JSON.stringify([last.export_row, upper, exportedAt])) : null });
 });

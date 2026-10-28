@@ -141,17 +141,23 @@ aiRoutes.post('/test', async c => {
 
 export const resummarizeRoutes = new Hono<AppEnv>();
 export async function requestResummary(env: AppEnv['Bindings'], id: string) {
-  const row = await env.DB.prepare(`SELECT status,${AI_BLOCKED_BY_DEDUPE('items')} AS blocked FROM items WHERE id=?`)
-    .bind(id).first<{ status: string; blocked: number }>();
+  const row = await env.DB.prepare(`SELECT status,error,quote_judged,quote_target_id,${AI_BLOCKED_BY_DEDUPE('items')} AS blocked FROM items WHERE id=?`)
+    .bind(id).first<{ status: string; error: string | null; blocked: number; quote_judged: number; quote_target_id: string | null }>();
   if (!row) return { error: 'not_found' } as const;
+  if (row.quote_judged && !row.quote_target_id && row.status === 'done') return { error: 'resummary_unavailable' } as const;
+  if (row.quote_judged && !row.quote_target_id && row.status !== 'done') return { error: 'addendum_failed' } as const;
+  if (row.error === 'quote_cycle') return { error: 'quote_cycle' } as const;
   if (row.status === 'processing') return { error: 'ai_busy' } as const;
   if (row.status === 'pending') return { ok: true, status: 'pending' } as const;
   const result = await env.DB.prepare(`UPDATE items SET status='pending',retry_count=0,error=NULL,ai_claim_id=NULL,ai_started_at=NULL,ai_retryable=1,
     ai_runs=MAX(ai_runs,1),ai_call_count=0,job_enqueued_at=NULL WHERE id=? AND status NOT IN ('processing','pending')
-    AND NOT (status='failed' AND ai_retryable=1 AND retry_count>0 AND retry_count<3)`)
+    AND NOT (quote_judged=1 AND quote_target_id IS NULL)
+    AND COALESCE(error,'')!='quote_cycle' AND NOT (status='failed' AND ai_retryable=1 AND retry_count>0 AND retry_count<3)`)
     .bind(id).run();
   if (!result.meta.changes) {
-    const current = await env.DB.prepare('SELECT status FROM items WHERE id=?').bind(id).first<{ status: string }>();
+    const current = await env.DB.prepare('SELECT status,error,quote_judged,quote_target_id FROM items WHERE id=?').bind(id).first<{ status: string; error: string | null; quote_judged: number; quote_target_id: string | null }>();
+    if (current?.error === 'quote_cycle') return { error: 'quote_cycle' } as const;
+    if (current?.quote_judged && !current.quote_target_id) return { error: current.status === 'done' ? 'resummary_unavailable' : 'addendum_failed' } as const;
     return current?.status === 'processing' ? { error: 'ai_busy' } as const : { ok: true, status: 'pending' } as const;
   }
   // A duplicate or keyless member stays pending but is not enqueued. Cron

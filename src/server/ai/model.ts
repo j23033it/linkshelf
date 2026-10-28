@@ -50,6 +50,21 @@ export const SUMMARY_SCHEMA = {
     tags: { type: 'array', items: { type: 'string' } }, list_ids: { type: 'array', items: { type: 'string' } },
   },
 };
+export type Addendum = { new_info: boolean; addendum: string };
+export const ADDENDUM_SCHEMA = { type: 'object', additionalProperties: false, required: ['new_info', 'addendum'],
+  properties: { new_info: { type: 'boolean' }, addendum: { type: 'string' } } };
+export function validateAddendum(content: unknown): Addendum {
+  let data: unknown;
+  try { data = typeof content === 'string' ? JSON.parse(content) : null; } catch { throw new AiError('invalid_ai_output'); }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new AiError('invalid_ai_output');
+  const value = data as Record<string, unknown>;
+  if (Object.keys(value).sort().join(',') !== 'addendum,new_info' || typeof value.new_info !== 'boolean'
+    || typeof value.addendum !== 'string' || Array.from(value.addendum).length > 300
+    || /[\u0000-\u001f]/.test(value.addendum)
+    || (value.new_info ? !value.addendum.trim() || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(value.addendum) : value.addendum !== ''))
+    throw new AiError('invalid_ai_output');
+  return { new_info: value.new_info, addendum: value.addendum.trim() };
+}
 export const TAG_SUGGESTIONS_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['merges', 'renames'],
   properties: {

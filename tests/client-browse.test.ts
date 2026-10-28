@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { overlayItems, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
+import { overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
 import { isStale } from '../src/client/reads';
 import type { CardItem } from '../src/client/api';
 
 function card(id: string): CardItem {
   return { id, kind: 'web', title_summary: id, source_title: null, author: null,
     canonical_url: 'https://example.com/' + id, created_at: 1, status: 'done', error: null,
-    fetch_status: 'done', fetch_error: null, read: false, favorite: false, tags: [] };
+    fetch_status: 'done', fetch_error: null, read: false, favorite: false, has_unread_addenda: false, tags: [] };
 }
 const page = (items: CardItem[]) => ({ items, next: null, scroll: 0 });
 const entry = (items: CardItem[], updatedAt: number) => ({ items, next_cursor: null, scroll: 0, updatedAt });
@@ -52,4 +52,33 @@ describe('filtered view invalidation on unmount', () => {
     storeBrowse(cache, '/?filter=unread', page([card('a')]), 2_000, false);
     expect(cache.get('/?filter=unread')!.updatedAt).toBe(0);
   });
+});
+
+it('keeps the cleared addendum badge when a stale list arrives', () => {
+  const overlay: ItemOverlay = new Map();
+  recordPatch(overlay, { id:'a', values:{read:true, has_unread_addenda:false} });
+  expect(overlayItems([{...card('a'), has_unread_addenda:true}], overlay)[0]).toMatchObject({read:true, has_unread_addenda:false});
+});
+
+it('keeps patches across stale responses and expires them for later responses', () => {
+  const overlay: ItemOverlay = new Map(), before = new Map(overlay);
+  recordPatch(overlay, {id:'a', values:{read:true,has_unread_addenda:false}});
+  const newer = {...card('a'),has_unread_addenda:true};
+  reconcileOverlay(overlay,before,[newer]);
+  expect(overlayItems([newer],overlay)[0].has_unread_addenda).toBe(false);
+  const after = new Map(overlay); reconcileOverlay(overlay,after,[newer]);
+  expect(overlayItems([newer],overlay)[0].has_unread_addenda).toBe(true);
+});
+
+it('does not expire an optimistic read while its POST is in flight', () => {
+  const overlay: ItemOverlay = new Map();
+  recordPatch(overlay,{id:'a',values:{read:true,has_unread_addenda:false},pending:true});
+  const before = new Map(overlay), server = {...card('a'),has_unread_addenda:true};
+  reconcileOverlay(overlay,before,[server]);
+  expect(overlayItems([server],overlay)[0].has_unread_addenda).toBe(false);
+  recordPatch(overlay,{id:'a',values:{},pending:false});
+  reconcileOverlay(overlay,before,[server]);
+  expect(overlayItems([server],overlay)[0].has_unread_addenda).toBe(false);
+  reconcileOverlay(overlay,new Map(overlay),[server]);
+  expect(overlayItems([server],overlay)[0].has_unread_addenda).toBe(true);
 });

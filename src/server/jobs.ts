@@ -17,7 +17,8 @@ export const MIGRATION_X_INTERVAL_SECONDS = 5;
 export async function enqueueJob(env: Bindings, job: Job): Promise<void> {
   const stamp = Date.now();
   const claim = await env.DB.prepare(`UPDATE items SET job_enqueued_at=? WHERE id=?
-    AND (job_enqueued_at IS NULL OR job_enqueued_at<=?)`)
+    AND (job_enqueued_at IS NULL OR job_enqueued_at<=?)
+    ${job.type === 'ai' ? `AND NOT ${AI_BLOCKED_BY_DEDUPE('items')}` : ''}`)
     .bind(stamp, job.itemId, stamp - QUEUE_RETENTION_MS).run();
   if (!claim.meta.changes) return;
   try { await env.JOBS.send(job); }
@@ -80,7 +81,7 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
         AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
       (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
         AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND (
-          (source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit'
+          (quote_target_id IS NULL AND source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit'
             AND (SELECT migration_exempt_reserved_cost FROM settings WHERE id=1)<${MIGRATION_EXEMPT_BUDGET_USD}) OR
           (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
             WHERE created_at>=?6 AND purpose='summary' AND exempt_limits=0)<?7)))

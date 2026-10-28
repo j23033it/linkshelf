@@ -12,6 +12,8 @@ export interface Content {
   text: string;
   quotes: Quote[];
   postIds: string[];
+  refUrls?: string[];
+  quoteIds?: string[];
   threadPartial: boolean;
   images: string[];
   publishedAt: number | null;

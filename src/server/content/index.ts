@@ -1,4 +1,4 @@
-import { isXHost, normalizeUrl } from '../../shared/url';
+import { dedupeKey, isXHost, normalizeUrl } from '../../shared/url';
 import { FetchError, type Fetcher } from './http';
 import { fetchWeb, type MarkdownConverter } from './web';
 import { fetchX } from './x';
@@ -43,7 +43,28 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
     if (url.kind === 'web' && isXHost(new URL(url.canonicalUrl).hostname)) throw new FetchError('unsupported_x_url');
     const content = url.kind === 'x' ? await fetchX(url.postId!, withFxCooldown(db, fetcher)) : await fetchWeb(url.canonicalUrl, fetcher, ai);
     const willRetry = !content.text && retryable(content.warning ?? 'empty_content') && item.fetch_attempts < MAX_FETCH_ATTEMPTS;
-    const saved = await db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,
+    const own = new Set(content.postIds.map(id => `x:${id.replace(/^0+/, '')}`));
+    const refs = new Set<string>();
+    if (url.kind === 'x') {
+      for (const postId of content.quoteIds ?? content.quotes.map(quote => quote.post_id)) {
+        if (/^\d{1,20}$/.test(postId) && !/^0+$/.test(postId)) refs.add(`x:${BigInt(postId)}`);
+      }
+      for (const raw of content.refUrls ?? []) {
+        try {
+          const normalized = normalizeUrl(raw);
+          if (new URL(normalized.canonicalUrl).hostname.toLowerCase().replace(/^www\./, '') === 't.co') continue;
+          refs.add(dedupeKey(normalized.canonicalUrl));
+        } catch { /* Ignore invalid links. */ }
+      }
+    }
+    const filteredRefs = [...refs].filter(key => !own.has(key));
+    if (filteredRefs.length > 100) {
+      await db.prepare(`UPDATE items SET fetch_status='failed',fetch_error='too_many_refs',fetch_retryable=0,job_enqueued_at=NULL WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`).bind(itemId, now).run();
+      return 'failed';
+    }
+    const refKeys = JSON.stringify(filteredRefs);
+    const postIds = JSON.stringify(content.postIds);
+    const saved = await db.batch([db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,
       thread_post_ids=?,thread_partial=?,image_urls=?,published_at=?,fetch_status=?,fetch_error=?,fetched_at=?,fetch_retryable=?,
       job_enqueued_at=CASE WHEN ? THEN job_enqueued_at ELSE NULL END
       WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`)
@@ -51,11 +72,28 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
         content.quotes.length ? JSON.stringify(content.quotes) : null,
         JSON.stringify(content.postIds), Number(content.threadPartial), JSON.stringify(content.images), content.publishedAt,
         content.text ? 'done' : 'failed', content.warning, content.text ? Date.now() : null,
-        Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(willRetry), itemId, now).run();
+        Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(willRetry), itemId, now),
+      db.prepare(`INSERT OR IGNORE INTO item_posts(post_id,item_id)
+        SELECT value,? FROM json_each(?) WHERE EXISTS(SELECT 1 FROM items WHERE id=? AND fetch_attempted_at=? AND fetch_status='done')`)
+        .bind(itemId, postIds, itemId, now),
+      db.prepare(`INSERT OR IGNORE INTO item_refs(ref_key,item_id)
+        SELECT value,? FROM json_each(?) WHERE EXISTS(SELECT 1 FROM items WHERE id=? AND fetch_attempted_at=? AND fetch_status='done')`)
+        .bind(itemId, refKeys, itemId, now),
+      db.prepare(`UPDATE items SET quote_target_id=(SELECT i.id FROM items i WHERE i.id<>? AND (
+        i.dedupe_key IN (SELECT value FROM json_each(?)) OR i.id IN (SELECT item_id FROM item_keys WHERE dedupe_key IN (SELECT value FROM json_each(?)))
+        OR i.id IN (SELECT item_id FROM item_refs WHERE ref_key IN (SELECT value FROM json_each(?)))
+        OR i.id IN (SELECT item_id FROM item_posts WHERE 'x:'||post_id IN (SELECT value FROM json_each(?)))
+        ) AND NOT EXISTS (
+          WITH RECURSIVE chain(id) AS (SELECT i.id UNION
+            SELECT next.quote_target_id FROM chain JOIN items next ON next.id=chain.id
+            WHERE next.quote_target_id IS NOT NULL)
+          SELECT 1 FROM chain WHERE id=?
+        ) ORDER BY (i.quote_target_id IS NULL) DESC,(i.status='done') DESC,i.created_at,i.id LIMIT 1)
+        WHERE id=? AND fetch_attempted_at=? AND fetch_status='done' AND quote_target_id IS NULL AND status IN ('pending','failed') AND ai_claim_id IS NULL AND processed_at IS NULL`)
+        .bind(itemId, refKeys, refKeys, refKeys, refKeys, itemId, itemId, now),
+    ]);
     if (!content.text) return willRetry ? 'retry' : fallback ? await useFallback() : 'failed';
-    if (saved.meta.changes && url.kind === 'x' && content.postIds.length) {
-      const postIds = JSON.stringify(content.postIds);
-      await db.prepare('INSERT OR IGNORE INTO item_posts(post_id,item_id) SELECT value,? FROM json_each(?)').bind(itemId, postIds).run();
+    if (saved[0].meta.changes && url.kind === 'x' && content.postIds.length) {
       const others = await db.prepare(`SELECT DISTINCT item_id FROM item_posts
         WHERE post_id IN (SELECT value FROM json_each(?)) AND item_id<>?`).bind(postIds, itemId).all<{ item_id: string }>();
       if (others.results.length) {

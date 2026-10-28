@@ -10,7 +10,7 @@ export const SWEEP_GROUP_LIMIT = 10;
 // the duplicate would be billed separately, and a NULL key may hide one until
 // Cron backfills it. Callers embed this predicate for a table alias.
 export const AI_BLOCKED_BY_DEDUPE = (alias: string) => `(
-  ${alias}.dedupe_key IS NULL
+  (${alias}.quote_judged=1 AND (${alias}.quote_pending=0 OR ${alias}.quote_target_id IS NULL)) OR (${alias}.quote_pending=1 AND NOT EXISTS(SELECT 1 FROM items quote_target WHERE quote_target.id=${alias}.quote_target_id AND quote_target.status='done')) OR ${alias}.dedupe_key IS NULL
   OR EXISTS(SELECT 1 FROM items duplicate_item WHERE duplicate_item.id<>${alias}.id
     AND duplicate_item.dedupe_key IS NOT NULL AND duplicate_item.dedupe_key=${alias}.dedupe_key)
   OR EXISTS(SELECT 1 FROM item_posts duplicate_post
@@ -27,10 +27,14 @@ export async function aiBlockedByDedupe(db: D1Database, id: string): Promise<boo
 export type DedupeCandidate = { id: string; status: string; created_at: number };
 
 export async function findDuplicate(db: D1Database, canonicalUrl: string, key: string, postId: string | null) {
+  const absorbed = await db.prepare('SELECT item_id FROM item_keys WHERE dedupe_key=?').bind(key).first<{ item_id: string }>();
+  if (absorbed) return absorbed.item_id;
   const rows = await db.prepare(`SELECT id,status,created_at FROM items
     WHERE canonical_url=? OR dedupe_key=?
+    OR id IN (SELECT item_id FROM item_keys WHERE dedupe_key=?)
+    OR id IN (SELECT item_id FROM item_refs WHERE ref_key=?)
     OR (? IS NOT NULL AND id IN (SELECT item_id FROM item_posts WHERE post_id=?))`)
-    .bind(canonicalUrl, key, postId, postId).all<DedupeCandidate>();
+    .bind(canonicalUrl, key, key, key, postId, postId).all<DedupeCandidate>();
   return rows.results.length ? pickKeeper(rows.results).id : null;
 }
 
@@ -54,13 +58,42 @@ export async function mergeItems(db: D1Database, ids: string[]): Promise<{ kept:
   const keeper = pickKeeper(rows);
   const statements = buildMergeStatements(unique, rows, keeper, dedupeKey(keeper.canonical_url), Date.now());
   const results = await db.batch(statements.map(statement => db.prepare(statement.sql).bind(...statement.binds)));
-  const merged = results[results.length - 1]?.results.length ?? 0;
+  // D1 changes includes cascading deletes; the guarded batch deletes the whole group.
+  const deleted = statements.findIndex(statement => statement.sql.startsWith('DELETE FROM items'));
+  const merged = results[deleted]?.meta.changes ? unique.length - 1 : 0;
   return merged ? { kept: keeper.id, merged } : null;
 }
 
 // Cron-only: fill JS-computed keys for at most 100 rows, then merge at most 10
 // duplicate groups. Repeating converges; no AI or external requests are made.
 export async function dedupeSweep(db: D1Database): Promise<{ backfilled: number; merged: number }> {
+  // Inspect each short cycle from every member. A cycle with an active claim
+  // is left alone; otherwise dissolve one unjudged edge or fail it closed.
+  const cycles = await db.prepare(`WITH RECURSIVE chain(origin,id,depth,path) AS (
+    SELECT id,id,0,','||id||',' FROM items WHERE quote_pending=1 AND quote_target_id IS NOT NULL
+    UNION ALL
+    SELECT chain.origin,n.quote_target_id,chain.depth+1,chain.path||n.quote_target_id||','
+      FROM chain JOIN items n ON n.id=chain.id
+      WHERE chain.depth<10 AND n.quote_pending=1 AND n.quote_target_id IS NOT NULL
+        AND (n.quote_target_id=chain.origin OR instr(chain.path,','||n.quote_target_id||',')=0)
+  ), members AS MATERIALIZED (
+    SELECT origin FROM chain WHERE depth>0 AND id=origin
+  ), choices AS MATERIALIZED (
+    SELECT c.origin, MIN(CASE WHEN i.quote_judged=0 AND i.ai_claim_id IS NULL AND i.status IN ('pending','failed') AND i.processed_at IS NULL THEN i.id END) AS victim,
+      MAX(i.ai_claim_id IS NOT NULL OR i.status NOT IN ('pending','failed')) AS busy
+    FROM chain c JOIN members m ON m.origin=c.origin JOIN items i ON i.id=c.id
+    WHERE c.depth<10 GROUP BY c.origin
+  ), actions AS MATERIALIZED (
+    SELECT origin,victim,busy FROM choices ORDER BY origin LIMIT 100
+  )
+  UPDATE items SET
+    quote_target_id=CASE WHEN id IN (SELECT victim FROM actions WHERE busy=0) THEN NULL ELSE quote_target_id END,
+    quote_pending=CASE WHEN id IN (SELECT victim FROM actions WHERE busy=0) THEN 0 ELSE quote_pending END,
+    status=CASE WHEN id IN (SELECT origin FROM actions WHERE busy=0 AND victim IS NULL) THEN 'failed' ELSE status END,
+    error=CASE WHEN id IN (SELECT origin FROM actions WHERE busy=0 AND victim IS NULL) THEN 'quote_cycle' ELSE error END,
+    ai_retryable=CASE WHEN id IN (SELECT origin FROM actions WHERE busy=0 AND victim IS NULL) THEN 0 ELSE ai_retryable END
+  WHERE id IN (SELECT victim FROM actions WHERE busy=0 UNION SELECT origin FROM actions WHERE busy=0 AND victim IS NULL)`).run();
+  if (cycles.meta.changes) console.warn(`dedupe_sweep_quote_cycles: ${cycles.meta.changes}`);
   const missing = await db.prepare('SELECT id,canonical_url FROM items WHERE dedupe_key IS NULL ORDER BY rowid LIMIT ?')
     .bind(SWEEP_KEY_LIMIT).all<{ id: string; canonical_url: string }>();
   if (missing.results.length) {

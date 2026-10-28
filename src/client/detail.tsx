@@ -41,20 +41,23 @@ export function Detail({ id, back, navigate, changed, revision, lists, patched }
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
   const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
+  const openedAddenda = useRef<{ id: string; ids: Set<string> } | null>(null);
   const autoRead = useRef<AutoRead | null>(null), latest = useRef<Item | null>(null), mutations = useRef(changeClock()).current;
-  autoRead.current ??= autoReadOnce(itemId => api('/api/items/' + itemId + '/read', 'POST'));
+  autoRead.current ??= autoReadOnce((itemId, watermark) => api('/api/items/' + itemId + '/read', 'POST', { watermark }));
   latest.current = item;
   useEffect(() => {
     let cancelled = false; setLoading(true); setLoadError('');
     const startedAt = mutations.value;
     void api<Item>('/api/items/' + id).then(result => { if (cancelled) return;
       const merged = mergeItemResponse(result, latest.current, startedAt, mutations.value);
+      if (openedAddenda.current?.id !== merged.id) openedAddenda.current = { id: merged.id, ids: new Set(merged.addenda.filter(a => a.unread).map(a => a.id)) };
       latest.current = merged; setItem(merged); setLoading(false);
       patched({ id: merged.id, values: { read: merged.read_at !== null, favorite: merged.favorited_at !== null } });
-      if (autoRead.current!.firstLoad(merged.id, merged.read_at)) {
+      if (autoRead.current!.firstLoad(merged.id, merged.addenda.some(a => a.unread) ? null : merged.read_at, merged.addenda_watermark)) {
         mutations.commit();
         setItem(current => { const next = current?.id === merged.id ? { ...current, read_at: Date.now() } : current; latest.current = next; return next; });
-        patched({ id: merged.id, values: { read: true } });
+        patched({ id: merged.id, values: { read: true, has_unread_addenda: false }, pending: true });
+        void autoRead.current!.wait().then(() => patched({ id: merged.id, values: {}, pending: false }));
       }
     })
       .catch(error => {
@@ -125,6 +128,7 @@ export function Detail({ id, back, navigate, changed, revision, lists, patched }
           {item.status === 'processing' && <p class="note" role="status">{s.processing}</p>}
           {item.detail_summary ? <><h2>{s.points}</h2><ul class="points">{item.detail_summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul><h2>{s.summary}</h2><p class="summary-text">{item.detail_summary.summary}</p></>
             : !item.detail_summary && item.status !== 'processing' && item.fetch_status === 'done' && <><p class="muted summary-empty">{s.summaryPending}</p><p class="muted">{s.pendingHint}</p></>}
+          {item.addenda.length > 0 && <section><h2>{s.addendaTitle}</h2>{item.addenda.map(entry => <div class="quote" key={entry.id}><strong>{s.addendumSource(entry.author || domain(entry.source_url))} {openedAddenda.current?.ids.has(entry.id) && <span class="badge">{s.addendumNew}</span>}</strong><p>{entry.text}</p><a href={safeUrl(entry.source_url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a> <time class="muted" dateTime={new Date(entry.created_at).toISOString()}>{date(entry.created_at, true)}</time></div>)}</section>}
           {item.quoted_content.length > 0 && <><h2>{s.quotes}</h2>{item.quoted_content.map(quote => <blockquote class="quote" key={quote.post_id}><strong>{quote.author.name} (@{quote.author.screen_name})</strong><p>{quote.text}</p><a href={safeUrl(quote.url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a></blockquote>)}</>}
           {item.source_title && item.title_summary && <div class="source-title"><h2>{s.sourceTitle}</h2><p>{item.source_title}</p></div>}
           {item.content_text && <details class="original-text"><summary>{s.originalText}</summary><p>{item.content_text}</p></details>}

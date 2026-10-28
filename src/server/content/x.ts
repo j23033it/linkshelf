@@ -11,8 +11,8 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const imageUrls = (values: unknown[]) => [...new Set(values.map(string).filter(url => url.length <= 8192 && /^https:\/\//.test(url)))].slice(0, 100);
 interface Post {
   id: string; text: string; authorId: string; name: string; handle: string;
-  parentId: string; parentHandle: string; images: string[]; publishedAt: number | null;
-  quote: Quote | null; quoteMissing: boolean; replyMissing: boolean; truncated: boolean;
+  urls: string[]; parentId: string; parentHandle: string; images: string[]; publishedAt: number | null;
+  quote: Quote | null; quoteId: string; quoteMissing: boolean; replyMissing: boolean; truncated: boolean;
 }
 function timestamp(epoch: unknown, date: unknown) {
   const value = typeof epoch === 'number' ? epoch * 1000 : Date.parse(string(date));
@@ -33,10 +33,15 @@ function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includ
   const quoted = includeQuote ? parsePost(quoteValue, provider, false) : null;
   const parentId = id(reply.status ?? row.replyingToID ?? row.in_reply_to_status_id_str);
   return {
+    urls: [ ...list(object(row.raw_text).facets).map(v => object(v).expanded_url ?? object(v).replacement),
+      ...list(object(row.entities).urls).map(v => object(v).expanded_url),
+      ...list(object(row.raw_text).facets).map(v => object(v).url),
+      ...(text.match(/https?:\/\/[^\s<>"']+/g) ?? []) ].map(string).filter(Boolean),
     id: postId, text: decodeHTML(text.slice(0, MAX_TEXT_LENGTH + 1)).slice(0, MAX_TEXT_LENGTH),
     truncated: text.length > MAX_TEXT_LENGTH || !!quoted?.truncated, authorId: id(author.id ?? author.id_str), name: name.slice(0, 300), handle: handle.slice(0, 100),
     parentId, parentHandle: string(reply.screen_name ?? row.replyingTo ?? row.in_reply_to_screen_name),
     images: imageUrls(photos), publishedAt: timestamp(row.created_timestamp ?? row.date_epoch, row.created_at ?? row.date),
+    quoteId: id(object(quoteValue).id ?? object(quoteValue).tweetID ?? object(quoteValue).id_str),
     quote: quoted ? { post_id: quoted.id, url: `https://x.com/i/status/${quoted.id}`,
       author: { name: quoted.name, screen_name: quoted.handle }, text: quoted.text } : null,
     quoteMissing: includeQuote && !!quoteValue && !quoted,
@@ -160,7 +165,7 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       return [{ ...quote, text }];
     });
   return { sourceTitle: (first.text || `@${first.handle}`).slice(0, 150), author: `${first.name} (@${first.handle})`,
-    siteName: 'X', text: text.slice(0, MAX_TEXT_LENGTH), quotes, postIds: chain.map(post => post.id), threadPartial: partial,
+    siteName: 'X', text: text.slice(0, MAX_TEXT_LENGTH), quotes, quoteIds: chain.flatMap(post => post.quoteId ? [post.quoteId] : []), refUrls: chain.flatMap(post => post.urls), postIds: chain.map(post => post.id), threadPartial: partial,
     images: imageUrls(chain.flatMap(post => post.images)), publishedAt: first.publishedAt,
     warning: provider === 'syndication' ? 'syndication_may_truncate' : chain.some(post => post.quoteMissing) ? 'quote_unavailable' : null };
 }

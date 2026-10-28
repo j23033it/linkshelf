@@ -284,3 +284,6 @@ progress::-moz-progress-bar { background: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+
+.addendum-failure { padding: 0 12px 12px; color: var(--muted); font-size: 12px; }
+.addendum-failure p { margin: 4px 0 8px; }

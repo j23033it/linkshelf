@@ -51,6 +51,7 @@ export const mcpTools: Tool[] = [
       return { ...card(row), source_title: cut(row.source_title, 500), read_at: row.read_at, favorited_at: row.favorited_at,
         detail_summary: summary ? { points: (summary.points ?? []).slice(0, 5).map(v => cut(v, 300)), summary: cut(summary.summary, 3000) } : null,
         lists: (row.lists as { id: string; name: string }[]).slice(0, 100).map(l => ({ id: l.id, name: cut(l.name, 100) })),
+        addenda: (row.addenda as { text: string; source_url: string; author: string | null; created_at: number }[]).map(({ text, source_url, author, created_at }) => ({ text, source_url, author, created_at })),
         content_text: row.content_text ?? '', body_truncated: Number(row.body_length ?? 0) > limit };
     }),
   tool('lists_list', 'List bookmark lists with item counts. Cursor pages contain at most 20 lists.', page, [],

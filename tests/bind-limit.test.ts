@@ -34,8 +34,29 @@ it('keeps all builders within the bind limit at their maximum inputs', async () 
   const rows: MergeItemRow[] = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, status: 'pending', created_at: i,
     canonical_url: `https://example.com/${i}`, favorited_at: null, read_at: null, tags_manual: 0, lists_manual: 0,
     ai_claim_id: null, fetch_status: 'done', error: null }));
-  assertBindLimit(buildMergeStatements(rows.map(row => row.id), rows, rows[0], 'key', 0));
+  const mergePlan = buildMergeStatements(rows.map(row => row.id), rows, rows[0], 'key', 0);
+  assertBindLimit(mergePlan);
+  expect(Math.max(...mergePlan.map(s => s.binds.length))).toBe(17);
   const counting = countingDb(env.DB);
   await resolveTagNames(counting.db, tags.map(t => t.name));
   expect(counting.state.maxBinds).toBeLessThanOrEqual(100);
+});
+it('uses at most seven binds for guarded absorption at maximum reference counts', async () => {
+  const { applyAddendum } = await import('../src/server/ai/process');
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,dedupe_key) VALUES('t','https://e.test/t','https://e.test/t','web','web',1,'done','t')`).run();
+  await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,dedupe_key,quote_target_id,ai_claim_id) VALUES('n','https://e.test/n','https://e.test/n','web','web',2,'processing','n','t','claim')`).run();
+  const counting = countingDb(env.DB);
+  expect(await applyAddendum(counting.db,'n','t','claim',{new_info:false,addendum:''})).toBe('done');
+  expect(counting.state.maxBinds).toBe(7);
+});
+
+it('keeps detail and maximum-search list binds bounded with 100 addenda', async () => {
+  const { detail, listItems } = await import('../src/server/library');
+  await env.DB.prepare("INSERT INTO items(id,url,canonical_url,kind,source,created_at) VALUES('a','https://e.test/a','https://e.test/a','web','web',1)").run();
+  await env.DB.batch(Array.from({length:100},(_,i)=>env.DB.prepare('INSERT INTO item_addenda(id,item_id,source_url,text,created_at) VALUES(?,?,?,?,?)').bind(`a${i}`,'a','https://e.test','text',i)));
+  const count = countingDb(env.DB);
+  await detail(count.db,'a',8000);
+  await listItems(count.db,{q:Array(12).fill('a').join(' '),tag:'t',list:'l',cursor:btoa(JSON.stringify([1,'a']))});
+  expect(count.state.maxBinds).toBe(76);
+  expect(count.state.queries).toBe(3);
 });

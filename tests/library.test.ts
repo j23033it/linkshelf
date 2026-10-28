@@ -7,6 +7,7 @@ import { SESSION_COOKIE, SESSION_LIFETIME } from '../src/server/auth/session';
 import { mockQueue } from './queue-mock';
 import { collectExport, type ExportPage } from '../src/client/export';
 import { saveSummary } from '../src/server/ai/process';
+import { countingDb } from './counting-db';
 
 const origin = 'http://localhost:5173', jobs = mockQueue();
 let cookie: string;
@@ -16,11 +17,11 @@ beforeEach(async () => {
     .bind('session', await sha256(token), now, now, now + SESSION_LIFETIME).run();
   cookie = `${SESSION_COOKIE}=${token}`;
 });
-async function request(path: string, method = 'GET', body?: unknown, authenticated = true, requestOrigin = origin, observedQueries?: string[]) {
+async function request(path: string, method = 'GET', body?: unknown, authenticated = true, requestOrigin = origin, observedQueries?: string[], suppliedDb?: D1Database) {
   const db = observedQueries ? new Proxy(env.DB, { get(target, property) {
     if (property === 'prepare') return (sql: string) => { observedQueries.push(sql); return target.prepare(sql); };
     const value = Reflect.get(target, property, target); return typeof value === 'function' ? value.bind(target) : value;
-  } }) : env.DB;
+  } }) : suppliedDb ?? env.DB;
   return app.request(origin + '/api' + path, { method, headers: { ...(authenticated ? { Cookie: cookie } : {}), Origin: requestOrigin, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body) }, { ...env, DB: db, JOBS: jobs, APP_ORIGIN: origin }, createExecutionContext());
 }
@@ -230,4 +231,94 @@ describe('library APIs', () => {
     }
     expect(jobs.send).not.toHaveBeenCalled();
   });
+});
+
+it('returns ordered addenda and clears only their unread state on read', async () => {
+  await insert('a'); await insert('b');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,author,created_at,read_at) VALUES('later','a','<script>x</script>','https://example.com/2','A',2,NULL),('first','a','first','https://example.com/1',NULL,1,42)").run();
+  expect(await (await request('/items/a')).json()).toMatchObject({addenda:[{id:'first',unread:false},{id:'later',text:'<script>x</script>',unread:true}]});
+  expect((await page()).items).toEqual(expect.arrayContaining([expect.objectContaining({id:'a',has_unread_addenda:true}), expect.objectContaining({id:'b',has_unread_addenda:false})]));
+  const detail = await (await request('/items/a')).json() as {addenda_watermark: unknown};
+  expect((await request('/items/a/read','POST', {watermark: detail.addenda_watermark})).status).toBe(200);
+  expect(await (await request('/items/a')).json()).toMatchObject({addenda:[{id:'first',unread:false},{id:'later',unread:false}]});
+  expect((await page()).items).toEqual(expect.arrayContaining([expect.objectContaining({id:'a',has_unread_addenda:false})]));
+  await request('/items/a/read','DELETE');
+  expect(await (await request('/items/a')).json()).toMatchObject({read_at:null,addenda:[{unread:false},{unread:false}]});
+  expect((await request('/items/missing/read','POST')).status).toBe(404);
+});
+
+it('marks all previously displayed addenda and leaves later arrivals unread', async () => {
+  await insert('a');
+  await env.DB.batch(Array.from({length: 102}, (_, i) => env.DB.prepare('INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES(?,?,?,?,?)').bind(`a${String(i).padStart(3,'0')}`,'a','text','https://example.com',i)));
+  const data = await (await request('/items/a')).json() as {addenda: {id:string}[]; addenda_watermark: unknown};
+  expect(data.addenda).toHaveLength(102); expect(data.addenda[0].id).toBe('a000');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('new','a','text','https://example.com',103),('a050extra','a','text','https://example.com',50)").run();
+  expect((await request('/items/a/read','POST',{watermark:data.addenda_watermark})).status).toBe(200);
+  expect((await env.DB.prepare("SELECT id FROM item_addenda WHERE read_at IS NULL ORDER BY id").all()).results).toEqual([{id:'a050extra'},{id:'new'}]);
+  await request('/items/a/read','POST');
+  expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM item_addenda WHERE read_at IS NULL').first('n')).toBe(2);
+  expect((await request('/items/a/read','POST',{watermark:{from:[0,'a'],to:['bad','b']}})).status).toBe(400);
+});
+
+
+it('exports all addenda for each paginated item', async () => {
+  await insert('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,author,created_at) VALUES('x','a','extra','https://e.test','author',1)").run();
+  const data = await (await request('/export')).json() as {items: {id:string; addenda:unknown[]}[]};
+  expect(data.items.find(i => i.id === 'a')?.addenda).toMatchObject([{text:'extra',source_url:'https://e.test',author:'author',created_at:1}]);
+});
+it('searches long and short terms in addenda', async () => {
+  await insert('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('x','a','zebracorn 猫犬','https://e.test',1)").run();
+  for (const q of ['zebracorn','猫犬','zebracorn 猫犬']) expect((await page('/items?q='+encodeURIComponent(q))).items.map(i=>i.id)).toEqual(['a']);
+});
+it('keeps an item unread if an addendum arrives after its displayed watermark', async () => {
+  await insert('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('old','a','old','https://e.test',1)").run();
+  const data = await (await request('/items/a')).json() as {addenda_watermark:unknown};
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('new','a','new','https://e.test',2)").run();
+  expect((await request('/items/a/read','POST',{watermark:data.addenda_watermark})).status).toBe(200);
+  expect((await page('/items?filter=unread')).items.map(i=>i.id)).toContain('a');
+  expect((await env.DB.prepare("SELECT id FROM item_addenda WHERE read_at IS NULL").all()).results).toEqual([{id:'new'}]);
+});
+
+it('search index follows addendum edits, moves and deletion', async () => {
+  await insert('a'); await insert('b');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('x','a','uniqueword','https://e.test',1)").run();
+  expect((await page('/items?q=uniqueword')).items.map(i=>i.id)).toEqual(['a']);
+  await env.DB.prepare("UPDATE item_addenda SET item_id='b', text='differentword' WHERE id='x'").run();
+  expect((await page('/items?q=uniqueword')).items).toEqual([]);
+  expect((await page('/items?q=differentword')).items.map(i=>i.id)).toEqual(['b']);
+  await env.DB.prepare("DELETE FROM item_addenda WHERE id='x'").run();
+  expect((await page('/items?q=differentword')).items).toEqual([]);
+});
+
+it('exports every addendum across item pages within the D1 budget', async () => {
+  await env.DB.prepare(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<201)
+    INSERT INTO items(id,url,canonical_url,kind,source,created_at) SELECT 'i'||x,'https://e.test/'||x,'https://e.test/'||x,'web','web',x FROM n`).run();
+  await env.DB.batch(Array.from({length:101},(_,i)=>env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES(?,'i1','extra','https://e.test',?)").bind('a'+i,i)));
+  const count=countingDb(env.DB);
+  const first=await (await request('/export','GET',undefined,true,origin,undefined,count.db)).json() as {items:{id:string;addenda:unknown[]}[];next_cursor:string};
+  expect(first.items).toHaveLength(200); expect(first.items.find(i=>i.id==='i1')?.addenda).toHaveLength(101);
+  const second=await (await request('/export?cursor='+encodeURIComponent(first.next_cursor),'GET',undefined,true,origin,undefined,count.db)).json() as {items:unknown[]};
+  expect(second.items).toHaveLength(1); expect(count.state.queries).toBe(5); expect(count.state.maxBinds).toBe(2);
+});
+
+it('keeps watermark reads within the D1 budget', async () => {
+  await insert('a');
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('x','a','extra','https://e.test',1)").run();
+  const data=await (await request('/items/a')).json() as {addenda_watermark:unknown};
+  const count=countingDb(env.DB);
+  expect((await request('/items/a/read','POST',{watermark:data.addenda_watermark},true,origin,undefined,count.db)).status).toBe(200);
+  expect(count.state.queries).toBe(2); expect(count.state.maxBinds).toBe(7);
+});
+
+
+it('reads all 100 addenda and clears unread', async () => {
+  await insert('a');
+  await env.DB.batch(Array.from({length:100},(_,i)=>env.DB.prepare('INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES(?,?,?,?,?)').bind(`a${i}`,'a','text','https://e.test',i)));
+  const data=await (await request('/items/a')).json() as {addenda:{id:string}[]; addenda_watermark:unknown};
+  expect(data.addenda).toHaveLength(100); expect(data.addenda[0].id).toBe('a0'); expect(data.addenda[99].id).toBe('a99');
+  expect((await request('/items/a/read','POST',{watermark:data.addenda_watermark})).status).toBe(200);
+  expect((await page()).items.find(i=>i.id==='a')).toMatchObject({read:true,has_unread_addenda:false});
 });
