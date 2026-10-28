@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './types';
+import { insertItemTagsSql, insertTagsSql, tagIntents } from './tags';
+import { applyTagSuggestions, suggestTags } from './tag-suggestions';
 
 export const libraryRoutes = new Hono<AppEnv>();
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -108,22 +110,27 @@ libraryRoutes.put('/items/:id/classification', async c => {
   if (!await db.prepare('SELECT id FROM items WHERE id=?').bind(id).first()) return c.json({ error: 'not_found' }, 404);
   const names = [...new Set((body.tags as string[]).map(v => v.normalize('NFKC').trim()))];
   if (names.some(v => !v || [...v].length > 64)) return c.json({ error: 'invalid_classification' }, 400);
+  const intents = tagIntents(names), tags = JSON.stringify(intents);
   const listIds = [...new Set(body.list_ids as string[])];
   const found = await db.prepare('SELECT COUNT(*) AS n FROM lists WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(listIds)).first<{ n: number }>();
   if (found?.n !== listIds.length) return c.json({ error: 'invalid_classification' }, 400);
   // A batch is a transaction. AI saveSummary checks the manual flags inside its
   // own transaction, so whichever runs first, this complete manual edit wins.
+  // Tag creation and assignment share the batch, and keys resolve in SQL, so a
+  // concurrent merge can only turn a key into an alias.
+  const guard = 'EXISTS(SELECT 1 FROM items WHERE id=?)';
   await db.batch([
     db.prepare('UPDATE items SET tags_manual=1,lists_manual=1 WHERE id=?').bind(id),
-    db.prepare(`INSERT INTO tags(id,name) SELECT json_extract(value,'$.id'),json_extract(value,'$.name') FROM json_each(?) WHERE true ON CONFLICT(name) DO NOTHING`)
-      .bind(JSON.stringify(names.map(name => ({ id: crypto.randomUUID(), name })))),
     db.prepare('DELETE FROM item_tags WHERE item_id=?').bind(id),
-    db.prepare(`INSERT INTO item_tags(item_id,tag_id) SELECT ?,id FROM tags WHERE name IN (SELECT value FROM json_each(?))`).bind(id, JSON.stringify(names)),
+    db.prepare(insertTagsSql(guard)).bind(tags, id),
+    db.prepare(insertItemTagsSql(guard, null)).bind(id, tags, id),
     db.prepare('DELETE FROM list_items WHERE item_id=?').bind(id),
     db.prepare(`INSERT INTO list_items(list_id,item_id,added_by,added_at) SELECT value,?,'user',? FROM json_each(?)`).bind(id, Date.now(), JSON.stringify(listIds)),
   ]);
   return c.json({ ok: true });
 });
+libraryRoutes.post('/tags/suggestions', suggestTags);
+libraryRoutes.post('/tags/apply', applyTagSuggestions);
 libraryRoutes.get('/tags', async c => {
   const order = c.req.query('sort') === 'name' ? 't.name COLLATE NOCASE' : 'count DESC,t.name COLLATE NOCASE';
   return c.json((await c.env.DB.prepare(`SELECT t.id,t.name,COUNT(it.item_id) AS count FROM tags t JOIN item_tags it ON it.tag_id=t.id GROUP BY t.id ORDER BY ${order}`).all()).results);

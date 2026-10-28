@@ -67,9 +67,9 @@ export const mcpTools: Tool[] = [
     { list_id: id, item_ids: itemIds, dry_run: dry }, ['list_id', 'item_ids'], (env, a) => changeMembership(env.DB, a.list_id as string, a.item_ids as string[], true, a.dry_run !== false), false, true),
   tool('tags_list', 'List tags and item counts. Cursor pages contain at most 20 tags.', page, [],
     (env, a) => metadataPage(env.DB, 'tags', a.cursor as string | undefined, a.limit as number | undefined)),
-  tool('tags_rename', 'IRREVERSIBLE: rename a tag; an existing destination name MERGES both tags and deduplicates assignments. NFKC-normalized names. Preview counts and merging by default; only dry_run=false executes.',
+  tool('tags_rename', 'IRREVERSIBLE: rename a tag; an existing destination name or alias MERGES both tags and deduplicates assignments. The old key is kept as an alias and manual tag flags are not changed. NFKC-normalized names. Preview counts and merging by default; only dry_run=false executes.',
     { id, name: str(64), dry_run: dry }, ['id', 'name'], (env, a) => renameTag(env.DB, a.id as string, a.name as string, a.dry_run !== false), false, true),
-  tool('tags_merge', 'IRREVERSIBLE: merge a source tag into an EXISTING destination tag name, deduplicating assignments and deleting the source tag. Preview affected counts by default; only dry_run=false executes.',
+  tool('tags_merge', 'IRREVERSIBLE: merge a source tag into an EXISTING destination tag name or alias, deduplicating assignments and deleting the source tag. The source key becomes an alias of the destination; manual tag flags are not changed. Preview affected counts by default; only dry_run=false executes.',
     { id, target_name: str(64), dry_run: dry }, ['id', 'target_name'], (env, a) => renameTag(env.DB, a.id as string, a.target_name as string, a.dry_run !== false, true), false, true),
   tool('items_resummarize', 'Request ONE bookmark resummary via the existing queue; never calls AI directly. May incur AI cost later, subject to daily/cost limits and the stop switch. Pending/retrying work is not duplicated. Paused AI returns ai_paused.',
     { id }, ['id'], async (env, a) => {

@@ -234,7 +234,9 @@ describe('MCP bookmark tools', () => {
     expect((await call('tags_merge', { id: 'one', target_name: 'Two', dry_run: false })).isError).toBe(false);
     expect(await env.DB.prepare("SELECT id FROM tags WHERE id='one'").first()).toBeNull();
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM item_tags WHERE tag_id='two'").first<{ n: number }>())!.n).toBe(2);
-    expect((await env.DB.prepare("SELECT tags_manual FROM items WHERE id='b'").first<{ tags_manual: number }>())!.tags_manual).toBe(1);
+    expect((await env.DB.prepare("SELECT tags_manual FROM items WHERE id='b'").first<{ tags_manual: number }>())!.tags_manual).toBe(0);
+    expect((await env.DB.prepare("SELECT alias_key,tag_id FROM tag_aliases ORDER BY alias_key").all()).results)
+      .toEqual([{ alias_key: 'new', tag_id: 'two' }, { alias_key: 'one', tag_id: 'two' }]);
     expect((await call('tags_merge', { id: 'two', target_name: 'Missing' })).data.error).toBe('target_not_found');
     expect((await call('tags_rename', { id: 'missing', name: 'x' })).isError).toBe(true);
     expect((await call('tags_rename', { id: 'two', name: '   ' })).isError).toBe(true);

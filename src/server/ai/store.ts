@@ -10,7 +10,7 @@ export type Settings = {
   ai_config_version: number; ai_429_streak: number;
   ai_fallback_provider: Provider | null; ai_fallback_model: string | null;
   ai_fallback_api_key_encrypted: string | null; ai_fallback_api_key_last4: string | null;
-  ai_primary_cooldown_until: number; migration_exempt_reserved_cost: number;
+  ai_primary_cooldown_until: number; migration_exempt_reserved_cost: number; tag_suggested_at: number;
 };
 export type ServiceSlot = 'primary' | 'fallback';
 export function serviceConfig(settings: Settings, slot: ServiceSlot) {
@@ -30,7 +30,7 @@ export async function modelPrice(db: D1Database, provider: Provider, model: stri
 }
 export type Reservation = {
   id: string; operationId: string; itemId: string | null; provider: Provider; model: string;
-  input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test'; continuation?: boolean;
+  input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test' | 'tag_suggest'; continuation?: boolean;
   slot?: ServiceSlot;
   accounting?: 'google_free_tier';
 };
@@ -43,7 +43,7 @@ const candidate = `WITH candidate AS (
     (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=1))
   ) THEN 1 ELSE 0 END AS exempt
   FROM settings s WHERE id=1 AND ai_config_version=?11 AND (
-    ?12='test' OR EXISTS(SELECT 1 FROM items i WHERE i.id=?2 AND fetch_status='done' AND length(trim(content_text))>0
+    ?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items i WHERE i.id=?2 AND fetch_status='done' AND length(trim(content_text))>0
       AND NOT ${AI_BLOCKED_BY_DEDUPE('i')}
       AND ((?13=0 AND status IN ('pending','failed') AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL)
         OR (?13=1 AND status='processing' AND ai_claim_id=?3)))
@@ -65,7 +65,7 @@ const testsFit = `(?12!='test' OR (daily_limit>0
   AND (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-3600000)<20))`;
 // An operation that first used an exemption must acquire a daily slot before
 // its first ordinary call; an already counted operation keeps that slot.
-const dailyFits = `(candidate.exempt=1 OR ?12='test' OR daily.n<daily_limit
+const dailyFits = `(candidate.exempt=1 OR ?12<>'summary' OR daily.n<daily_limit
   OR EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=0))`;
 const slotFits = `(?12='test' OR ?13=1 OR ?14!='primary' OR ai_primary_cooldown_until<=?9
   OR ai_fallback_provider IS NULL OR ai_fallback_model IS NULL OR ai_fallback_api_key_encrypted IS NULL)`;
@@ -81,7 +81,7 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
     WHERE (ai_paused=0 OR (candidate.exempt=1 AND COALESCE(ai_pause_reason,'cost_limit')='cost_limit'))
       AND (candidate.exempt=1 OR (${costsFit}))
       AND ${testsFit}
-      AND (?12='test' OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND ai_call_count<${MAX_AI_CALLS_PER_ITEM}))
+      AND (?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND ai_call_count<${MAX_AI_CALLS_PER_ITEM}))
       AND ${slotFits}
       AND (?12='test' OR (SELECT COUNT(*) FROM ai_usage WHERE operation_id=?3)<3)
       AND ${dailyFits}`);

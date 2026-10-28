@@ -52,6 +52,10 @@ export function useRead() {
 }
 export type TagRef = { id: string; name: string };
 export type Tag = TagRef & { count: number };
+export type TagSuggestion = {
+  merges: { target: { id: string | null; name: string; count: number }; sources: Tag[] }[];
+  renames: { from: Tag; to: string }[];
+};
 export type ListRef = { id: string; name: string; icon: string; added_by?: 'ai' | 'user' };
 export type List = ListRef & { description: string; count: number };
 export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | null; source_title: string | null; author: string | null;

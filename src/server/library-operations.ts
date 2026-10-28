@@ -1,4 +1,5 @@
 import { deleteList, LibraryError } from './library';
+import { findTagByName, mergeTags, renameTagName } from './tags';
 
 export async function metadataPage(db: D1Database, kind: 'tags' | 'lists', cursor: string | undefined, limit = 20) {
   let after = '';
@@ -47,19 +48,19 @@ export async function changeMembership(db: D1Database, id: string, itemIds: stri
 export async function renameTag(db: D1Database, id: string, name: string, dryRun: boolean, mergeOnly = false) {
   name = name.normalize('NFKC').trim();
   if (!name || [...name].length > 64) throw new LibraryError('invalid_tag');
-  const source = await db.prepare('SELECT id,name,(SELECT COUNT(*) FROM item_tags WHERE tag_id=tags.id) AS count FROM tags WHERE id=?')
-    .bind(id).first<{ id: string; name: string; count: number }>();
+  const source = await db.prepare(`SELECT id,name,name_key,
+    (SELECT COUNT(*) FROM item_tags WHERE tag_id=tags.id) AS count FROM tags WHERE id=?`)
+    .bind(id).first<{ id: string; name: string; name_key: string | null; count: number }>();
   if (!source) throw new LibraryError('not_found', 404);
-  const target = await db.prepare('SELECT id FROM tags WHERE name=?').bind(name).first<{ id: string }>();
-  if (mergeOnly && !target) throw new LibraryError('target_not_found', 404);
+  const target = await findTagByName(db, name);
+  if (mergeOnly && (!target || target.id === id)) throw new LibraryError('target_not_found', 404);
   const merging = !!target && target.id !== id;
-  if (!dryRun && source.name !== name) await db.batch([
-    db.prepare('UPDATE items SET tags_manual=1 WHERE id IN (SELECT item_id FROM item_tags WHERE tag_id=?)').bind(id),
-    // Resolve the destination inside the transaction, including a destination
-    // created since preview. Shared assignments deduplicate via the PK.
-    db.prepare('UPDATE tags SET name=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM tags WHERE name=?)').bind(name, id, name),
-    db.prepare(`INSERT OR IGNORE INTO item_tags(item_id,tag_id) SELECT it.item_id,t.id FROM item_tags it JOIN tags t ON t.name=? WHERE it.tag_id=?`).bind(name, id),
-    db.prepare('DELETE FROM tags WHERE id=? AND id<>(SELECT id FROM tags WHERE name=?)').bind(id, name),
-  ]);
-  return { dry_run: dryRun, affected_items: source.count, merging, source_tag_id: id, target_name: name };
+  if (!dryRun) {
+    // A concurrent merge can invalidate the plan between the read and the
+    // batch; report it instead of pretending the requested change happened.
+    const applied = merging ? await mergeTags(db, source, target!) : await renameTagName(db, source, name);
+    if (!applied) throw new LibraryError('tag_changed', 409);
+  }
+  return { dry_run: dryRun, affected_items: source.count, merging, source_tag_id: id,
+    target_name: merging ? target!.name : name };
 }

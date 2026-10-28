@@ -218,7 +218,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
   it('persists summaries/tags and replaces only AI list assignments, preserving manual membership', async () => {
     const id = await item();
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO tags VALUES('existing','技術')`),
+      env.DB.prepare(`INSERT INTO tags(id,name) VALUES('existing','技術')`),
       env.DB.prepare(`INSERT INTO lists(id,name,description,created_at) VALUES('user','手動','利用者が指定',0),('old','古い','古い分類',0),('new','開発','技術記事',0)`),
       env.DB.prepare(`INSERT INTO list_items VALUES('user',?,'user',0),('old',?,'ai',0)`).bind(id, id),
     ]);
@@ -280,7 +280,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
   });
   it('preserves imported tags through a failed first operation and a paid automatic retry, then replaces them on resummary', async () => {
     const id = await item(undefined, 'karakeep');
-    await env.DB.batch([env.DB.prepare(`INSERT INTO tags VALUES('migrated','移行タグ')`),
+    await env.DB.batch([env.DB.prepare(`INSERT INTO tags(id,name) VALUES('migrated','移行タグ')`),
       env.DB.prepare(`INSERT INTO item_tags VALUES(?,'migrated')`).bind(id)]);
     const calls = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 503 }))
       .mockImplementation(async () => completion());
@@ -296,7 +296,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
   });
   it('keeps manually corrected imported tags authoritative before and after the first successful summary', async () => {
     const id = await item(undefined, 'karakeep');
-    await env.DB.batch([env.DB.prepare(`INSERT INTO tags VALUES('manual','Manual fixture tag')`),
+    await env.DB.batch([env.DB.prepare(`INSERT INTO tags(id,name) VALUES('manual','Manual fixture tag')`),
       env.DB.prepare(`INSERT INTO item_tags VALUES(?,'manual')`).bind(id)]);
     const calls = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 503 }))
       .mockImplementation(async () => completion());

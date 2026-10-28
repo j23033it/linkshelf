@@ -20,15 +20,16 @@ export function gatewayReady(env: Bindings) {
   return !!env.CF_AIG_TOKEN && !!env.CF_ACCOUNT_ID && !!env.AI_GATEWAY_ID
     && !env.CF_ACCOUNT_ID.startsWith('REPLACE_') && !env.AI_GATEWAY_ID.startsWith('REPLACE_');
 }
-export function requestBody(provider: Provider, model: string, messages: Message[], maxTokens: number, test = false) {
-  const schema = test ? { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } } : SUMMARY_SCHEMA;
+export function requestBody(provider: Provider, model: string, messages: Message[], maxTokens: number, test = false,
+  schema: object = test ? { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } } : SUMMARY_SCHEMA,
+  schemaName = test ? 'connection_test' : 'bookmark_summary') {
   return { model, messages, stream: false,
     ...(provider === 'google' ? googleThinking(model) : {}),
     ...(provider === 'deepseek' ? { thinking: { type: 'disabled' } } : {}),
     ...(provider === 'engy' ? { chat_template_kwargs: { thinking: false } } : {}),
     ...(provider === 'openai' ? { max_completion_tokens: maxTokens, ...(model.startsWith('gpt-6') ? { reasoning_effort: 'none' } : {}) } : { max_tokens: maxTokens }),
     response_format: provider === 'deepseek' || provider === 'engy' ? { type: 'json_object' }
-      : { type: 'json_schema', json_schema: { name: test ? 'connection_test' : 'bookmark_summary', schema, strict: true } },
+      : { type: 'json_schema', json_schema: { name: schemaName, schema, strict: true } },
   };
 }
 function googleThinking(model: string) {

@@ -106,6 +106,8 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
 
 export async function runScheduled(env: Bindings): Promise<void> {
   // Merge first so duplicates already saved are not sent to AI in this sweep.
+  // Existing tag keys and duplicate groups are cleaned once at deploy time by
+  // migration/cleanup-existing.ts; dedupeSweep remains only as a safety net.
   await dedupeSweep(env.DB);
   await requeuePending(env);
 }

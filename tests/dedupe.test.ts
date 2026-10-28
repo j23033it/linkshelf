@@ -2,7 +2,8 @@ import { env } from 'cloudflare:workers';
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/server';
-import { dedupeSweep, mergeItems, pickKeeper } from '../src/server/dedupe';
+import { aiBlockedByDedupe, dedupeSweep, mergeItems, pickKeeper } from '../src/server/dedupe';
+import { mergeGroupIds } from '../src/shared/merge';
 import { consumeJobs, requeuePending, runScheduled } from '../src/server/jobs';
 import { processItem, saveSummary } from '../src/server/ai/process';
 import { getSettings, reserveUsage } from '../src/server/ai/store';
@@ -305,7 +306,43 @@ describe('mergeItems', () => {
   });
 });
 
+it('unions 10000 linked members in linear time', () => {
+  const groups = Array.from({ length: 9999 }, (_, i) => [String(i), String(i + 1)]);
+  const start = performance.now();
+  expect(mergeGroupIds(groups)[0]).toHaveLength(10000);
+  expect(performance.now() - start).toBeLessThan(50);
+});
+
 describe('dedupeSweep', () => {
+  it('skips a 60-item component and keeps it blocked from AI', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 60; i++) await item('large' + i, `https://example.com/${i}`, { dedupe: 'same', fetchStatus: 'done' });
+    expect(await dedupeSweep(env.DB)).toEqual({ backfilled: 0, merged: 0 });
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM items').first('n')).toBe(60);
+    expect(await aiBlockedByDedupe(env.DB, 'large0')).toBe(true);
+    expect(warn).toHaveBeenCalledWith('dedupe_sweep_too_large: 1');
+    warn.mockRestore();
+  });
+  it('merges an independent pair while an oversized group remains blocked', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 51; i++) await item('large' + i, `https://example.com/large${i}`, { dedupe: 'same', fetchStatus: 'done' });
+    await item('pair1', 'https://example.com/pair1', { dedupe: 'pair', fetchStatus: 'done' });
+    await item('pair2', 'https://example.com/pair2', { dedupe: 'pair', fetchStatus: 'done' });
+    expect(await dedupeSweep(env.DB)).toEqual({ backfilled: 0, merged: 1 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE dedupe_key='same'").first('n')).toBe(51);
+    expect(await aiBlockedByDedupe(env.DB, 'large0')).toBe(true);
+  });
+  it('blocks groups indirectly connected to an oversized relation', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 51; i++) await item('large' + i, `https://example.com/large${i}`, { dedupe: 'large', fetchStatus: 'done' });
+    await item('bridge', 'https://example.com/bridge', { dedupe: 'bridge', fetchStatus: 'done' });
+    await item('end', 'https://example.com/end', { dedupe: 'bridge', fetchStatus: 'done' });
+    await env.DB.prepare("INSERT INTO item_posts(post_id,item_id) VALUES('link','large0'),('link','bridge')").run();
+    await item('pair1', 'https://example.com/pair1', { dedupe: 'pair', fetchStatus: 'done' });
+    await item('pair2', 'https://example.com/pair2', { dedupe: 'pair', fetchStatus: 'done' });
+    expect((await dedupeSweep(env.DB)).merged).toBe(1);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE dedupe_key='bridge'").first('n')).toBe(2);
+  });
   beforeEach(() => { jobs.send.mockClear(); jobs.sendBatch.mockClear(); });
   afterEach(() => vi.restoreAllMocks());
   it('never sends keyless duplicates to AI until the sweep fills dedupe_key and merges them', async () => {
@@ -370,6 +407,18 @@ describe('dedupeSweep', () => {
     // The 11th pair is merged next, and its survivor is then eligible.
     await runScheduled(bindings);
     expect(jobs.sendBatch).toHaveBeenLastCalledWith([{ body: { type: 'ai', itemId: 'g10a' } }]);
+  });
+  it('merges overlapping key and post relations as one component in a single sweep', async () => {
+    await item('a', 'https://example.com/a', { created: 1, status: 'done', fetchStatus: 'done', dedupe: 'web:shared' });
+    await item('b', 'https://example.com/b', { created: 2, dedupe: 'web:shared' });
+    await item('c', 'https://example.com/c', { created: 3, dedupe: 'web:c' });
+    await env.DB.prepare("INSERT INTO item_posts(post_id,item_id) VALUES('p','b'),('p','c')").run();
+    expect(await dedupeSweep(env.DB)).toEqual({ backfilled: 0, merged: 1 });
+    expect(await ids()).toEqual(['a']);
+    expect((await env.DB.prepare('SELECT post_id,item_id FROM item_posts').all()).results)
+      .toEqual([{ post_id: 'p', item_id: 'a' }]);
+    expect((await env.DB.prepare('SELECT id,target_id FROM item_redirects ORDER BY id').all()).results)
+      .toEqual([{ id: 'b', target_id: 'a' }, { id: 'c', target_id: 'a' }]);
   });
   it('merges items sharing a thread post ID', async () => {
     await item('pa', 'https://x.com/i/status/10', { kind: 'x', created: 1 });
@@ -442,4 +491,37 @@ describe('dedupe migration and merged detail', () => {
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: 'not_found' });
   });
+});
+
+it('does not starve an independent pair behind a 61-item hub component', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await item('hub', 'https://example.com/hub', { dedupe: 'hub', fetchStatus: 'done' });
+  for (let g = 0; g < 10; g++) {
+    await env.DB.prepare('INSERT INTO item_posts(post_id,item_id) VALUES(?,?)').bind(`a${g}`, 'hub').run();
+    for (let i = 0; i < 6; i++) {
+      const id = `h${g}-${i}`;
+      await item(id, `https://example.com/${id}`, { dedupe: id, fetchStatus: 'done' });
+      await env.DB.prepare('INSERT INTO item_posts(post_id,item_id) VALUES(?,?)').bind(`a${g}`, id).run();
+    }
+  }
+  for (const id of ['pair1', 'pair2']) {
+    await item(id, `https://example.com/${id}`, { dedupe: id, fetchStatus: 'done' });
+    await env.DB.prepare('INSERT INTO item_posts(post_id,item_id) VALUES(?,?)').bind('zpair', id).run();
+  }
+  expect((await dedupeSweep(env.DB)).merged).toBe(1);
+  expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM items').first('n')).toBe(62);
+  expect(await aiBlockedByDedupe(env.DB, 'hub')).toBe(true);
+  vi.restoreAllMocks();
+});
+
+it('fails closed when the relation safety limit is reached', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await env.DB.prepare(`WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<3999)
+    INSERT INTO items(id,url,canonical_url,kind,source,created_at,dedupe_key)
+    SELECT printf('r%d',x),printf('https://example.com/%d',x),printf('https://example.com/%d',x),
+      'web','web',x,printf('k%d',x/2) FROM n`).run();
+  expect((await dedupeSweep(env.DB)).merged).toBe(0);
+  expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM items').first('n')).toBe(4000);
+  expect(warn).toHaveBeenCalledWith('dedupe_sweep_relation_limit: 2000');
+  vi.restoreAllMocks();
 });

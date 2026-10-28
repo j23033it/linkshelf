@@ -1,3 +1,5 @@
+import { tagKey } from '../../shared/tag';
+
 export const PROVIDERS = ['openai', 'google', 'deepseek', 'engy'] as const;
 export type Provider = typeof PROVIDERS[number];
 export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cache_write_per_mtok: number; output_per_mtok: number;
@@ -38,7 +40,7 @@ export class AiError extends Error {
   constructor(code: string, readonly unknownUsagePaths: string[] = []) { super(code); }
 }
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider);
-export type Tag = { id: string; name: string };
+export type Tag = { id: string; name: string; aliases?: string[] };
 export type List = { id: string; name: string; description: string };
 export type Summary = { title: string; points: string[]; summary: string; tags: string[]; list_ids: string[] };
 export const SUMMARY_SCHEMA = {
@@ -48,8 +50,16 @@ export const SUMMARY_SCHEMA = {
     tags: { type: 'array', items: { type: 'string' } }, list_ids: { type: 'array', items: { type: 'string' } },
   },
 };
+export const TAG_SUGGESTIONS_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['merges', 'renames'],
+  properties: {
+    merges: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['target', 'sources'],
+      properties: { target: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } } } },
+    renames: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to'],
+      properties: { from: { type: 'string' }, to: { type: 'string' } } } },
+  },
+};
 export const textLimit = (text: string, max: number) => Array.from(text).slice(0, max).join('');
-const tagKey = (text: string) => text.normalize('NFKC').toLocaleLowerCase('ja');
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 export function validateSummary(content: unknown, tags: Tag[], lists: List[]): Summary {
   let data: unknown;
@@ -68,7 +78,9 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
   // Prompt asks for Japanese; reject wholly non-Japanese prose as well.
   if (![title, summary, ...points].every(value => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(value))) throw new AiError('invalid_ai_language');
   const existing = new Map(tags.map(tag => [tagKey(tag.name), tag.name]));
-  const proposed = [...new Set(array(data.tags, 1, 4).map(value => string(value, 64)).map(value => existing.get(tagKey(value)) ?? value))];
+  const aliases = new Map(tags.flatMap(tag => (tag.aliases ?? []).map(alias => [tagKey(alias), tag.name])));
+  const canonical = (value: string) => existing.get(tagKey(value)) ?? aliases.get(tagKey(value)) ?? value;
+  const proposed = [...new Set(array(data.tags, 1, 4).map(value => string(value, 64)).map(canonical))];
   const selected = proposed.filter(value => existing.has(tagKey(value)));
   const added = proposed.find(value => !existing.has(tagKey(value)));
   if (added) selected.push(added);

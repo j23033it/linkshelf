@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api, date, domain, useAction, useRead, type CardItem, type List, type Tag, type Usage } from './api';
+import { api, date, domain, useAction, useRead, type CardItem, type List, type Tag, type TagSuggestion, type Usage } from './api';
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
@@ -64,6 +64,9 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   const tagName = path.pathname.startsWith('/tags/') ? decodeURIComponent(path.pathname.slice(6)) : null;
   const listId = path.pathname.startsWith('/lists/') ? path.pathname.slice(7) : null;
   const [tagQuery, setTagQuery] = useState(''), [sort, setSort] = useState<'count' | 'name'>('count');
+  const [suggestions, setSuggestions] = useState<TagSuggestion | null>(null), [selectedSuggestions, setSelectedSuggestions] = useState<Set<string>>(new Set());
+  const suggestAction = useAction(), applySuggestAction = useAction();
+  const [skippedSuggestions, setSkippedSuggestions] = useState(0);
   const [search, setSearch] = useState(path.searchParams.get('q') ?? '');
   const saved = cache.get(url), [items, setItems] = useState(saved?.items ?? []), [next, setNext] = useState<string | null>(saved?.next_cursor ?? null);
   const [loaded, setLoaded] = useState(!!saved), [editing, setEditing] = useState<List | null | undefined>(undefined), initialRevision = useRef(revision), updatedAt = useRef(saved?.updatedAt ?? 0);
@@ -80,6 +83,35 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
     if (element) element.scrollTop = cache.get(url)?.scroll ?? 0;
     return () => { storeBrowse(cache, url, { items: latest.current.items, next: latest.current.next, scroll: element?.scrollTop ?? 0 }, updatedAt.current, invalidated.current); };
   }, [url]);
+  function suggestTags() {
+    if (!confirm(s.confirmTagSuggest)) return;
+    setSkippedSuggestions(0);
+    void suggestAction.run(async () => {
+      const data = await api<TagSuggestion>('/api/tags/suggestions', 'POST', {});
+      setSuggestions(data);
+      setSelectedSuggestions(new Set([...data.merges.map((_, index) => 'm' + index), ...data.renames.map((_, index) => 'r' + index)]));
+    });
+  }
+  function applyTagSuggestions() {
+    if (!suggestions) return;
+    void applySuggestAction.run(async () => {
+      const merges = suggestions.merges.filter((_, index) => selectedSuggestions.has('m' + index))
+        .map(merge => ({ target_name: merge.target.name, source_ids: merge.sources.map(source => source.id) }));
+      const renames = suggestions.renames.filter((_, index) => selectedSuggestions.has('r' + index))
+        .map(rename => ({ tag_id: rename.from.id, name: rename.to }));
+      const result = await api<{ skipped: number }>('/api/tags/apply', 'POST', { merges, renames });
+      setSkippedSuggestions(result.skipped);
+      setSuggestions(null);
+      changed();
+    });
+  }
+  function toggleSuggestion(key: string) {
+    setSelectedSuggestions(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
   function load(cursor: string | null) {
     const params = new URLSearchParams();
     if (tagName !== null) params.set('tag', tagName); if (listId) params.set('list', listId);
@@ -107,14 +139,14 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   const filteredTags = tags.filter(tag => tag.name.toLocaleLowerCase().includes(tagQuery.toLocaleLowerCase())).sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, 'ja') : b.count - a.count || a.name.localeCompare(b.name, 'ja'));
   return <section class="browse page" ref={pane} aria-label={title}>
     {(tagName !== null || listId) && <a class="back-link" href={tagName !== null ? '/tags' : '/lists'} onClick={e => { e.preventDefault(); navigate(tagName !== null ? '/tags' : '/lists'); }}><Icon name="back" />{tagName !== null ? s.tags : s.lists}</a>}
-    <div class="page-heading"><h1>{title} {(tag || list) && <small>{s.count((tag ?? list)!.count)}</small>}</h1><button class="text-button" disabled={loading || refreshing} onClick={refresh}>{s.retry}</button>{isLists && <button class="text-button" onClick={() => setEditing(null)}><Icon name="add" />{s.newList}</button>}</div>
+    <div class="page-heading"><h1>{title} {(tag || list) && <small>{s.count((tag ?? list)!.count)}</small>}</h1><button class="text-button" disabled={loading || refreshing} onClick={refresh}>{s.retry}</button>{isTags && <button class="text-button" disabled={suggestAction.busy} onClick={suggestTags}>{suggestAction.busy ? s.working : s.tagSuggest}</button>}{isLists && <button class="text-button" onClick={() => setEditing(null)}><Icon name="add" />{s.newList}</button>}</div>
     {isHome && <div class="segments" role="group" aria-label={s.filter}>{([['', s.filterAll], ['unread', s.filterUnread], ['favorites', s.filterFavorites]] as const).map(([value, label]) => <button aria-pressed={filter === (value || null)} onClick={() => navigate(value ? '/?filter=' + value : '/')}>{label}</button>)}</div>}
     {isFailed && <p class="muted">{s.failedHint}</p>}
     {isSearch && <form class="search-form" onSubmit={event => { event.preventDefault(); navigate('/search?q=' + encodeURIComponent(search)); }}><label class="sr-only" for="keyword">{s.search}</label><div class="search-field"><Icon name="search" /><input id="keyword" autoFocus type="search" value={search} maxLength={300} placeholder={s.searchPlaceholder} onInput={e => setSearch(e.currentTarget.value)} /><button type="submit">{s.search}</button></div><p class="muted">{s.searchHint}</p></form>}
     {isHome && (usage?.ai_paused || usage?.daily_limit_reached) && <div class="banner" role="status"><div>{usage.ai_paused ? s.pauseBanner : s.aiDailyReached}{usage.pause_reason && <small>{s.pauseReason}: {s.errors[usage.pause_reason] ?? usage.pause_reason}</small>}</div>{usage.ai_paused && <button class="text-button" disabled={resume.busy} onClick={() => { if (confirm(s.confirmResume)) void resume.run(async () => { await api('/api/settings/ai/resume', 'POST'); changed(); }); }}>{s.aiResume}</button>}</div>}
     {url === '/' && failedItems > 0 && <div class="banner" role="status"><div>{s.failedNotice(failedItems)}</div><button class="text-button" onClick={() => navigate('/failed')}>{s.showFailed}</button></div>}
     <ErrorMessage error={reader.error || metadataError || resume.error} />
-    {isTags && <><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}</>}
+    {isTags && <>{skippedSuggestions > 0 && <p role="status">{s.tagSuggestionSkipped(skippedSuggestions)}</p>}<ErrorMessage error={suggestAction.error || applySuggestAction.error} /><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}{suggestions && !suggestions.merges.length && !suggestions.renames.length && <p class="muted" role="status">{s.noTagSuggestions}</p>}</>}
     {isLists && <><div class="rows">{lists.map(list => <div class="list-row" key={list.id}><a class="collection-row" href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }} onContextMenu={e => { e.preventDefault(); setEditing(list); }}><div><span>{list.icon} {list.name}</span><small class="list-description">{list.description}</small></div><span class="muted">{list.count} ›</span></a><button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button></div>)}</div><p class="muted">{s.listHint}</p></>}
     {!isLists && !isTags && <><div class="item-list">{overlayItems(items, overlay).map(item => <ItemCard key={item.id} item={item} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />)}</div>
       {(loading || !loaded) && !reader.error && <p class="empty" role="status">{s.loading}</p>}
@@ -123,5 +155,18 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
       {loaded && items.length > 0 && !next && <p class="list-end">{s.end}</p>}
     </>}
     {editing !== undefined && <ListEditor list={editing} close={() => setEditing(undefined)} changed={changed} />}
+    {suggestions && (suggestions.merges.length > 0 || suggestions.renames.length > 0) && <Modal title={s.tagSuggestionTitle} close={() => setSuggestions(null)}>
+      <form onSubmit={event => { event.preventDefault(); applyTagSuggestions(); }}>
+        <p class="muted">{s.tagSuggestionHint}</p>
+        <ul class="plain-list">
+          {suggestions.merges.map((merge, index) => <li key={'m' + index}><label class="check-row"><input type="checkbox" checked={selectedSuggestions.has('m' + index)} onChange={() => toggleSuggestion('m' + index)} />
+            <span>{merge.sources.map(source => `${source.name} (${s.tagSuggestionCount(source.count)})`).join(', ')} → {merge.target.name}{merge.target.id ? ` (${s.tagSuggestionCount(merge.target.count)})` : ''}</span></label></li>)}
+          {suggestions.renames.map((rename, index) => <li key={'r' + index}><label class="check-row"><input type="checkbox" checked={selectedSuggestions.has('r' + index)} onChange={() => toggleSuggestion('r' + index)} />
+            <span>{rename.from.name} ({s.tagSuggestionCount(rename.from.count)}) → {rename.to}</span></label></li>)}
+        </ul>
+        <button class="primary" type="submit" disabled={applySuggestAction.busy || !selectedSuggestions.size}>{applySuggestAction.busy ? s.working : s.applyTagSuggestions}</button>
+        <ErrorMessage error={applySuggestAction.error} />
+      </form>
+    </Modal>}
   </section>;
 }
