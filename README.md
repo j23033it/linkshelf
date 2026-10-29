@@ -126,14 +126,14 @@ explicitly migrating previously encrypted API keys.
    `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc`.** No cloud database has been created.
 3. Configure the Workers Secrets securely, and apply all migrations to production
    through an explicitly authorized operation. Never put their values in this repo.
-4. Configure a private GitHub repository and Workers Builds: build command
-   `npm ci && npm run build`, deploy command `npx wrangler deploy`, production branch
-   `main`, and disable builds/deploys for nonproduction branches.
+4. Deploy manually; Workers Builds is not connected, so pushing `main` does not deploy.
+   From a checkout matching `origin/main`: `npx wrangler d1 migrations apply DB --remote`,
+   then `npm ci && npm run build`, then `npx wrangler deploy`.
 5. Verify the custom domain `linkshelf.0030514.xyz`, WebAuthn RP/Origin values, real
    passkey flows on iPhone/PC, cookie persistence, shell update/offline behavior, the
    three responsive layouts, and the iPhone "X アプリで開く" universal link in standalone mode.
-6. **Ask the user before every deployment**, including a push that triggers Workers Builds,
-   remote resource changes, and any update to the Personal Lab index page.
+6. **Ask the user before every deployment**, including production D1 migrations,
+   other remote resource changes, and any update to the Personal Lab index page.
 
 Production migrations and deployment are intentionally not hidden inside build scripts.
 Stage 3 uses one queue, `linkshelf-jobs`, with this Worker as both producer and

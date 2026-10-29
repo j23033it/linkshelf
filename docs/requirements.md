@@ -365,7 +365,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | ドメイン | `linkshelf.0030514.xyz`（全アプリ共通のドメイン `0030514.xyz` のサブドメイン） |
 | Worker 名 | `linkshelf` |
 | `wrangler.jsonc` | `routes` に `{ "pattern": "linkshelf.0030514.xyz", "custom_domain": true }`。`workers_dev: false`、`preview_urls: false`。設定の正本は `wrangler.jsonc` |
-| デプロイ | GitHub の非公開リポジトリの `main` に push → Workers Builds で自動デプロイ（既存アプリと同じ）。非本番ブランチの自動ビルドは無効 |
+| デプロイ | 手動。Workers Builds などの自動デプロイはつないでいないので、`main` に push しても本番には反映されない。ユーザーの了承を得てから、`origin/main` と同じ状態の手元で次を順に実行する：① `npx wrangler d1 migrations apply DB --remote`（未適用のマイグレーションがあれば）② `npm ci && npm run build` ③ `npx wrangler deploy` |
 | 認証 | Cloudflare Access は使わない。アプリ自身のパスキー認証（4.7）。`SETUP_SECRET` は `wrangler secret` で設定 |
 | Secret | API キー暗号化用の鍵などは `wrangler secret` で設定。ドキュメントやリポジトリに値を書かない |
 
@@ -374,7 +374,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 自作アプリの一覧ページ https://index.0030514.xyz/ に linkshelf のカードを追加する
 - ソース：`C:/Users/taiki/Documents/Personal Lab/app/page.tsx` の一覧（`title` / `description` / `href` / `category`）に 1 件追加する
 - `href` は `https://linkshelf.0030514.xyz`。説明文とカテゴリは追加時に決める
-- インデックスページも push で自動デプロイされるため、**linkshelf 本体のデプロイと同じく、反映前にユーザーに確認する**
+- インデックスページは push で自動デプロイされるため、**linkshelf 本体のデプロイと同じく、反映前にユーザーに確認する**
 
 ## 付録 A. ChatGPT のサブスク枠を使う案の検討経緯（取りやめ）
 
