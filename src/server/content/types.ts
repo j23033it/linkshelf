@@ -5,6 +5,7 @@ export interface Quote {
   author: { name: string; screen_name: string };
   text: string;
 }
+export interface LinkCard { url: string; title: string; description: string; domain: string }
 export interface Content {
   sourceTitle: string;
   author: string | null;
@@ -13,6 +14,7 @@ export interface Content {
   quotes: Quote[];
   postIds: string[];
   refUrls?: string[];
+  links?: LinkCard[];
   quoteIds?: string[];
   threadPartial: boolean;
   images: string[];

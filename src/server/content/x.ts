@@ -1,6 +1,7 @@
 import { decodeHTML } from 'entities';
+import { dedupeKey, normalizeUrl } from '../../shared/url';
 import { fetchJson, FetchError, type Fetcher } from './http';
-import { MAX_TEXT_LENGTH, type Content, type Quote } from './types';
+import { MAX_TEXT_LENGTH, type Content, type Quote, type LinkCard } from './types';
 import { FxCooldownError } from './x-cooldown';
 
 type Json = Record<string, unknown>;
@@ -11,7 +12,7 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const imageUrls = (values: unknown[]) => [...new Set(values.map(string).filter(url => url.length <= 8192 && /^https:\/\//.test(url)))].slice(0, 100);
 interface Post {
   id: string; text: string; authorId: string; name: string; handle: string;
-  urls: string[]; parentId: string; parentHandle: string; images: string[]; publishedAt: number | null;
+  urls: string[]; card: LinkCard | null; parentId: string; parentHandle: string; images: string[]; publishedAt: number | null;
   quote: Quote | null; quoteId: string; quoteMissing: boolean; replyMissing: boolean; truncated: boolean;
 }
 function timestamp(epoch: unknown, date: unknown) {
@@ -37,6 +38,7 @@ function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includ
       ...list(object(row.entities).urls).map(v => object(v).expanded_url),
       ...list(object(row.raw_text).facets).map(v => object(v).url),
       ...(text.match(/https?:\/\/[^\s<>"']+/g) ?? []) ].map(string).filter(Boolean),
+    card: provider === 'fx' && string(object(row.card).url) ? { url: string(object(row.card).url), title: string(object(row.card).title), description: string(object(row.card).description), domain: string(object(row.card).domain) } : null,
     id: postId, text: decodeHTML(text.slice(0, MAX_TEXT_LENGTH + 1)).slice(0, MAX_TEXT_LENGTH),
     truncated: text.length > MAX_TEXT_LENGTH || !!quoted?.truncated, authorId: id(author.id ?? author.id_str), name: name.slice(0, 300), handle: handle.slice(0, 100),
     parentId, parentHandle: string(reply.screen_name ?? row.replyingTo ?? row.in_reply_to_screen_name),
@@ -49,6 +51,9 @@ function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includ
       ? row.replyingToID : row.in_reply_to_status_id_str) && !parentId,
   };
 }
+const sameLink = (a: string, b: string) => {
+  try { return dedupeKey(normalizeUrl(a).canonicalUrl) === dedupeKey(normalizeUrl(b).canonicalUrl); } catch { return false; }
+};
 const sameAuthor = (a: Post, b: Post) => a.authorId && b.authorId
   ? a.authorId === b.authorId : a.handle.toLowerCase() === b.handle.toLowerCase();
 const externalReply = (post: Post) => !!post.parentHandle && post.parentHandle.toLowerCase() !== post.handle.toLowerCase();
@@ -165,7 +170,7 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       return [{ ...quote, text }];
     });
   return { sourceTitle: (first.text || `@${first.handle}`).slice(0, 150), author: `${first.name} (@${first.handle})`,
-    siteName: 'X', text: text.slice(0, MAX_TEXT_LENGTH), quotes, quoteIds: chain.flatMap(post => post.quoteId ? [post.quoteId] : []), refUrls: chain.flatMap(post => post.urls), postIds: chain.map(post => post.id), threadPartial: partial,
+    siteName: 'X', text: text.slice(0, MAX_TEXT_LENGTH), quotes, quoteIds: chain.flatMap(post => post.quoteId ? [post.quoteId] : []), refUrls: chain.flatMap(post => post.urls), links: chain.flatMap(post => post.urls.map(url => ({ url, title: post.card && sameLink(post.card.url, url) ? post.card.title : '', description: post.card && sameLink(post.card.url, url) ? post.card.description : '', domain: post.card && sameLink(post.card.url, url) ? post.card.domain : '' }))), postIds: chain.map(post => post.id), threadPartial: partial,
     images: imageUrls(chain.flatMap(post => post.images)), publishedAt: first.publishedAt,
     warning: provider === 'syndication' ? 'syndication_may_truncate' : chain.some(post => post.quoteMissing) ? 'quote_unavailable' : null };
 }

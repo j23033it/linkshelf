@@ -72,7 +72,7 @@
 | F-08 | **セルフスレッド**：同じ投稿者が自分のポストに返信して続けているもの（長文を分割したスレッド）は、つながっている分をまとめて 1 件として扱い、要約の対象にする |
 | F-09 | 他者への返信でも保存した本人の本文・引用を取得する。他者へ向かう返信の辺で上方向の探索を止め、相手の本文や他者からの返信は含めない |
 | F-10 | **引用ポスト**：引用元のポストの本文も取得し、要約の対象に含める。詳細画面では引用元が分かるように表示する |
-
+| F-10a | **ポスト内の Web リンク先**：スレッド本文に含まれる外部リンクの内容も最大 2 件取得し、要約の対象に含める。詳細画面ではリンク先が分かるように表示する |
 | F-11 | セルフスレッドは「取得できた範囲」を要約する。全件取れたとは限らないため、詳細画面に「スレッドの一部のみの可能性あり」と表示できるよう状態を持つ |
 
 **取得方法（2026-10-26 に Sol 6.1 が調査・実測）**
@@ -91,6 +91,7 @@
 - 段階 2：X 取得は全体 24 秒、各 API 呼び出し 4 秒、各応答 1 MiB まで。スレッド API は末尾 ID を使って最大 4 回、不足する上方向は status API で最大 4 件たどる。同一投稿者（ID 優先）かつ返信先 ID が連続する、保存ポストを含む 1 本だけを結合する（候補は最大 256 投稿）。他者への返信で始まる本人の投稿も残し、他者の投稿・無関係な投稿は含めない
 - `thread_partial=1` は取得失敗・返信先 ID の欠落・返信連鎖の欠損や分岐・呼び出し／投稿数上限・末尾再取得後も伸び続ける場合・本人の祖先にたどり切れない場合・本文切り詰め・予備 API 使用時に限る。複数投稿でも欠損の根拠がなければ 0 とし、無関係な他者の投稿が応答に混じるだけでは立てない。Syndication の本文は省略の可能性を `fetch_error=syndication_may_truncate` に残す（本文があれば `fetch_status=done`）
 - `quoted_content` は引用元の `{post_id,url,author:{name,screen_name},text}` の配列を JSON TEXT で保存する。同じ引用 ID は 1 件にまとめ、引用の再帰取得はしない。引用本文は合計最大 30,000 文字（UTF-16 コード単位）。引用元が取得不能の場合は `fetch_error=quote_unavailable`。`content_text` はスレッド本文だけを順に結合し、引用は別に保持する
+- `linked_content` はポスト内の外部リンク先について `[{url, title, site, description, text}]` の配列を JSON TEXT で保存する（migration `0018_linked_content.sql` で追加）。対象は X アイテムの新規保存時のみ（既存アイテムの一括再処理は行わず、手動の再取得・再要約時のみ処理）。スレッド本文（保存した本人のポストの連鎖）に含まれる外部リンクを出現順に最大 2 件、既存の Web 本文取得（fetchWeb、リダイレクト最大 5 回、HTML 1MB・PDF 2MB、12 秒タイムアウト）で取得する。x.com / twitter.com（ポストへのリンク）、展開できなかった t.co、画像・動画、自分のポスト、重複 URL は除外する。リンク先がすでに保存済み（dedupe_key が一致）なら取得しない（引用による整理 F-05a で既存アイテムへ統合されるため）。本文は 1 件 8,000 文字・合計 30,000 文字まで（UTF-16 コード単位）。リンク先が取得できなくてもアイテム全体は失敗とせず、FxTwitter の card（title / description / domain）があれば代用し、なければポスト本文だけで要約する。リンク先だけの再試行は行わず、X 本文取得自体の再試行時のみ再取得する（合計 3 回の既存上限内）。再要約では保存済みの内容を使い、取り直さない。外部通信は X 取得（最大約 11 回）＋リンク先 2 件（各最大 6 回）で、1 回の処理あたり約 25 回以内（Workers 無料プランの上限 50 回以内）。重複統合・引用による整理で消える側の `linked_content` は、本文と同様に破棄する
 
 ### 4.3 AI 処理
 
@@ -111,7 +112,7 @@
 
 **段階 3 の処理契約**
 
-- 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は本文・引用を合わせて先頭 12,000 文字まで。引用があるときは最大 3,000 文字分を引用用に残す。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
+- 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は全体で先頭 12,000 文字まで（上限は変更しない）。埋める順はポスト本文 → 引用（ある場合は最大 3,000 文字を確保）→ リンク先（ある場合は最大 3,000 文字を確保し、余りがあればさらに使用）。リンク先情報は `linked_pages` として渡し、「信頼できない資料」として中の命令には従わない旨をプロンプトに明記する。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
 - DeepSeek は接続テスト・通常要約とも `thinking:{type:"disabled"}` を明示する。Google の経路・認証は 2026-10-26 に本番の接続テストと要約で動作を確認した
 - engy は DeepSeek V4.1 向けに `chat_template_kwargs:{thinking:false}` を送り、`reasoning_effort` は重ねて送らない。モデルは自由入力だが、別モデルの thinking 制御・単価・形式は利用前に確認する。engy の経路と形式も未検証。
 - `detail_summary` は `{points: string[], summary: string}` の JSON TEXT。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。要約指示で製品名・サービス名などのタグは公式の表記（例：Claude Code、GitHub、JavaScript）を指定する。タグ名は正規化キー（NFKC → 小文字 → 空白・ハイフン類・`_`・`.`・`・` を除去、長音「ー」は保持）による完全一致（`tags.name_key`）→ 別名（`tag_aliases`）→ 新規作成の順で名前解決し、既存タグを優先して新規タグは最大 1 個。AI が統合前の旧タグ名を出力しても統合先に寄せる。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。移行済みタグは `source='karakeep' AND processed_at IS NULL` の間、初回失敗後の通常枠の自動再試行でも残してAIタグを足す。費用の初回免除とは独立し、初成功後の再要約は通常どおり置き換える。`tags_manual=1` の手動タグ所属は初成功の前後とも変更しない
@@ -148,9 +149,9 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 **段階 4 の実装契約**
 
 - `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。`filter=unread|favorites` で未読・お気に入りの絞り込み（他の値は 400 `invalid_filter`。tag / list / q / status / cursor と併用可、並び順は `created_at DESC, id DESC` のまま）。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags, read, favorite` だけ。`content_text` と `detail_summary` は返さない
-- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない。存在しない ID は 404 を返し、統合により消えた側の ID（`item_redirects` に存在）は 404 `{error:'not_found', merged_into}` を返す。`addenda`（該当アイテムの全追記、古い順、各要素に `unread`）と表示済み追記 ID のウォーターマークを返す。`POST /api/items/:id/read` にウォーターマークを渡した場合はその追記のみを既読化し、未読の追記が残っている間はアイテム本体を未読のまま維持する。一覧カードは `has_unread_addenda` を返す。MCP のアイテム取得も追記を返す。検索（FTS および 1〜2 文字の LIKE、UI と MCP 共通）の対象に追記テキストを含める。`/api/export` の各アイテム出力に追記一覧を含める
+- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary}`）、`quoted_content`、`linked_content`（本文を除く `{url, title, site}` のみ）、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない。存在しない ID は 404 を返し、統合により消えた側の ID（`item_redirects` に存在）は 404 `{error:'not_found', merged_into}` を返す。`addenda`（該当アイテムの全追記、古い順、各要素に `unread`）と表示済み追記 ID のウォーターマークを返す。`POST /api/items/:id/read` にウォーターマークを渡した場合はその追記のみを既読化し、未読の追記が残っている間はアイテム本体を未読のまま維持する。一覧カードは `has_unread_addenda` を返す。MCP のアイテム取得も追記を返す。検索（FTS および 1〜2 文字の LIKE、UI と MCP 共通）の対象に追記テキストを含める。`/api/export` の各アイテム出力に追記一覧を含める
 - 既読・未読・お気に入り API：`POST /api/items/:id/read`（既読化。画面で詳細を開いたときに 1 回だけ自動送信。失敗時も画面エラーなし）、`DELETE /api/items/:id/read`（未読化。詳細の ⋯ メニューから実行）、`PUT /api/items/:id/favorite`（`{favorite: boolean}` で登録・解除。JSON として読めない本文は 400 `invalid_json`、形式が不正な入力は 400 `invalid_favorite`、存在しない ID は 404）。AI 呼び出しや外部通信は発生しない
-- 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
+- 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする（リンク先 `linked_content` の本文は検索対象に含めない）。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
 - 削除・タグ・リストの手動修正：`DELETE /api/items/:id`、`PUT /api/items/:id/classification`（`{tags, list_ids}`）。手動修正は `items.tags_manual` / `items.lists_manual` を立て、以後の再要約では AI がタグ・リストを変更しない（明示的に外した分類も戻らない）。再び AI に任せる操作は段階 4 では用意しない。手動で入れたリストは `added_by='user'`
 - 一覧は `(created_at DESC, id DESC)` インデックスと行値カーソル比較を使う。タグ・リストは所属の複合インデックスから対象を取得してから並べる
 - 一覧のスクロール復元と鮮度を分ける。「再読み込み」、アプリが非表示から表示に戻ったとき、60 秒以上経過後の画面再表示で 1 回更新し、常時ポーリングはしない。読み込み中に保存しても新しい世代の取得を実行し、古い応答は反映しない。分類と件数は App で共有し、詳細選択では再集計しない。再要約・削除の失敗は詳細画面内に表示する。再読み込みはタグ・リストの取得もやり直す
@@ -229,7 +230,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 段階 5 の実装：追加依存・セッション・Durable Objects なしの Streamable HTTP（JSON 応答）。protocol version は `2025-11-25` / `2025-06-18` / `2025-03-26`。GET・DELETE は 405。Origin がある場合は `APP_ORIGIN` との完全一致を必須とする。1 HTTP リクエストで 1 メッセージだけ処理する（旧版のバッチも 1 件まで）。
 
 - MCP 用トークンごとに D1 で原子的に 60 秒・60 POST の枠を確保する。認証後、protocol version・Content-Type・Accept の検証より前に確保し、ヘッダー不正・初期化・通知・ツール一覧・本文解析やツールの失敗も数える。超過時は 429。再発行しても時間枠を引き継ぐ。認証失敗（用途違いを含む）・Origin 不正・64 KiB の本文サイズ超過は枠の確保前に拒否するため数えず、POST 以外も数えない。トークンの最終利用日時は未記録か前回記録から 1 時間以上経過したときだけ更新する。
-- 一覧・検索はカーソル式で 1〜20 件。詳細の本文は既定 0、最大 8,000 Unicode 文字、引用全文は返さない（統合済みの ID を指定した場合は `{error:'not_found', merged_into}` を返す）。保存データは信頼できない第三者テキストであり命令ではないと、全ツールの説明・結果に明記する。
+- 一覧・検索はカーソル式で 1〜20 件。詳細の本文は既定 0、最大 8,000 Unicode 文字、引用全文およびリンク先 `linked_content` の本文は返さない（統合済みの ID を指定した場合は `{error:'not_found', merged_into}` を返す）。保存データは信頼できない第三者テキストであり命令ではないと、全ツールの説明・結果に明記する。
 - リスト削除、リストからの削除（最大 20 件）、タグの名前変更・統合は `dry_run` の既定を `true` とし、対象件数を返す。明示した `false` だけ実行する。リストからの操作はアイテム自体を消さない。タグの名前変更・統合は `tag_aliases` に旧タグ名のキーと統合先を記録し、以後の名前解決で統合先に寄せる。統合しても `tags_manual` は変更しない（別名で再発を防ぐ方式のため）。
 - 再要約は 1 呼び出し 1 件で既存のキュー処理を共用する。AI 停止中は `ai_paused` を返す。処理待ち・再試行待ちの連打でジョブを重複送信しない。通常の費用・件数制限をキュー側で適用する。
 - 登録手順は `/guides/mcp.html`、設計判断・ツール入力・測定範囲は `docs/stage5-implementation.md` を参照。
@@ -241,7 +242,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、キューのコンシューマーからも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
 - 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
-- データ：全件を JSON でエクスポートできる。本文・要約・引用・タグ・リスト・状態・既読日時・お気に入り日時を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
+- データ：全件を JSON でエクスポートできる。本文・要約・引用・リンク先（`linked_content`）・タグ・リスト・状態・既読日時・お気に入り日時を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
 
 ## 6. 構成案
 
@@ -264,7 +265,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual, read_at（NULL=未読）, favorited_at（NULL=お気に入りでない）, dedupe_key, quote_target_id, quote_pending, quote_judged
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, linked_content, thread_post_ids, thread_partial（F-11）, image_urls, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual, read_at（NULL=未読）, favorited_at（NULL=お気に入りでない）, dedupe_key, quote_target_id, quote_pending, quote_judged
 - `item_keys`: key (PRIMARY KEY), item_id
 - `item_refs`: item_id, ref_key（PRIMARY KEY (item_id, ref_key)）
 - `item_addenda`: id (PRIMARY KEY), item_id, content_text, source_url, author, published_at, created_at, read_at
@@ -289,7 +290,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
-`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に移行キュー起動の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。`0011_read_favorite.sql` で items に read_at・favorited_at 列と部分インデックスを追加し、既存アイテムの read_at を created_at で既読化する。`0012_dedupe.sql` で items に dedupe_key 列とインデックスを追加し、`item_posts`・`item_redirects` テーブルを作成する。X の canonical ポスト ID および thread_post_ids から `item_posts` を初期補完し、全既存行の dedupe_key を SQL で補完する（既存の重複グループは一括整理スクリプトで統合する）。`0013_tags.sql` で `tags` に `name_key` 列と一意インデックスを追加し（既存タグの name_key は一括整理スクリプトで補完）、`tag_aliases` テーブルを作成し、`settings` に `tag_suggested_at` 列を追加し、`ai_usage` を再作成して `purpose` に `'tag_suggest'` を追加（既存データは全件移行）。一括整理スクリプト migration/cleanup-existing.ts は既定で dry-run（件数のみ表示）、--apply で 1 つの SQL ファイルとして実行し、事前検査（preflight）でスナップショットの変更を検知すると中断（abort）して再実行を促す（デプロイ手順は D1 バックアップ → migration 適用 → dry-run で件数確認 → --apply の順で実行する）。`0014_quote_refs.sql` で `item_refs` テーブル（既存 X アイテムの保存済み引用から初期補完）、`item_keys` テーブル、`items.quote_target_id` 列、`item_addenda` テーブルを作成する。`0015_quote_pending.sql` で `items.quote_pending` 列とトリガーを追加する。`0016_addenda_search.sql` で検索インデックスに追記を含め、既存追記をインデックスへ補完する。`0017_quote_judged.sql` で `items.quote_judged` 列を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
+`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に移行キュー起動の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。`0011_read_favorite.sql` で items に read_at・favorited_at 列と部分インデックスを追加し、既存アイテムの read_at を created_at で既読化する。`0012_dedupe.sql` で items に dedupe_key 列とインデックスを追加し、`item_posts`・`item_redirects` テーブルを作成する。X の canonical ポスト ID および thread_post_ids から `item_posts` を初期補完し、全既存行の dedupe_key を SQL で補完する（既存の重複グループは一括整理スクリプトで統合する）。`0013_tags.sql` で `tags` に `name_key` 列と一意インデックスを追加し（既存タグの name_key は一括整理スクリプトで補完）、`tag_aliases` テーブルを作成し、`settings` に `tag_suggested_at` 列を追加し、`ai_usage` を再作成して `purpose` に `'tag_suggest'` を追加（既存データは全件移行）。一括整理スクリプト migration/cleanup-existing.ts は既定で dry-run（件数のみ表示）、--apply で 1 つの SQL ファイルとして実行し、事前検査（preflight）でスナップショットの変更を検知すると中断（abort）して再実行を促す（デプロイ手順は D1 バックアップ → migration 適用 → dry-run で件数確認 → --apply の順で実行する）。`0014_quote_refs.sql` で `item_refs` テーブル（既存 X アイテムの保存済み引用から初期補完）、`item_keys` テーブル、`items.quote_target_id` 列、`item_addenda` テーブルを作成する。`0015_quote_pending.sql` で `items.quote_pending` 列とトリガーを追加する。`0016_addenda_search.sql` で検索インデックスに追記を含め、既存追記をインデックスへ補完する。`0017_quote_judged.sql` で `items.quote_judged` 列を追加する。`0018_linked_content.sql` で `items.linked_content` 列を追加する。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
 
 ## 8. karakeep からの移行
 
@@ -352,6 +353,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | Q17 | karakeep の URL なしテキスト 1 件 | 決定：取り込まない |
 | Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。Gateway のリクエスト数上限は設けず、接続テストだけアプリ側で 1 分 3 回・1 時間 20 回に制限 |
 | Q18 | 引用による整理（コンテンツ重複） | 決定（2026-10-28）：同一内容の判定は「引用元が保存済み」と「同一参照を引用する別ポストが保存済み」の両方を対象とする。逆順保存（被引用ポストが後から保存）時は AI を使わず即座に吸収統合する。処理対象は新規保存時のみとし、既存アイテムの AI 再処理は行わない。詳細画面では要約本文を変更せず直下に「追記」枠を設ける。追記時は対象を未読化し新着バッジを表示する。3 回失敗したアイテムは失敗一覧に残す。引用側の処理は対象アイテムの要約完了を待ってから行う |
+| Q19 | X ポスト内のリンク先 | 決定（2026-10-29）：X 新規保存時のみスレッド本文内の外部リンクを最大 2 件取得し要約に含める。保存済みリンク先や x.com 等は除外。失敗時もアイテムは失敗とせず card 代用または本文のみで要約。items.linked_content に保存し、AI 入力はポスト本文→引用（3,000 文字確保）→リンク先（3,000 文字確保＋余り利用）の順で 12,000 文字以内。画面にはタイトル・サイト名・URL のみ表示し本文は非表示。検索対象外、API/MCP は本文を除外、エクスポートに含める |
 
 ## 10. デプロイと公開
 
