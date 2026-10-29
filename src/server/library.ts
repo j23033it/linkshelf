@@ -7,14 +7,14 @@ export const libraryRoutes = new Hono<AppEnv>();
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number, empty = false): v is string => typeof v === 'string' && (empty || !!v.trim()) && [...v].length <= max;
 export const itemFields = `i.id,i.url,i.canonical_url,i.kind,i.source_title,i.author,i.site_name,i.content_text,
-  i.quoted_content,i.thread_post_ids,i.thread_partial,i.image_urls,i.title_summary,i.detail_summary,i.status,i.error,
+  i.quoted_content,i.linked_content,i.thread_post_ids,i.thread_partial,i.image_urls,i.title_summary,i.detail_summary,i.status,i.error,
   i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual,
   i.read_at,i.favorited_at`;
 const tagsSql = `(SELECT json_group_array(json_object('id',t.id,'name',t.name)) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)`;
 const listsSql = `(SELECT json_group_array(json_object('id',l.id,'name',l.name,'icon',l.icon,'added_by',li.added_by)) FROM list_items li JOIN lists l ON l.id=li.list_id WHERE li.item_id=i.id)`;
 export function decodeItem(row: Record<string, unknown>): Record<string, unknown> {
   return { ...row, thread_partial: !!row.thread_partial, tags_manual: !!row.tags_manual, lists_manual: !!row.lists_manual,
-    ...Object.fromEntries(['quoted_content', 'thread_post_ids', 'image_urls', 'tags', 'lists'].map(key => [key, JSON.parse(String(row[key] ?? '[]'))])),
+    ...Object.fromEntries(['quoted_content', 'linked_content', 'thread_post_ids', 'image_urls', 'tags', 'lists'].map(key => [key, JSON.parse(String(row[key] ?? '[]'))])),
     detail_summary: row.detail_summary ? JSON.parse(String(row.detail_summary)) : null };
 }
 export async function detail(db: D1Database, id: string, bodyLimit?: number): Promise<Record<string, unknown> | null> {
@@ -29,7 +29,9 @@ export async function detail(db: D1Database, id: string, bodyLimit?: number): Pr
     WHERE item_id=? ORDER BY created_at,id`).bind(id).all()).results;
   const first = addenda[0], last = addenda.at(-1);
   const addenda_watermark = first && last ? { from: [first.created_at, first.id], to: [last.created_at, last.id], ids: addenda.map(a => a.id) } : null;
-  return { ...decodeItem(row), addenda_watermark, addenda: addenda.map(({ read_at, ...entry }) => ({ ...entry, unread: read_at === null })) };
+  const decoded = decodeItem(row);
+  decoded.linked_content = (decoded.linked_content as Record<string, unknown>[]).map(({ url, title, site }) => ({ url, title, site }));
+  return { ...decoded, addenda_watermark, addenda: addenda.map(({ read_at, ...entry }) => ({ ...entry, unread: read_at === null })) };
 }
 
 // Every whitespace-delimited term must occur in at least one searchable field.

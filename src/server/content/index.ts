@@ -16,6 +16,40 @@ function retryable(reason: string) {
   if (status) return [408, 425, 429].includes(Number(status[1])) || Number(status[1]) >= 500;
   return ['timeout', 'fetch_failed', 'markdown_failed', 'empty_content'].includes(reason);
 }
+async function linkedPages(db: D1Database, itemId: string, links: NonNullable<import('./types').Content['links']>, fetcher: Fetcher, ai?: MarkdownConverter) {
+  const candidates = new Map<string, { url: string; title: string; description: string; domain: string }>();
+  for (const link of links) {
+    try {
+      const normalized = normalizeUrl(link.url), parsed = new URL(normalized.canonicalUrl), host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      if (isXHost(host) || /(^|\.)(x\.com|twitter\.com|t\.co|twimg\.com)$/.test(host) || /\.(?:jpe?g|png|gif|webp|avif|mp4|mov|webm)$/i.test(parsed.pathname)) continue;
+      const key = dedupeKey(normalized.canonicalUrl);
+      const existing = candidates.get(key);
+      if (!existing) candidates.set(key, { ...link, url: normalized.canonicalUrl });
+      else { existing.title ||= link.title; existing.description ||= link.description; existing.domain ||= link.domain; }
+    } catch { /* Ignore invalid URLs. */ }
+  }
+  if (!candidates.size) return null;
+  const keys = JSON.stringify([...candidates.keys()]);
+  const saved = await db.prepare(`SELECT dedupe_key FROM items WHERE id<>? AND dedupe_key IN (SELECT value FROM json_each(?))
+    UNION SELECT dedupe_key FROM item_keys WHERE item_id<>? AND dedupe_key IN (SELECT value FROM json_each(?))`)
+    .bind(itemId, keys, itemId, keys).all<{ dedupe_key: string }>();
+  const excluded = new Set(saved.results.map(row => row.dedupe_key));
+  const selected = [...candidates].filter(([key]) => !excluded.has(key)).slice(0, 2);
+  const pages = await Promise.all(selected.map(async ([, link]) => {
+    let page: import('./types').Content | undefined;
+    try { page = await fetchWeb(link.url, fetcher, ai); } catch { /* A linked page cannot fail the item. */ }
+    const text = (page?.text ?? '').slice(0, 8000);
+    const title = (text ? page?.sourceTitle || link.title : link.title).slice(0, 500);
+    const site = (text ? page?.siteName || link.domain : link.domain).slice(0, 300);
+    const description = link.description.slice(0, 1000);
+    return text || title || site || description ? { url: link.url.slice(0, 8192), title, site, description, text } : null;
+  }));
+  const present = pages.filter(page => page !== null);
+  let budget = 30_000;
+  for (const page of present) { page.text = page.text.slice(0, budget); budget -= page.text.length; }
+  return present.length ? JSON.stringify(present) : null;
+}
+
 export async function fetchItemContent(db: D1Database, itemId: string, fetcher: Fetcher = fetch, ai?: MarkdownConverter): Promise<JobResult | { retryAfterSeconds: number }> {
   const now = Date.now();
   await db.prepare(`UPDATE items SET fetch_status='failed',fetch_error='fetch_attempts_exhausted'
@@ -62,14 +96,15 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
       await db.prepare(`UPDATE items SET fetch_status='failed',fetch_error='too_many_refs',fetch_retryable=0,job_enqueued_at=NULL WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`).bind(itemId, now).run();
       return 'failed';
     }
+    const linked = url.kind === 'x' && content.text ? await linkedPages(db, itemId, content.links ?? [], fetcher, ai) : null;
     const refKeys = JSON.stringify(filteredRefs);
     const postIds = JSON.stringify(content.postIds);
-    const saved = await db.batch([db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,
+    const saved = await db.batch([db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,linked_content=?,
       thread_post_ids=?,thread_partial=?,image_urls=?,published_at=?,fetch_status=?,fetch_error=?,fetched_at=?,fetch_retryable=?,
       job_enqueued_at=CASE WHEN ? THEN job_enqueued_at ELSE NULL END
       WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`)
       .bind(content.sourceTitle, content.author, content.siteName, content.text || fallback || null,
-        content.quotes.length ? JSON.stringify(content.quotes) : null,
+        content.quotes.length ? JSON.stringify(content.quotes) : null, linked,
         JSON.stringify(content.postIds), Number(content.threadPartial), JSON.stringify(content.images), content.publishedAt,
         content.text ? 'done' : 'failed', content.warning, content.text ? Date.now() : null,
         Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(willRetry), itemId, now),
