@@ -13,7 +13,7 @@ export async function runAiDiagnosticsRegression(keep = false, width?: number) {
   const results: string[] = [], calls: string[] = [];
   let paused = true;
   const paths = ['usage.cost', 'usage.prompt_tokens_details.audio_tokens'];
-  const settings = { ai_provider: 'google', ai_model: 'gemini-3.5-flash-lite', ai_api_key_last4: '1234',
+  const settings = { ai_provider: 'google', ai_model: 'gemini-3.1-flash-lite', ai_api_key_last4: '1234',
     ai_fallback_provider: 'engy', ai_fallback_model: 'deepseek-v4.1-flash-1017', ai_fallback_api_key_last4: '5678',
     daily_limit: 100, cost_limit_1h: 0.5, cost_limit_24h: 2, builtin_prices: BUILTIN_PRICES, price_overrides: [] };
   const usage = { calls: 2, estimated_cost: 0.004, input_tokens: 1289, output_tokens: 64, cached_input_tokens: 0, cache_write_tokens: 0, unknown_tokens: 0, fallback_operations: 0 };
@@ -29,7 +29,8 @@ export async function runAiDiagnosticsRegression(keep = false, width?: number) {
       const path = String(input); calls.push(path);
       if (path === '/api/settings/ai') return Response.json(settings);
       if (path === '/api/settings/ai/usage') return Response.json({ hour: usage, day: usage, today: 0, daily_limit: 100, ai_paused: paused,
-        daily_limit_reached: false, pause_reason: paused ? 'usage_unrecognized' : null, unknown_usage_paths: paths });
+        daily_limit_reached: false, pause_reason: paused ? 'usage_unrecognized' : null, unknown_usage_paths: paths,
+        google_rate: [{ model: settings.ai_model, minute_requests: 1, minute_input_tokens: 1250, day_requests: 6, limits: { rpm: 15, tpm: 250000, rpd: 500 } }] });
       if (path === '/api/settings/ai/resume' && init?.method === 'POST') { paused = false; return Response.json({ ok: true }); }
       if (path === '/api/settings/ai/test?slot=primary') return Response.json({ ok: true, reason: 'ok', http_status: 200, duration_ms: 432, unknown_usage_paths: [] });
       if (path === '/api/settings/ai/test?slot=fallback') return Response.json({ ok: false, error: 'usage_unrecognized', reason: 'usage_unrecognized', http_status: 200, duration_ms: 987,
@@ -39,7 +40,8 @@ export async function runAiDiagnosticsRegression(keep = false, width?: number) {
     render(h(AiSettings, { request: api }), root);
     await until(() => !!button(s.aiResume));
     check(root.textContent?.includes(paths[1]), 'paused usage displays unknown field paths');
-    check(root.textContent?.includes(s.aiGoogleZeroAccounting) && root.textContent.includes(s.aiGoogleBillingWarning), 'Google free-tier accounting and billing warning are visible');
+    check(root.textContent?.includes(s.aiRateRpm) && root.textContent.includes('1 / 15') && root.textContent.includes('1.25K / 250K')
+      && root.textContent.includes('6 / 500') && root.textContent.includes(s.aiRateNote), 'Google rate usage and reset note are visible');
     button(s.aiResume).click(); await until(() => !button(s.aiResume));
     check(calls.filter(p => p.endsWith('/resume')).length === 1, 'resume clears the pause once');
     const primary = root.querySelector(`section[aria-label="${s.aiPrimary}"]`)!;

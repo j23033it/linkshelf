@@ -1,8 +1,8 @@
 // Provisional Japanese UI copy: keep all screen text here for the copy editor.
 export const strings = {
-  aiGoogleZeroAccounting: '無料枠として 0 円で計上します。有料の単価を保存すると、その単価で計上します。',
-  aiGooglePaidAccounting: '保存した有料の単価で計上します。',
-  aiGoogleBillingWarning: '請求先アカウントを紐付けると実際には課金されますが、無料枠の設定ではアプリの費用集計に入りません。',
+  aiRateRpm: '1 分あたりのリクエスト', aiRateTpm: '1 分あたりの入力トークン', aiRateRpd: '1 日あたりのリクエスト',
+  aiRateNote: 'このアプリからの呼び出しだけを数えます。1 日の回数は太平洋時間の 0 時（日本時間 16 時、夏時間中は 17 時）にリセットされます。',
+  aiRateUnknownLimit: '上限は未登録',
   aiGoogleFreeTestHint: '無料枠として 0 円で計上します。接続テストの回数制限は適用されます。',
   confirmAiFreeTest: '保存済みの設定で AI 接続をテストしますか？ 無料枠として 0 円で計上しますが、請求先を紐付けた場合の実際の課金は集計できません。',
   aiUnknownUsageFields: '未確認の使用量項目', aiTestFailed: '接続テストに失敗しました。',
@@ -63,7 +63,6 @@ export const strings = {
   aiSettings: 'AI の設定', aiProvider: 'AI サービス', aiModel: 'モデル', aiDaily: '1 日の処理件数の上限（日本時間）',
   aiPrimary: '優先するサービス', aiFallback: '予備のサービス', aiFallbackNone: 'なし',
   aiFallbackHint: '優先するサービスが回数制限などで失敗したとき、そのアイテムだけ予備で要約します。回数制限の直後は 60 秒間、予備を使います。',
-  aiGoogleFreeTierNotice: '無料枠では送った内容が Google のサービス改善に使われることがあります。',
   aiSaveServiceFirst: 'サービスとモデルを保存してから、キー・接続テスト・単価を設定してください。',
   aiFallbackUsage: '予備を使った処理数（失敗・確保中を含む）',
   aiHourLimit: '直近 1 時間の費用上限（USD）', aiDayLimit: '直近 24 時間の費用上限（USD）', saveAiSettings: 'AI の設定を保存',

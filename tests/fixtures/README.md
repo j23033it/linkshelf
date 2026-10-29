@@ -24,3 +24,5 @@ There is no explicit completeness flag in these responses.
 
 Additional synthetic test payloads exercise disconnected posts, foreign authors,
 branches, tombstones, missing ancestors, fallback errors and Syndication.
+
+- `fx-article.json` and `vx-article.json`: public post `https://x.com/sora_biz/status/2103443907598336160`, captured 2026-10-29 from `https://api.fxtwitter.com/2/status/2103443907598336160` and `https://api.vxtwitter.com/i/status/2103443907598336160`. Fields and blocks were reduced; the caption and a missing-entity atomic block are synthetic for coverage.

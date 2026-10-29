@@ -1,4 +1,4 @@
-import { BUILTIN_PRICES, GOOGLE_FREE_TIER_PRICE, japanDayStart, safeUsagePaths, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
+import { BUILTIN_PRICES, GOOGLE_FREE_TIER_LIMITS, GOOGLE_FREE_TIER_PRICE, japanDayStart, pacificDayStart, safeUsagePaths, tokenCost, validPrice, type Price, type Provider, type Tokens } from './model';
 import { AI_BLOCKED_BY_DEDUPE } from '../dedupe';
 
 export const MAX_AI_CALLS_PER_ITEM = 4;
@@ -144,7 +144,7 @@ export async function settleUsage(db: D1Database, id: string, usage: Tokens | nu
 }
 
 export async function usageStatus(db: D1Database, now = Date.now()) {
-  const [hour, day, today, settings, unknownUsage, failed] = await Promise.all([
+  const [hour, day, today, settings, unknownUsage, failed, googleRate] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
@@ -161,12 +161,26 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
     db.prepare(`SELECT unknown_usage_paths FROM ai_usage WHERE error='usage_unrecognized'
       ORDER BY created_at DESC,rowid DESC LIMIT 1`).first<{ unknown_usage_paths: string | null }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status='failed' OR fetch_status='failed'`).first<{ n: number }>(),
+    db.prepare(`WITH models AS (
+      SELECT ai_model AS model FROM settings WHERE id=1 AND ai_provider='google' AND ai_model IS NOT NULL
+      UNION SELECT ai_fallback_model FROM settings WHERE id=1 AND ai_fallback_provider='google' AND ai_fallback_model IS NOT NULL
+    ) SELECT models.model, COALESCE(SUM(u.created_at>?1),0) AS minute_requests,
+      COALESCE(SUM(CASE WHEN u.created_at>?1 THEN u.input_tokens ELSE 0 END),0) AS minute_input_tokens,
+      COALESCE(SUM(u.created_at>=?2),0) AS day_requests
+      FROM models LEFT JOIN ai_usage u ON u.provider='google' AND u.model=models.model
+      AND (u.created_at>?1 OR u.created_at>=?2) GROUP BY models.model`)
+      .bind(now - 60000, pacificDayStart(now)).all<{ model: string; minute_requests: number; minute_input_tokens: number; day_requests: number }>(),
   ]);
+  const models = [...new Set([settings?.ai_provider === 'google' ? settings.ai_model : null,
+    settings?.ai_fallback_provider === 'google' ? settings.ai_fallback_model : null].filter((model): model is string => model != null))];
+  const google_rate = models.map(model => ({ model, minute_requests: 0, minute_input_tokens: 0, day_requests: 0,
+    ...googleRate.results.find(row => row.model === model),
+    limits: Object.hasOwn(GOOGLE_FREE_TIER_LIMITS, model) ? GOOGLE_FREE_TIER_LIMITS[model] : null }));
   return { hour, day, today: today?.processed ?? 0, today_limited: today?.limited ?? 0,
     failed_items: failed?.n ?? 0,
-    daily_limit: settings!.daily_limit, daily_limit_reached: (today?.limited ?? 0) >= settings!.daily_limit,
-    ai_paused: !!settings!.ai_paused, pause_reason: settings!.ai_pause_reason,
+    daily_limit: settings?.daily_limit ?? 0, daily_limit_reached: (today?.limited ?? 0) >= (settings?.daily_limit ?? 0),
+    ai_paused: !!settings?.ai_paused, pause_reason: settings?.ai_pause_reason ?? null,
     unknown_usage_paths: unknownUsage?.unknown_usage_paths ? safeUsagePaths(JSON.parse(unknownUsage.unknown_usage_paths)) : [],
-    cost_limit_1h: settings!.cost_limit_1h, cost_limit_24h: settings!.cost_limit_24h,
+    cost_limit_1h: settings?.cost_limit_1h ?? 0, cost_limit_24h: settings?.cost_limit_24h ?? 0, google_rate,
     next_day_at: japanDayStart(now) + 86400000 };
 }

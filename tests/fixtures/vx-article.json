@@ -1,0 +1,11 @@
+{
+  "tweetID": "2103443907598336160",
+  "text": "https://x.com/i/article/2103435026549600256",
+  "user_name": "そら",
+  "user_screen_name": "sora_biz",
+  "article": {
+    "image": "https://pbs.twimg.com/media/HTDuYz2awAEBI-O.jpg",
+    "preview_text": "先日、GoogleのAntigravity SDKがローカルモデルに対応した話をポストしたところ、思っていた以上にブクマが。",
+    "title": "RTX 4070（12GB）でローカルLLMを『Antigravity SDK』で動かす方法"
+  }
+}

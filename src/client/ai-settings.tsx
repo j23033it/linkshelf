@@ -11,7 +11,8 @@ type Settings = { ai_provider: Provider | null; ai_model: string | null; ai_api_
   daily_limit: number; cost_limit_1h: number; cost_limit_24h: number;
   builtin_prices: Record<Provider, Record<string, Price>>; price_overrides: (Price & { provider: Provider; model: string })[] };
 type WindowUsage = { calls: number; estimated_cost: number; input_tokens: number; output_tokens: number; cached_input_tokens: number; cache_write_tokens: number; unknown_tokens: number; fallback_operations: number };
-type Usage = { hour: WindowUsage; day: WindowUsage; today: number; daily_limit: number; ai_paused: boolean; daily_limit_reached: boolean; pause_reason: string | null; unknown_usage_paths: string[] };
+type GoogleRate = { model: string; minute_requests: number; minute_input_tokens: number; day_requests: number; limits: { rpm: number; tpm: number; rpd: number } | null };
+type Usage = { hour: WindowUsage; day: WindowUsage; today: number; daily_limit: number; ai_paused: boolean; daily_limit_reached: boolean; pause_reason: string | null; unknown_usage_paths: string[]; google_rate: GoogleRate[] };
 type Request = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 const base = '/api/settings/ai';
 const providerNames: Record<Provider, string> = { openai: 'OpenAI', google: 'Google', deepseek: 'DeepSeek', engy: 'engy' };
@@ -23,11 +24,14 @@ export function AiTestDetails({ result }: { result: AiTestResult }) {
     {result.unknown_usage_paths.length > 0 && <p>{s.aiUnknownUsageFields}: {result.unknown_usage_paths.join(', ')}</p>}
   </div>;
 }
-function Meter({ label, value, limit, money = true }: { label: string; value: number; limit: number; money?: boolean }) {
-  return <div class="usage-row"><div><span>{label}</span><span class="muted">{money ? `$${value.toFixed(4)} / $${limit.toFixed(2)}` : `${value} / ${limit}`}</span></div><progress aria-label={label} max={limit || 1} value={Math.min(value, limit || 1)} /></div>;
+function Meter({ label, value, limit, money = true, format = String }: { label: string; value: number; limit: number | null; money?: boolean; format?: (value: number) => string }) {
+  const display = limit === null ? `${format(value)} / ${s.aiRateUnknownLimit}`
+    : money ? `$${value.toFixed(4)} / $${limit.toFixed(2)}` : `${format(value)} / ${format(limit)}`;
+  return <div class="usage-row"><div><span>{label}</span><span class="muted">{display}</span></div>{limit !== null && <progress aria-label={label} max={limit || 1} value={Math.min(value, limit || 1)} />}</div>;
 }
-function ServiceSettings({ slot, settings, request, busy, run, reload, report }: {
-  slot: ServiceSlot; settings: Settings; request: Request; busy: boolean; run: (task: () => Promise<void>) => Promise<void>;
+const formatTokens = (value: number) => value < 1000 ? String(value) : `${Number((value / 1000).toFixed(2))}K`;
+function ServiceSettings({ slot, settings, usage, request, busy, run, reload, report }: {
+  slot: ServiceSlot; settings: Settings; usage: Usage | null; request: Request; busy: boolean; run: (task: () => Promise<void>) => Promise<void>;
   reload: () => Promise<void>; report: (message: string) => void;
 }) {
   const savedProvider = slot === 'primary' ? settings.ai_provider : settings.ai_fallback_provider;
@@ -44,6 +48,7 @@ function ServiceSettings({ slot, settings, request, busy, run, reload, report }:
   }, [settings, provider, model]);
   const dirty = provider !== (savedProvider ?? '') || model !== (savedModel ?? '');
   const googleFreeTier = provider === 'google' && !settings.price_overrides.some(p => p.provider === provider && p.model === model);
+  const rate = savedProvider === 'google' && !dirty && googleFreeTier ? usage?.google_rate?.find(entry => entry.model === savedModel) : undefined;
   const id = `ai-${slot}`, query = `?slot=${slot}`;
   const done = async () => { await reload(); report(s.saved); };
   return <section class="group" aria-label={slot === 'primary' ? s.aiPrimary : s.aiFallback}>
@@ -58,8 +63,10 @@ function ServiceSettings({ slot, settings, request, busy, run, reload, report }:
         {slot === 'fallback' && <option value="">{s.aiFallbackNone}</option>}
         {PROVIDERS.map(p => <option key={p} value={p}>{providerNames[p]}</option>)}
       </select>
-      {provider === 'google' && <p class="note">{s.aiGoogleFreeTierNotice}</p>}
-      {provider === 'google' && <><p class="note">{googleFreeTier ? s.aiGoogleZeroAccounting : s.aiGooglePaidAccounting}</p><p class="note">{s.aiGoogleBillingWarning}</p></>}
+      {rate && <><Meter label={s.aiRateRpm} value={rate.minute_requests} limit={rate.limits?.rpm ?? null} money={false} />
+        <Meter label={s.aiRateTpm} value={rate.minute_input_tokens} limit={rate.limits?.tpm ?? null} money={false} format={formatTokens} />
+        <Meter label={s.aiRateRpd} value={rate.day_requests} limit={rate.limits?.rpd ?? null} money={false} />
+        <p class="muted">{s.aiRateNote}</p></>}
       {provider && <><label for={`${id}-model`}>{s.aiModel}</label><input id={`${id}-model`} required maxLength={200} value={model} onInput={event => setModel(event.currentTarget.value)} /></>}
       <button class="text-button" type="submit">{s.saveAiSettings}</button>
     </fieldset></form>
@@ -98,7 +105,7 @@ export function AiSettings({ request }: { request: Request }) {
   return <div class="ai-settings" aria-busy={busy}>
     <h2 class="group-title">{s.aiSettings}</h2><p class="muted">{s.aiFallbackHint}</p>
     {!settings && <button disabled={busy} onClick={() => void run(load)}>{busy ? s.loading : s.retry}</button>}
-    {settings && <>{(['primary', 'fallback'] as const).map(slot => <ServiceSettings key={slot} slot={slot} settings={settings} request={request} busy={busy} run={run} reload={load} report={setMessage} />)}
+    {settings && <>{(['primary', 'fallback'] as const).map(slot => <ServiceSettings key={slot} slot={slot} settings={settings} usage={usage} request={request} busy={busy} run={run} reload={load} report={setMessage} />)}
       <section class="group"><form onSubmit={event => { event.preventDefault(); void run(async () => {
         await request(base, 'PUT', { daily_limit: Number(daily), cost_limit_1h: Number(hour), cost_limit_24h: Number(day) }); await load(); setMessage(s.saved);
       }); }}><fieldset disabled={busy}>
