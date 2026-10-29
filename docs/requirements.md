@@ -166,7 +166,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 | ID | 内容 |
 |---|---|
 | F-40 | 主と予備の API キーを個別に入力・変更・削除できる。AES-GCM で暗号化し、画面にはそれぞれ末尾 4 文字だけ返す。サービス変更ではその欄のキーだけ消す |
-| F-41 | 「優先するサービス」「予備のサービス」に OpenAI / Google（Gemini）/ DeepSeek / engy とモデルを設定できる。予備は「なし」も選べる。新規の既定は主 Google `gemini-3.1-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。キー未設定の予備は使わない。既存設定は主として保持する。Google 無料枠では送信内容がサービス改善に使われる場合がある旨を表示する |
+| F-41 | 「優先するサービス」「予備のサービス」に OpenAI / Google（Gemini）/ DeepSeek / engy とモデルを設定できる。予備は「なし」も選べる。新規の既定は主 Google `gemini-3.1-flash-lite`、予備 engy `deepseek-v4.1-flash-1017`。キー未設定の予備は使わない。既存設定は主として保持する。Google 無料枠では注意文の代わりにモデル別のレートリミット使用量を表示する |
 | F-42 | 主と予備それぞれの保存済みキー・モデルを個別に接続テストできる。テスト中に予備へ自動で切り替えず、共通の回数・費用制限を適用する |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
@@ -177,7 +177,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 - 4 サービスとも OpenAI 互換の API（Chat Completions）で呼ぶ。呼び出し部分は 1 つにまとめるが、構造化出力の指定・`usage` の読み方・単価はサービスごとの差分として持つ
 - engy は Gateway カスタムプロバイダーの slug `engy`、base URL `https://api.engy.ai` を登録して使う。経路は `.../{gateway}/custom-engy/v1/chat/completions`、認証は `Authorization: Bearer`。`GATEWAY_ROUTES` に経路・ヘッダーを集約し、直接 API への迂回はしない。登録と実接続は本番準備時に確認する（[公式](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/)）。
-- Google の組み込みモデル（`gemini-3.5-flash-lite`・`gemini-3.1-flash-lite`・`gemini-2.5-flash-lite`）はサービスの明示的な「無料枠」として、費用予約・精算・時間別費用集計・Gateway のカスタム費用 4 項目を 0 円で計上する。トークン数・日次件数・1 アイテム最大 4 回・接続テスト回数・429・全体停止の判定は維持する。費用上限 0 でも無料枠は呼べるが、日次件数 0 と全体停止では呼ばない。**請求先アカウントを紐付けると実際には課金されるが、無料枠の設定ではアプリの集計には入らない。** 設定画面の Google 欄にこの注意と「無料枠として 0 円で計上」を表示する。Google のモデル別に有料の正数単価を上書きした場合は通常の費用制限・計上・Gateway 単価を使う。既存の `ai_model_prices` はすべて保持する（司令塔確認では本番の上書きは 0 行）。無料枠は任意の 0 単価を許す一般的な緩和ではなく、Google 専用の `google_free_tier` ポリシーとする。
+- Google の組み込みモデル（`gemini-3.5-flash-lite`・`gemini-3.1-flash-lite`・`gemini-2.5-flash-lite`）はサービスの明示的な「無料枠」として、費用予約・精算・時間別費用集計・Gateway のカスタム費用 4 項目を 0 円で計上する。トークン数・日次件数・1 アイテム最大 4 回・接続テスト回数・429・全体停止の判定は維持する。費用上限 0 でも無料枠は呼べるが、日次件数 0 と全体停止では呼ばない。**請求先アカウントを紐付けると実際には課金されるが、無料枠の設定ではアプリの集計には入らない。** 設定画面の Google 無料枠欄には注意文を表示せず、このアプリからの同一モデルへの呼び出しを用途・状態・スロットにかかわらず数え、直近 1 分のリクエスト数・入力トークン数と太平洋時間 0 時からのリクエスト数を表示する。上限値は組み込み、未登録モデルは上限不明とする。Google のモデル別に有料の正数単価を上書きした場合は通常の費用制限・計上・Gateway 単価を使う。既存の `ai_model_prices` はすべて保持する（司令塔確認では本番の上書きは 0 行）。無料枠は任意の 0 単価を許す一般的な緩和ではなく、Google 専用の `google_free_tier` ポリシーとする。
 - engy の `deepseek-v4.1-flash-1017` は [engy の表示価格](https://engy.ai/pricing)（2026-10-26 確認）に合わせて入力 0.03・キャッシュ入力 0.006・書き込み 0.03・出力 0.12 USD / 100 万トークンを既定とし、Gateway のカスタム費用にも同額を渡す。書き込みの表示はないため入力と同額を使う。DeepSeek 直結の単価は変更しない。単価の上書きは可能。
 - Gemini 3.5 / 3.1 Flash-Lite は要約・接続テストとも `reasoning_effort:"minimal"` を指定する。[Google の OpenAI 互換仕様](https://ai.google.dev/gemini-api/docs/openai)と [thinking 仕様](https://ai.google.dev/gemini-api/docs/generate-content/thinking)では 3.5 Flash-Lite の既定も minimal で、3 系の推論は完全には無効化できない。2.5 Flash / Flash-Lite は `"none"` で無効化し、無効化できない 2.5 Pro は `"low"`。他モデルに一律適用せず、thinking_budget と併用しない。
 - Google の Gateway 経路は Cloudflare 公式の provider base `.../google-ai-studio` に、Google 公式の OpenAI 互換パス `/v1beta/openai/chat/completions` と `Authorization: Bearer` を組み合わせる。公式資料にこの組み合わせの実動作保証はないが、2026-10-26 に本番で接続テストと要約が成功した。native `generateContent` は `x-goog-api-key` と入出力変換が必要な別方式であり、今回変更しない。

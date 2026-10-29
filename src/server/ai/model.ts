@@ -7,6 +7,10 @@ export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cac
 // An explicit service policy, never accepted as a user-supplied zero price.
 export const GOOGLE_FREE_TIER_PRICE: Price = { input_per_mtok: 0, cached_input_per_mtok: 0, cache_write_per_mtok: 0,
   output_per_mtok: 0, accounting: 'google_free_tier' };
+// AI Studio で 2026-10-29 に確認した無料枠の値。
+export const GOOGLE_FREE_TIER_LIMITS: Record<string, { rpm: number; tpm: number; rpd: number }> = {
+  'gemini-3.1-flash-lite': { rpm: 15, tpm: 250_000, rpd: 500 },
+};
 export function isGoogleFreeTier(provider: Provider, price: Price) {
   return provider === 'google' && price.accounting === 'google_free_tier'
     && [price.input_per_mtok, price.cached_input_per_mtok, price.cache_write_per_mtok, price.output_per_mtok].every(n => n === 0);
@@ -179,4 +183,17 @@ export const estimatedCost = (input: number, output: number, price: Price) =>
 export function japanDayStart(now: number) {
   const offset = 9 * 60 * 60 * 1000;
   return Math.floor((now + offset) / 86_400_000) * 86_400_000 - offset;
+}
+
+export function pacificDayStart(now: number): number {
+  const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  const parts = (time: number) => Object.fromEntries(formatter.formatToParts(time).map(part => [part.type, Number(part.value)]));
+  const date = parts(now);
+  const midnight = Date.UTC(date.year, date.month - 1, date.day);
+  // At UTC midnight it is still the previous afternoon in Los Angeles; its offset
+  // is also the offset at local midnight, before either DST transition at 2 AM.
+  const local = parts(midnight);
+  const offset = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second) - midnight;
+  return midnight - offset;
 }
