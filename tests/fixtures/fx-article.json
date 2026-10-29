@@ -1,0 +1,211 @@
+{
+  "code": 200,
+  "status": {
+    "id": "2103443907598336160",
+    "text": "https://x.com/i/article/2103435026549600256",
+    "author": {
+      "id": "1388317911748468739",
+      "name": "そら",
+      "screen_name": "sora_biz"
+    },
+    "article": {
+      "id": "2103435026549600256",
+      "title": "RTX 4070（12GB）でローカルLLMを『Antigravity SDK』で動かす方法",
+      "preview_text": "先日、GoogleのAntigravity SDKがローカルモデルに対応した話をポストしたところ、思っていた以上にブクマが。",
+      "cover_media": {
+        "media_id": "2103443135984746497",
+        "media_info": {
+          "__typename": "ApiImage",
+          "original_img_url": "https://pbs.twimg.com/media/HTDuYz2awAEBI-O.jpg"
+        }
+      },
+      "media_entities": [
+        {
+          "media_id": "2103441987005468672",
+          "media_info": {
+            "__typename": "ApiVideo"
+          }
+        },
+        {
+          "media_id": "2103438245837291520",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDp8KoaQAAXX4h.jpg"
+          }
+        },
+        {
+          "media_id": "2103441733526921216",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDtHLSaoAARWQg.jpg"
+          }
+        },
+        {
+          "media_id": "2103437866869358592",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDpmG3agAAnHCs.png"
+          }
+        },
+        {
+          "media_id": "2103439307545718784",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDq59zbMAAIvrv.jpg"
+          }
+        },
+        {
+          "media_id": "2103438670938451968",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDqU6QbMAAW1Pm.png"
+          }
+        },
+        {
+          "media_id": "2103438832817623040",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDqeVTbUAAwlaL.png"
+          }
+        },
+        {
+          "media_id": "2103441292709822465",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDsthHbgAE6kIo.png"
+          }
+        },
+        {
+          "media_id": "2103441492518051840",
+          "media_info": {
+            "__typename": "ApiImage",
+            "original_img_url": "https://pbs.twimg.com/media/HTDs5JdbIAAJRGI.png"
+          }
+        }
+      ],
+      "content": {
+        "blocks": [
+          {
+            "type": "unstyled",
+            "text": "先日、GoogleのAntigravity SDKがローカルモデルに対応した話をポストしたところ、思っていた以上にブクマが。",
+            "entityRanges": []
+          },
+          {
+            "type": "atomic",
+            "text": " ",
+            "entityRanges": [
+              {
+                "key": 0,
+                "length": 1,
+                "offset": 0
+              }
+            ]
+          },
+          {
+            "type": "unstyled",
+            "text": "ポストでは「ツール・権限制御・サブエージェントのハーネスがそのまま動く（実際にテスト動作中）」と書きました。ローカルでスムーズに動くのか気になる、という返信ももらったので、その続きです。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "RTX 4070（VRAM 12GB）のPCでも、動くには動きます。22GBあるQwenの35Bモデルもです。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "ただ、最初はツールの呼び出しが3回とも失敗。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "登録していないツールを呼んでエラーになり、画面に出たのは頼んでいない作業手順。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "原因はOllamaの文脈長でした。SDKが1回のリクエストで送る約9,700トークンのうち、8割近くが切り捨てられてたんです。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "この記事では、VRAM 12GBのPCでAntigravity SDKのローカルモデルを動かす方法と、最初に崩れた原因、途中で見つけた権限設定の注意点を書きます。",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "",
+            "entityRanges": []
+          },
+          {
+            "type": "header-two",
+            "text": "公式の推奨は「VRAM 24GB以上」と「文脈長64K」",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "ローカル対応は、Antigravityの公式アカウントがこう発表してます。",
+            "entityRanges": []
+          },
+          {
+            "type": "blockquote",
+            "text": "We recommend at least 24GB of VRAM/shared memory.\nWe recommend using a 64K context size.",
+            "entityRanges": []
+          },
+          {
+            "type": "unordered-list-item",
+            "text": "Gemma 4 12B（ファイルは7.6GB）",
+            "entityRanges": []
+          },
+          {
+            "type": "unordered-list-item",
+            "text": "Qwen3.6 35B-A3B（ファイルは22GB）",
+            "entityRanges": []
+          },
+          {
+            "type": "ordered-list-item",
+            "text": "Ollamaにモデルを入れる",
+            "entityRanges": []
+          },
+          {
+            "type": "ordered-list-item",
+            "text": "Modelfile（モデルの設定ファイル）で、文脈長64Kの別名を作る",
+            "entityRanges": []
+          },
+          {
+            "type": "unstyled",
+            "text": "ポストでは「ツール・権限制御・サブエージェントのハーネスがそのまま動く（実際にテスト動作中）」と書きました。ローカルでスムーズに動くのか気になる、という返信ももらったので、その続きです。",
+            "entityRanges": []
+          },
+          {
+            "type": "ordered-list-item",
+            "text": "SDKで、その別名を指定して呼ぶ",
+            "entityRanges": []
+          },
+          {
+            "type": "atomic",
+            "text": " ",
+            "entityRanges": [
+              {
+                "key": 999,
+                "offset": 0,
+                "length": 1
+              }
+            ]
+          }
+        ],
+        "entityMap": [
+          {
+            "key": "0",
+            "value": {
+              "type": "MEDIA",
+              "data": {
+                "caption": "テスト用キャプション",
+                "mediaItems": []
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

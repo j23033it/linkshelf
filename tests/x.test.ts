@@ -7,6 +7,8 @@ import long from './fixtures/fx-long.json';
 import vx from './fixtures/vx-status.json';
 import quoteFixture from './fixtures/fx-quote.json';
 import imageFixture from './fixtures/fx-image.json';
+import articleFixture from './fixtures/fx-article.json';
+import vxArticle from './fixtures/vx-article.json';
 
 const json = (value: unknown) => Response.json(value);
 const post = (id: string, parent: string | null = null, handle = 'org', authorId = '1') => ({
@@ -185,5 +187,58 @@ describe('X retrieval and self-thread assembly', () => {
     fetcher.mockReset().mockRejectedValue(new Error('secret response body'));
     await expect(fetchX('1', fetcher)).rejects.toThrow('fx:request_failed;vx:request_failed;syndication:request_failed');
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+});
+
+
+describe('X articles', () => {
+  const run = async (status: unknown) => fetchX('2103443907598336160', vi.fn<Fetcher>()
+    .mockResolvedValueOnce(json(envelope(status))).mockResolvedValueOnce(json(envelope(status, [status]))));
+  it('converts article blocks, title, images and excludes its own URL', async () => {
+    const s = articleFixture.status, result = await run(s);
+    expect(result.sourceTitle).toBe(s.article.title);
+    expect(result.text).toContain('## ' + s.article.content.blocks.find(b => b.type === 'header-two')!.text);
+    expect(result.text).toContain('- ' + s.article.content.blocks.find(b => b.type === 'unordered-list-item')!.text);
+    const ordered = s.article.content.blocks.filter(b => b.type === 'ordered-list-item');
+    expect(result.text).toContain(`1. ${ordered[0].text}\n\n2. ${ordered[1].text}`);
+    expect(result.text).toContain(`1. ${ordered[2].text}`);
+    expect(result.text).toContain('> ' + s.article.content.blocks.find(b => b.type === 'blockquote')!.text);
+    expect(result.text).toContain('[画像: テスト用キャプション]');
+    expect(result.text).not.toContain('[画像: ]'); expect(result.text).not.toContain('\n\n\n');
+    expect(result.images[0]).toBe(s.article.cover_media.media_info.original_img_url);
+    expect(result.images).toEqual([...new Set([s.article.cover_media, ...s.article.media_entities].filter(m => m.media_info.__typename === 'ApiImage').map(m => m.media_info.original_img_url).filter((u): u is string => !!u && u.startsWith('https://')))]);
+    expect(result.refUrls).not.toContain(s.text); expect(result.threadPartial).toBe(false);
+  });
+  it('bounds article length and block count', async () => {
+    const s = articleFixture.status;
+    for (const blocks of [[{ type: 'unstyled', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) }], Array.from({length: 5001}, () => ({type: 'unstyled', text: ''}))]) {
+      const result = await run({ ...s, article: { ...s.article, content: { blocks, entityMap: [] } } });
+      expect(result.text.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH); expect(result.threadPartial).toBe(true);
+    }
+  });
+  it('uses fallback preview with warning', async () => {
+    const fetcher = vi.fn<Fetcher>().mockResolvedValueOnce(new Response(null, {status: 503})).mockResolvedValueOnce(json(vxArticle)).mockResolvedValueOnce(new Response(null, {status: 503}));
+    const result = await fetchX(vxArticle.tweetID, fetcher);
+    expect(result.text).toBe(`${vxArticle.article.title}\n\n${vxArticle.article.preview_text}`);
+    expect(result.images).toContain(vxArticle.article.image); expect(result.threadPartial).toBe(true); expect(result.warning).toBe('syndication_may_truncate');
+  });
+  it('uses only title and preview for a quoted article', async () => {
+    const s = articleFixture.status, result = await run({ ...s, article: undefined, text: 'comment', quote: { ...s, id: '42' } });
+    expect(result.quotes[0].text).toBe(`${s.article.title}\n\n${s.article.preview_text}`);
+  });
+  it('ignores malformed articles', async () => {
+    const s = articleFixture.status;
+    for (const article of [{title: 123}, {...s.article, content: {blocks: 'bad'}}]) {
+      const result = await run({...s, article}); expect(result.text).toBe(s.text); expect(result.sourceTitle).toBe(s.text);
+    }
+  });
+  it('retains commentary, removes expanded article links and preserves thread placement', async () => {
+    const s = articleFixture.status, short = 'https://t.co/article', other = 'https://example.com/';
+    const a = {...s, text: `Read this ${short} ${other}`, entities: {urls: [{url: short, expanded_url: s.text}]} };
+    const next = {...post('2', s.id), author: s.author, replying_to: {status: s.id, screen_name: s.author.screen_name}};
+    const fetcher = vi.fn<Fetcher>().mockResolvedValueOnce(json(envelope(a))).mockResolvedValueOnce(json(envelope(a, [a, next]))).mockResolvedValueOnce(json(envelope(next, [next])));
+    const result = await fetchX(s.id, fetcher);
+    expect(result.text).toContain(`Read this ${short} ${other}\n\n${s.article.title}`);
+    expect(result.text).toContain('Post 2'); expect(result.refUrls).not.toContain(short); expect(result.refUrls).not.toContain(s.text); expect(result.refUrls).toContain(other);
   });
 });

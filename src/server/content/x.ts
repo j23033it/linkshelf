@@ -12,11 +12,58 @@ const imageUrls = (values: unknown[]) => [...new Set(values.map(string).filter(u
 interface Post {
   id: string; text: string; authorId: string; name: string; handle: string;
   urls: string[]; parentId: string; parentHandle: string; images: string[]; publishedAt: number | null;
-  quote: Quote | null; quoteId: string; quoteMissing: boolean; replyMissing: boolean; truncated: boolean;
+  quote: Quote | null; quoteId: string; quoteMissing: boolean; replyMissing: boolean; truncated: boolean; articleTitle: string; articleFallback: boolean;
 }
 function timestamp(epoch: unknown, date: unknown) {
   const value = typeof epoch === 'number' ? epoch * 1000 : Date.parse(string(date));
   return Number.isFinite(value) ? value : null;
+}
+const MAX_ARTICLE_BLOCKS = 5000;
+function parseArticle(value: unknown, provider: 'fx' | 'vx' | 'syndication', previewOnly: boolean) {
+  const article = object(value), title = string(article.title).trim(), content = object(article.content);
+  if (!title || (provider === 'fx' && !previewOnly && !Array.isArray(content.blocks))) return null;
+  let text = title.slice(0, MAX_TEXT_LENGTH), truncated = title.length > MAX_TEXT_LENGTH;
+  const append = (part: string) => {
+    if (!part.trim()) return true;
+    const remaining = MAX_TEXT_LENGTH - text.length;
+    const addition = '\n\n' + part;
+    text += addition.slice(0, remaining);
+    if (addition.length > remaining) { truncated = true; return false; }
+    return true;
+  };
+  if (provider !== 'fx' || previewOnly) {
+    append(string(article.preview_text));
+  } else if (!truncated) {
+    const blocks = list(content.blocks), entities = list(content.entityMap), entityMap = new Map<string, Json>();
+    for (let i = 0; i < Math.min(entities.length, MAX_ARTICLE_BLOCKS); i++) {
+      const entry = object(entities[i]);
+      if (typeof entry.key === 'string') entityMap.set(entry.key, object(entry.value));
+    }
+    if (entities.length > MAX_ARTICLE_BLOCKS) truncated = true;
+    let number = 0;
+    for (let i = 0; i < Math.min(blocks.length, MAX_ARTICLE_BLOCKS); i++) {
+      const block = object(blocks[i]), type = string(block.type);
+      number = type === 'ordered-list-item' ? number + 1 : 0;
+      let part = string(block.text);
+      if (type === 'atomic') {
+        const key = object(list(block.entityRanges)[0]).key;
+        const entity = entityMap.get(typeof key === 'number' ? String(key) : '') ?? {};
+        const data = object(entity.data), caption = string(data.caption);
+        part = entity.type === 'MEDIA' && caption.trim() ? `[画像: ${caption}]`
+          : entity.type === 'MARKDOWN' ? string(data.markdown) : '';
+      } else if (part.trim()) {
+        if (['header-one', 'header-two', 'header-three'].includes(type)) part = '## ' + part;
+        else if (type === 'unordered-list-item') part = '- ' + part;
+        else if (type === 'ordered-list-item') part = `${number}. ` + part;
+        else if (type === 'blockquote') part = '> ' + part;
+      }
+      if (!append(part)) break;
+    }
+    if (blocks.length > MAX_ARTICLE_BLOCKS) truncated = true;
+  }
+  const image = (v: unknown) => { const info = object(object(v).media_info); return info.__typename === 'ApiImage' ? info.original_img_url : ''; };
+  const images = provider === 'fx' ? [image(article.cover_media), ...list(article.media_entities).map(image)] : [article.image];
+  return { title, text, truncated, images, fallback: provider !== 'fx' };
 }
 function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includeQuote = true): Post | null {
   const row = object(value), author = object(row.author ?? row.user), reply = object(row.replying_to);
@@ -24,7 +71,8 @@ function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includ
   const handle = string(author.screen_name ?? row.user_screen_name);
   const name = string(author.name ?? row.user_name) || handle;
   const text = string(row.text);
-  if (!postId || !handle || !name || (!text && !row.media && !row.mediaURLs && !row.photos)) return null;
+  const article = parseArticle(row.article, provider, !includeQuote);
+  if (!postId || !handle || !name || (!text && !article && !row.media && !row.mediaURLs && !row.photos)) return null;
   const media = object(row.media);
   const photos = provider === 'vx'
     ? list(row.media_extended).filter(v => object(v).type === 'image').map(v => object(v).url)
@@ -32,15 +80,24 @@ function parsePost(value: unknown, provider: 'fx' | 'vx' | 'syndication', includ
   const quoteValue = row.quote ?? row.qrt ?? row.quoted_tweet;
   const quoted = includeQuote ? parsePost(quoteValue, provider, false) : null;
   const parentId = id(reply.status ?? row.replyingToID ?? row.in_reply_to_status_id_str);
+  const articleUrl = (url: string) => /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/i\/article\/[^\s/?#]+(?:[/?#].*)?$/i.test(url);
+  const facets = [...list(object(row.raw_text).facets), ...list(object(row.entities).urls)];
+  const articleShortUrls = new Set(facets.flatMap(v => {
+    const f = object(v);
+    return articleUrl(string(f.expanded_url ?? f.replacement)) ? [string(f.url), string(f.original)] : [];
+  }).filter(Boolean));
+  const articleOnly = article && text.trim().split(/\s+/).every(url => articleUrl(url) || /^https?:\/\/t\.co\/[^\s]+$/i.test(url));
+  if (article && articleOnly) for (const url of text.trim().split(/\s+/)) if (/^https?:\/\/t\.co\//i.test(url)) articleShortUrls.add(url);
+  const postText = article ? (!includeQuote || articleOnly || !text.trim() ? article.text : text + '\n\n' + article.text) : text;
   return {
     urls: [ ...list(object(row.raw_text).facets).map(v => object(v).expanded_url ?? object(v).replacement),
       ...list(object(row.entities).urls).map(v => object(v).expanded_url),
       ...list(object(row.raw_text).facets).map(v => object(v).url),
-      ...(text.match(/https?:\/\/[^\s<>"']+/g) ?? []) ].map(string).filter(Boolean),
-    id: postId, text: decodeHTML(text.slice(0, MAX_TEXT_LENGTH + 1)).slice(0, MAX_TEXT_LENGTH),
-    truncated: text.length > MAX_TEXT_LENGTH || !!quoted?.truncated, authorId: id(author.id ?? author.id_str), name: name.slice(0, 300), handle: handle.slice(0, 100),
+      ...(text.match(/https?:\/\/[^\s<>"']+/g) ?? []) ].map(string).filter(url => !!url && (!article || (!articleUrl(url) && !articleShortUrls.has(url)))),
+    id: postId, text: decodeHTML(postText.slice(0, MAX_TEXT_LENGTH + 1)).slice(0, MAX_TEXT_LENGTH),
+    truncated: postText.length > MAX_TEXT_LENGTH || !!article?.truncated || !!quoted?.truncated, authorId: id(author.id ?? author.id_str), name: name.slice(0, 300), handle: handle.slice(0, 100),
     parentId, parentHandle: string(reply.screen_name ?? row.replyingTo ?? row.in_reply_to_screen_name),
-    images: imageUrls(photos), publishedAt: timestamp(row.created_timestamp ?? row.date_epoch, row.created_at ?? row.date),
+    images: imageUrls([...(article?.images ?? []), ...photos]), articleTitle: article?.title ?? '', articleFallback: !!article?.fallback, publishedAt: timestamp(row.created_timestamp ?? row.date_epoch, row.created_at ?? row.date),
     quoteId: id(object(quoteValue).id ?? object(quoteValue).tweetID ?? object(quoteValue).id_str),
     quote: quoted ? { post_id: quoted.id, url: `https://x.com/i/status/${quoted.id}`,
       author: { name: quoted.name, screen_name: quoted.handle }, text: quoted.text } : null,
@@ -164,8 +221,8 @@ export async function fetchX(postId: string, fetcher: Fetcher = fetch): Promise<
       quoteBudget -= text.length;
       return [{ ...quote, text }];
     });
-  return { sourceTitle: (first.text || `@${first.handle}`).slice(0, 150), author: `${first.name} (@${first.handle})`,
+  return { sourceTitle: (first.articleTitle || first.text || `@${first.handle}`).slice(0, 150), author: `${first.name} (@${first.handle})`,
     siteName: 'X', text: text.slice(0, MAX_TEXT_LENGTH), quotes, quoteIds: chain.flatMap(post => post.quoteId ? [post.quoteId] : []), refUrls: chain.flatMap(post => post.urls), postIds: chain.map(post => post.id), threadPartial: partial,
     images: imageUrls(chain.flatMap(post => post.images)), publishedAt: first.publishedAt,
-    warning: provider === 'syndication' ? 'syndication_may_truncate' : chain.some(post => post.quoteMissing) ? 'quote_unavailable' : null };
+    warning: provider === 'syndication' || chain.some(post => post.articleFallback) ? 'syndication_may_truncate' : chain.some(post => post.quoteMissing) ? 'quote_unavailable' : null };
 }
