@@ -29,7 +29,7 @@ export const strings = {
   listHint: '説明をもとに、AI がアイテムをこのリストに振り分けます。', edit: '編集',
   confirmListDelete: 'このリストを削除しますか？ 中のアイテムは残ります。',
   addendaTitle: '追記', addendumNew: '新着', addendumBadge: '追記あり', addendumSource: (author: string) => `${author} の投稿`,
-  points: '要点', summary: '要約', quotes: '引用元', sourceTitle: '元のタイトル', originalText: '取得した本文', originalUrl: '元の URL', detail: '詳細', sort: '並び順',
+  points: '要点', summary: '要約', quotes: '引用元', linkedPages: 'リンク先', sourceTitle: '元のタイトル', originalText: '取得した本文', originalUrl: '元の URL', detail: '詳細', sort: '並び順',
   published: '投稿', stored: '保存', openBrowser: 'ブラウザで開く', openX: 'X アプリで開く', quoteLink: '元のポストを開く',
   partialThread: 'スレッドの途中までしか取得できていない可能性があります。', partialContent: '本文または引用元の一部を取得できていない可能性があります。',
   pendingHint: '本文の取得後に、AI が要約・タグ・リストを付けます。', summaryPending: '要約はまだありません。',

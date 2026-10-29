@@ -62,6 +62,7 @@ export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | 
   canonical_url: string; created_at: number; status: string; error: string | null; fetch_status: string; fetch_error: string | null;
   read: boolean; favorite: boolean; has_unread_addenda: boolean; tags: TagRef[] };
 export type Item = Omit<CardItem, 'read' | 'favorite' | 'has_unread_addenda'> & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
+  linked_content: { url: string; title: string; site: string }[];
   quoted_content: { post_id: string; url: string; author: { name: string; screen_name: string }; text: string }[];
   thread_partial: boolean; lists: ListRef[]; published_at: number | null; tags_manual: boolean; lists_manual: boolean;
   read_at: number | null; favorited_at: number | null; addenda_watermark: { from: [number, string]; to: [number, string]; ids: string[] } | null; addenda: { id: string; text: string; source_url: string; author: string | null; created_at: number; unread: boolean }[] };
