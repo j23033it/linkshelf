@@ -28,14 +28,15 @@ const bundled = await build({
       const mode = url.searchParams.get('mode') || 'fallback';
       const repeats = Number(url.searchParams.get('repeats') || 1);
       if (kind === 'ai') {
-        const provider = mode.startsWith('deepseek') ? 'deepseek' : 'openai';
+        const vision = mode.startsWith('google-vision');
+        const provider = vision ? 'google' : mode.startsWith('deepseek') ? 'deepseek' : 'openai';
         if (url.pathname === '/setup') {
           await env.DB.batch([
             env.DB.prepare('DELETE FROM items'), env.DB.prepare('DELETE FROM ai_usage'),
             env.DB.prepare('DELETE FROM tags'), env.DB.prepare('DELETE FROM lists'),
             env.DB.prepare(\`UPDATE settings SET ai_provider=?,ai_model=?,ai_api_key_encrypted=?,daily_limit=100000,
               cost_limit_1h=100000,cost_limit_24h=100000,ai_paused=0,ai_pause_reason=NULL\`)
-              .bind(provider, provider === 'deepseek' ? 'deepseek-flash' : 'gpt-6-luna', await encrypt('mock-provider-key', env.ENCRYPTION_KEY)),
+              .bind(provider, vision ? 'gemini-3.1-flash-lite' : provider === 'deepseek' ? 'deepseek-flash' : 'gpt-6-luna', await encrypt('mock-provider-key', env.ENCRYPTION_KEY)),
           ]);
           const tagCount = Number(url.searchParams.get('tags') || 100), listCount = Number(url.searchParams.get('lists') || 20);
           await env.DB.batch([
@@ -45,8 +46,9 @@ const bundled = await build({
           ]);
           for (let offset = 0; offset < repeats; offset += 100) await env.DB.batch(Array.from({ length: Math.min(100, repeats - offset) }, (_, i) => {
             const id = 'item' + (offset + i);
-            return env.DB.prepare(\`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,created_at)
-              VALUES(?,?,?,'web','web',?,'done',0)\`).bind(id, 'https://example.com/' + id, 'https://example.com/' + id, '日本語の本文です。'.repeat(1800));
+            return env.DB.prepare(\`INSERT INTO items(id,url,canonical_url,kind,source,content_text,fetch_status,created_at,dedupe_key,image_urls)
+              VALUES(?,?,?,?,'web',?,'done',0,?,?)\`).bind(id, 'https://example.com/' + id, 'https://example.com/' + id, vision ? 'x' : 'web', '日本語の本文です。'.repeat(1800),
+                'https://example.com/' + id, vision ? JSON.stringify(Array.from({ length: 4 }, (_, j) => 'https://pbs.twimg.com/media/id' + j + '?format=png')) : null);
           }));
           snapshot = { settings: await env.DB.prepare('SELECT * FROM settings WHERE id=1').first(),
             item: await env.DB.prepare('SELECT * FROM items LIMIT 1').first(),
@@ -58,7 +60,8 @@ const bundled = await build({
           points: ['要点その一です', '要点その二です', '要点その三です'], summary: '日本語の要約本文です。'.repeat(20),
           tags: ['既存タグ1', '既存タグ2'], list_ids: ['list1', 'list2'] }) }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 12000, completion_tokens: 900 } });
-        let calls = 0, done = 0, statements = 0;
+        let calls = 0, images = 0, done = 0, statements = 0;
+        const imageBytes = new Uint8Array(200 * 1024); imageBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
         const mockDB = { prepare(sql) {
           statements++;
           const statement = { bind() { return statement; },
@@ -66,11 +69,12 @@ const bundled = await build({
             async all() { return { results: sql.includes('FROM tags') ? snapshot.tags : snapshot.lists }; },
             async run() { return { meta: { changes: 1 } }; } };
           return statement;
-        }, async batch(prepared) { return prepared.map(() => ({ meta: { changes: 1 } })); } };
+        }, async batch(prepared) { return prepared.map(() => ({ meta: { changes: 1 }, results: [] })); } };
         const runtime = mode.endsWith('mockdb') ? { ...env, DB: mockDB } : env;
         for (let i = 0; i < repeats; i++) {
           let attempt = 0;
-          const result = await processItem(runtime, 'item' + i, async () => {
+          const result = await processItem(runtime, 'item' + i, async url => {
+            if (String(url).startsWith('https://pbs.twimg.com/')) { images++; return new Response(imageBytes); }
             calls++;
             if (mode.startsWith('deepseek') && attempt++ === 0) return Response.json({ choices: [{ message: { content: '' }, finish_reason: 'stop' }],
               usage: { prompt_tokens: 12000, completion_tokens: 10 } });
@@ -78,7 +82,7 @@ const bundled = await build({
           });
           if (result === 'done') done++;
         }
-        return Response.json({ kind, mode: 'processItem-' + mode, done, callsPerItem: calls / repeats, statementsPerItem: statements / repeats, tags: snapshot.tags.length, lists: snapshot.lists.length });
+        return Response.json({ kind, mode: 'processItem-' + mode, done, callsPerItem: calls / repeats, imagesPerItem: images / repeats, statementsPerItem: statements / repeats, tags: snapshot.tags.length, lists: snapshot.lists.length });
       }
       const paragraph = '<p>Readable article text with useful facts &amp; details.</p>';
       const payload = kind === 'pdf' ? '%PDF-1.7\\n' + 'x'.repeat(size - 20) : kind === 'excluded'
@@ -126,6 +130,7 @@ try {
     { mode: 'openai', kind: 'ai', size: 1 },
     { mode: 'openai-mockdb', kind: 'ai', size: 0 }, { mode: 'deepseek-mockdb', kind: 'ai', size: 0 },
     { mode: 'openai-mockdb', kind: 'ai', size: 1 }, { mode: 'deepseek-mockdb', kind: 'ai', size: 1 },
+    { mode: 'google-vision', kind: 'ai', size: 0 }, { mode: 'google-vision-mockdb', kind: 'ai', size: 0 },
     { mode: 'markdown', kind: 'pdf', size: 0 }, { mode: 'markdown', kind: 'pdf', size: 1 },
   ];
   const selection = process.argv[2];
