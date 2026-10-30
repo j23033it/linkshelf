@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv, Bindings } from './types';
 import { createList, detail, LibraryError, listItems, updateList } from './library';
-import { changeMembership, metadataPage, removeList, renameTag } from './library-operations';
+import { changeMembership, metadataPage, removeItems, removeList, renameTag } from './library-operations';
 import { redirectTarget } from './dedupe';
 import { requestResummary } from './ai/routes';
 import { getSettings } from './ai/store';
@@ -54,6 +54,8 @@ export const mcpTools: Tool[] = [
         addenda: (row.addenda as { text: string; source_url: string; author: string | null; created_at: number }[]).map(({ text, source_url, author, created_at }) => ({ text, source_url, author, created_at })),
         content_text: row.content_text ?? '', body_truncated: Number(row.body_length ?? 0) > limit };
     }),
+  tool('items_delete', 'IRREVERSIBLE: delete bookmarks and their tags, list memberships and addenda. First preview targets with dry_run=true (default); only explicit false executes. Merged IDs are not followed or deleted.',
+    { item_ids: itemIds, dry_run: dry }, ['item_ids'], (env, a) => removeItems(env.DB, a.item_ids as string[], a.dry_run !== false), false, true),
   tool('lists_list', 'List bookmark lists with item counts. Cursor pages contain at most 20 lists.', page, [],
     (env, a) => metadataPage(env.DB, 'lists', a.cursor as string | undefined, a.limit as number | undefined)),
   tool('lists_create', 'Create a list (maximum 100 lists). All three fields are required; description may be empty.', listInput, ['name', 'icon', 'description'],

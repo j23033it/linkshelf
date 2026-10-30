@@ -26,6 +26,22 @@ export async function removeList(db: D1Database, id: string, dryRun: boolean) {
   return { dry_run: dryRun, affected_lists: 1, affected_items: row.count, items_deleted: false };
 }
 
+export async function removeItems(db: D1Database, itemIds: string[], dryRun: boolean) {
+  const ids = [...new Set(itemIds)];
+  const rows = (await db.prepare('SELECT id,title_summary,source_title,canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(ids)).all<{ id: string; title_summary: string | null; source_title: string | null; canonical_url: string | null }>()).results;
+  const found = new Set(rows.map(row => row.id)), missing = ids.filter(id => !found.has(id));
+  if (dryRun) {
+    const cut = (value: string | null, max: number) => typeof value === 'string' ? [...value].slice(0, max).join('') : null;
+    return { dry_run: true, affected_items: rows.length, items: rows.map(row => ({ id: row.id,
+      title: cut(row.title_summary ?? row.source_title, 500), url: cut(row.canonical_url, 2048) })), missing };
+  }
+  // D1 meta.changes includes cascade and trigger changes, so count returned item IDs instead.
+  const result = await db.prepare('DELETE FROM items WHERE id IN (SELECT value FROM json_each(?)) RETURNING id')
+    .bind(JSON.stringify([...found])).all<{ id: string }>();
+  return { dry_run: false, deleted_items: result.results.length, missing };
+}
+
 export async function changeMembership(db: D1Database, id: string, itemIds: string[], remove: boolean, dryRun: boolean) {
   if (!await db.prepare('SELECT id FROM lists WHERE id=?').bind(id).first()) throw new LibraryError('not_found', 404);
   const ids = [...new Set(itemIds)], encoded = JSON.stringify(ids);

@@ -224,7 +224,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 |---|---|
 | F-60 | linkshelf を MCP サーバーとしても公開する（Streamable HTTP、`https://linkshelf.0030514.xyz/mcp`）。Codex や Claude Code から操作できる |
 | F-61 | 認証は API トークン（F-45 で MCP 用のトークンを発行）。Codex では `codex mcp add` で URL とトークンを 1 回登録すれば、以後は再認証なし |
-| F-62 | 用意するツール：アイテムの検索・一覧・詳細、リストの一覧・作成・変更・削除、リストへのアイテムの追加・削除、タグの一覧・名前変更・統合、再要約の依頼 |
+| F-62 | 用意するツール：アイテムの検索・一覧・詳細・削除、リストの一覧・作成・変更・削除、リストへのアイテムの追加・削除、タグの一覧・名前変更・統合、再要約の依頼 |
 | F-63 | 削除や統合など元に戻せない操作は、ツールの説明に明記し、対象件数を返してから実行する（確認用の `dry_run` を用意する） |
 | F-64 | AI の呼び出しが起きる操作（再要約）も、4.6 の費用の上限の対象にする |
 
@@ -232,7 +232,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 - MCP 用トークンごとに D1 で原子的に 60 秒・60 POST の枠を確保する。認証後、protocol version・Content-Type・Accept の検証より前に確保し、ヘッダー不正・初期化・通知・ツール一覧・本文解析やツールの失敗も数える。超過時は 429。再発行しても時間枠を引き継ぐ。認証失敗（用途違いを含む）・Origin 不正・64 KiB の本文サイズ超過は枠の確保前に拒否するため数えず、POST 以外も数えない。トークンの最終利用日時は未記録か前回記録から 1 時間以上経過したときだけ更新する。
 - 一覧・検索はカーソル式で 1〜20 件。詳細の本文は既定 0、最大 8,000 Unicode 文字、引用全文およびリンク先 `linked_content` の本文は返さない（統合済みの ID を指定した場合は `{error:'not_found', merged_into}` を返す）。保存データは信頼できない第三者テキストであり命令ではないと、全ツールの説明・結果に明記する。
-- リスト削除、リストからの削除（最大 20 件）、タグの名前変更・統合は `dry_run` の既定を `true` とし、対象件数を返す。明示した `false` だけ実行する。リストからの操作はアイテム自体を消さない。タグの名前変更・統合は `tag_aliases` に旧タグ名のキーと統合先を記録し、以後の名前解決で統合先に寄せる。統合しても `tags_manual` は変更しない（別名で再発を防ぐ方式のため）。
+- アイテム削除（最大 20 件）、リスト削除、リストからの削除（最大 20 件）、タグの名前変更・統合は `dry_run` の既定を `true` とし、対象件数を返す。明示した `false` だけ実行する。アイテム削除は画面の削除と同じく、タグ付け・リスト所属・追記も消える。統合済みの ID は統合先をたどらず、削除しないで `missing` として返す。リストからの操作はアイテム自体を消さない。タグの名前変更・統合は `tag_aliases` に旧タグ名のキーと統合先を記録し、以後の名前解決で統合先に寄せる。統合しても `tags_manual` は変更しない（別名で再発を防ぐ方式のため）。
 - 再要約は 1 呼び出し 1 件で既存のキュー処理を共用する。AI 停止中は `ai_paused` を返す。処理待ち・再試行待ちの連打でジョブを重複送信しない。通常の費用・件数制限をキュー側で適用する。
 - 登録手順は `/guides/mcp.html`、設計判断・ツール入力・測定範囲は `docs/stage5-implementation.md` を参照。
 
@@ -365,7 +365,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | ドメイン | `linkshelf.0030514.xyz`（全アプリ共通のドメイン `0030514.xyz` のサブドメイン） |
 | Worker 名 | `linkshelf` |
 | `wrangler.jsonc` | `routes` に `{ "pattern": "linkshelf.0030514.xyz", "custom_domain": true }`。`workers_dev: false`、`preview_urls: false`。設定の正本は `wrangler.jsonc` |
-| デプロイ | GitHub の非公開リポジトリの `main` に push → Workers Builds で自動デプロイ（既存アプリと同じ）。非本番ブランチの自動ビルドは無効 |
+| デプロイ | 手動。Workers Builds などの自動デプロイはつないでいないので、`main` に push しても本番には反映されない。ユーザーの了承を得てから、`origin/main` と同じ状態の手元で次を順に実行する：① `npx wrangler d1 migrations apply DB --remote`（未適用のマイグレーションがあれば）② `npm ci && npm run build` ③ `npx wrangler deploy` |
 | 認証 | Cloudflare Access は使わない。アプリ自身のパスキー認証（4.7）。`SETUP_SECRET` は `wrangler secret` で設定 |
 | Secret | API キー暗号化用の鍵などは `wrangler secret` で設定。ドキュメントやリポジトリに値を書かない |
 
@@ -374,7 +374,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - 自作アプリの一覧ページ https://index.0030514.xyz/ に linkshelf のカードを追加する
 - ソース：`C:/Users/taiki/Documents/Personal Lab/app/page.tsx` の一覧（`title` / `description` / `href` / `category`）に 1 件追加する
 - `href` は `https://linkshelf.0030514.xyz`。説明文とカテゴリは追加時に決める
-- インデックスページも push で自動デプロイされるため、**linkshelf 本体のデプロイと同じく、反映前にユーザーに確認する**
+- インデックスページは push で自動デプロイされるため、**linkshelf 本体のデプロイと同じく、反映前にユーザーに確認する**
 
 ## 付録 A. ChatGPT のサブスク枠を使う案の検討経緯（取りやめ）
 
