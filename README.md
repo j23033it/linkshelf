@@ -675,6 +675,10 @@ Measured 2026-10-26, Windows / Node 24.11.0, mean CPU milliseconds per operation
 | DeepSeek with one repair, 100 / 20 | 0.313 | 12.500 |
 | OpenAI, 500 tags / 100 lists | 0.484 | 10.625 |
 | DeepSeek with one repair, 500 / 100 | 0.563 | not measured |
+| Google free tier, four 200 KiB images fetched, 100 / 20 (2026-10-30) | 3.953 | 12.813 |
+
+The image case fetches four images and attaches two under the 512 KiB total limit.
+These local averages do not establish a production CPU bound.
 
 HTML averages below show approximately 512 KiB / 1 MiB. Conversion/input sniffing,
 stream handling and local parsing are included; real remote conversion is mocked.

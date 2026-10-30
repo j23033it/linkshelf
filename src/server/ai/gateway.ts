@@ -16,11 +16,12 @@ export const AI_TIMEOUT_MS = 30_000;
 export const AI_TEST_TIMEOUT_MS = 20_000;
 export const MAX_OUTPUT_TOKENS = 1800;
 export type Message = { role: 'system' | 'user'; content: string };
+export type ImageMessage = { role: 'user'; content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
 export function gatewayReady(env: Bindings) {
   return !!env.CF_AIG_TOKEN && !!env.CF_ACCOUNT_ID && !!env.AI_GATEWAY_ID
     && !env.CF_ACCOUNT_ID.startsWith('REPLACE_') && !env.AI_GATEWAY_ID.startsWith('REPLACE_');
 }
-export function requestBody(provider: Provider, model: string, messages: Message[], maxTokens: number, test = false,
+export function requestBody(provider: Provider, model: string, messages: (Message | ImageMessage)[], maxTokens: number, test = false,
   schema: object = test ? { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } } : SUMMARY_SCHEMA,
   schemaName = test ? 'connection_test' : 'bookmark_summary') {
   return { model, messages, stream: false,
