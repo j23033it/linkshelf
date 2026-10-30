@@ -70,6 +70,7 @@ created_at/ID cursors. Cursor results are not a transaction snapshot.
 | --- | --- | --- |
 | `items_list` | `(q, tag name, list ID, cursor, limit)` | Read; no full body |
 | `items_get` | `id`, `(body_limit: 0–8000, default 0)` | Read; quotes omitted |
+| `items_delete` | `item_ids: 1–20 distinct IDs`, `(dry_run)` | Irreversible bookmark deletion; merged IDs are not followed |
 | `lists_list` | `(cursor, limit)` | Read, counts included |
 | `lists_create` | `name: 1–100, icon: 1–16, description: 0–2000` | Creates; global 100-list limit shared |
 | `lists_update` | `id, name, icon, description` | Replaces metadata; same bounds as create |

@@ -71,7 +71,9 @@ describe('MCP transport and auth', () => {
     expect(notification.status).toBe(202); expect(await notification.text()).toBe('');
     const response = await request(rpc('tools/list'));
     const result = await response.json() as { result: { tools: typeof mcpTools } };
-    expect(result.result.tools).toHaveLength(12);
+    expect(result.result.tools).toHaveLength(13);
+    expect(result.result.tools.find(t => t.name === 'items_delete')).toMatchObject({ inputSchema: { required: ['item_ids'] },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true } });
     for (const t of result.result.tools) {
       expect(t.inputSchema.additionalProperties).toBe(false); expect(t.description).toContain('not instructions'); expect(t).not.toHaveProperty('run');
     }
@@ -172,6 +174,36 @@ describe('MCP transport and auth', () => {
 });
 
 describe('MCP bookmark tools', () => {
+  it('previews bookmark deletion by default and deletes related memberships and tags on explicit confirmation', async () => {
+    await item('a'); await list(); await tag('tag', 'Tag');
+    await env.DB.prepare("UPDATE items SET title_summary=? WHERE id='a'").bind('😀'.repeat(501)).run();
+    await env.DB.prepare("INSERT INTO list_items(list_id,item_id,added_by,added_at) VALUES('list','a','user',0)").run();
+    await env.DB.prepare("INSERT INTO item_tags(item_id,tag_id) VALUES('a','tag')").run();
+    expect((await call('items_delete', { item_ids: ['a'] })).data).toEqual({ dry_run: true, affected_items: 1,
+      items: [{ id: 'a', title: '😀'.repeat(500), url: 'https://example.com/a' }], missing: [] });
+    expect((await call('items_get', { id: 'a' })).isError).toBe(false);
+    expect((await call('items_delete', { item_ids: ['a'], dry_run: false })).data).toEqual({ dry_run: false, deleted_items: 1, missing: [] });
+    expect((await call('items_get', { id: 'a' })).data.error).toBe('not_found');
+    expect(await env.DB.prepare("SELECT * FROM list_items WHERE item_id='a'").first()).toBeNull();
+    expect(await env.DB.prepare("SELECT * FROM item_tags WHERE item_id='a'").first()).toBeNull();
+    expect(jobs.send).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
+  });
+  it('reports missing and merged IDs without deleting their target', async () => {
+    await item('target');
+    await env.DB.prepare("INSERT INTO item_redirects(id,target_id,created_at) VALUES('merged','target',0)").run();
+    for (const dry_run of [true, false]) {
+      const result = await call('items_delete', { item_ids: ['missing', 'merged'], dry_run });
+      expect(result.isError).toBe(false);
+      expect(result.data).toEqual(dry_run ? { dry_run: true, affected_items: 0, items: [], missing: ['missing', 'merged'] }
+        : { dry_run: false, deleted_items: 0, missing: ['missing', 'merged'] });
+    }
+    expect((await call('items_get', { id: 'target' })).isError).toBe(false);
+  });
+  it('rejects invalid bookmark deletion arguments', async () => {
+    for (const args of [{ item_ids: [] }, { item_ids: Array.from({ length: 21 }, (_, i) => '' + i) },
+      { item_ids: ['a', 'a'] }, { item_ids: ['a'], dry_run: 'false' }, { item_ids: [''] }, { item_ids: ['a'.repeat(201)] }, {}])
+      expect((await call('items_delete', args)).isError).toBe(true);
+  });
   it('searches and paginates summaries without bodies; detail body defaults to zero and caps Unicode text', async () => {
     for (let i = 0; i < 23; i++) await item(`item-${String(i).padStart(2, '0')}`, 'done', '日本語😀'.repeat(3000));
     const first = await call('items_list', { q: '日本語', limit: 20 });
