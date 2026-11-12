@@ -126,7 +126,7 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
   // Only accept fields whose accounting semantics fit the reservation. A new
   // field needs review before any further paid calls, even if its value is zero.
   const known = new Set(['prompt_tokens', 'completion_tokens', 'total_tokens',
-    ...(provider === 'deepseek' ? ['prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'] : []),
+    ...(provider === 'deepseek' || provider === 'engy' ? ['prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'] : []),
     'prompt_tokens_details.cached_tokens', 'prompt_tokens_details.cache_write_tokens',
     // OpenAI-style reasoning tokens (engy / DeepSeek report them too); see the output rule below.
     ...(provider === 'google' ? [] : ['completion_tokens_details.reasoning_tokens'])]);
@@ -153,6 +153,11 @@ export function readUsage(provider: Provider, value: unknown): Tokens | null {
   if (unrecognized) throw new AiError('usage_unrecognized', safeUsagePaths(unknownPaths));
   if (!valid || !count(value.prompt_tokens) || !count(value.completion_tokens)) return null;
   const input = value.prompt_tokens;
+  if (provider === 'engy') {
+    const hit = value.prompt_cache_hit_tokens, miss = value.prompt_cache_miss_tokens;
+    if (count(hit) && hit > input || count(miss) && miss > input) return null;
+    if (count(hit) && count(miss) && miss !== input - hit) return null;
+  }
   let cached = 0, cacheWrite = 0, output = value.completion_tokens;
   if (provider === 'deepseek') {
     if (count(value.prompt_cache_hit_tokens)) cached = value.prompt_cache_hit_tokens;
