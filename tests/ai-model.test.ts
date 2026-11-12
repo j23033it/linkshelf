@@ -36,6 +36,24 @@ describe('AI output validation and provider differences', () => {
       .toEqual({ input: 100, cached: 70, output: 40 });
     expect(readUsage('deepseek', { prompt_tokens: 100, completion_tokens: 40, prompt_cache_hit_tokens: 70, prompt_cache_miss_tokens: 40 })).toBeNull();
   });
+  it('validates engy cache hit/miss without using them for discounts', () => {
+    const usage = { prompt_tokens: 24430, completion_tokens: 1800, prompt_cache_hit_tokens: 20000 };
+    expect(readUsage('engy', usage)).toEqual({ input: 24430, cached: 0, output: 1800 });
+    expect(readUsage('engy', { ...usage, prompt_tokens_details: { cached_tokens: 20000 } }))
+      .toEqual({ input: 24430, cached: 20000, output: 1800 });
+    expect(readUsage('engy', { ...usage, prompt_cache_miss_tokens: 4430 }))
+      .toEqual({ input: 24430, cached: 0, output: 1800 });
+    for (const extra of [
+      { prompt_cache_hit_tokens: 24431 }, { prompt_cache_hit_tokens: -1 }, { prompt_cache_hit_tokens: 1.5 },
+      { prompt_cache_hit_tokens: Number.MAX_SAFE_INTEGER + 1 }, { prompt_cache_miss_tokens: 4431 },
+      { prompt_cache_miss_tokens: -1 }, { prompt_cache_miss_tokens: 1.5 }, { prompt_cache_miss_tokens: '4430' },
+    ]) expect(readUsage('engy', { ...usage, ...extra })).toBeNull();
+    expect(readUsage('engy', { prompt_tokens: 24430, completion_tokens: 1800, prompt_cache_miss_tokens: 24431 })).toBeNull();
+  });
+  it.each(['openai', 'google'] as const)('rejects %s cache hit fields as unknown', provider => {
+    expect(() => readUsage(provider, { prompt_tokens: 100, completion_tokens: 40, prompt_cache_hit_tokens: 70 }))
+      .toThrow('usage_unrecognized');
+  });
   it('conservatively includes Google thought tokens from total_tokens', () => {
     expect(readUsage('google', { prompt_tokens: 100, completion_tokens: 20, total_tokens: 150 })).toEqual({ input: 100, cached: 0, output: 50 });
     expect(readUsage('google', { prompt_tokens: 100, completion_tokens: 70, total_tokens: 150 })?.output).toBe(70);
@@ -60,7 +78,7 @@ describe('AI output validation and provider differences', () => {
     expect(readUsage('openai', { prompt_tokens: 10, completion_tokens: 1,
       prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: 7 } })).toBeNull();
   });
-  it.each(['openai', 'google', 'deepseek'] as const)('rejects unknown %s usage fields rather than adding unreserved charges', provider => {
+  it.each(['openai', 'google', 'deepseek', 'engy'] as const)('rejects unknown %s usage fields rather than adding unreserved charges', provider => {
     for (const extra of [{ prompt_tokens_details: { new_tokens: 4000 } }, { new_tokens: 0 },
       { new_kind: 10 }, { completion_tokens_details: { new_kind: 10 } }, { new_tokens: -1 }]) {
       expect(() => readUsage(provider, { prompt_tokens: 4000, completion_tokens: 1800, ...extra })).toThrow('usage_unrecognized');
