@@ -92,7 +92,7 @@ it('keeps fallback and repair with maximum input sizes within the AI budget', as
   const count=countingDb(env.DB); envs.DB=count.db;
   const fetcher=vi.fn<Fetcher>().mockResolvedValueOnce(new Response('',{status:500})).mockResolvedValueOnce(response({bad:true})).mockResolvedValueOnce(response({new_info:true,addendum:'新情報です。'}));
   expect(await processItem(envs,'n',fetcher)).toBe('done'); expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(count.state.queries).toBe(19); expect(count.state.maxBinds).toBe(16);
+  expect(count.state.queries).toBe(19); expect(count.state.maxBinds).toBe(20);
 });
 
 it('resaving an absorbed URL returns its survivor without fetching or AI', async()=>{

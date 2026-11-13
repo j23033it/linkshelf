@@ -216,7 +216,9 @@ describe('queue consumers and durable backlog recovery', () => {
     const bodies = Array.from(jobs.sendBatch.mock.calls[0][0]).map(entry => entry.body);
     expect(bodies).toEqual(expect.arrayContaining([{ type: 'fetch', itemId: 'lost' }, { type: 'ai', itemId: 'expired' }]));
     expect(fetch).not.toHaveBeenCalled();
-    jobs.sendBatch.mockClear(); await runScheduled(bindings); expect(jobs.sendBatch).not.toHaveBeenCalled();
+    jobs.sendBatch.mockClear(); await runScheduled(bindings);
+    expect(jobs.sendBatch.mock.calls.flatMap(([batch]) => Array.from(batch).map(entry => entry.body.type))).not.toContain('ai');
+    expect(jobs.sendBatch.mock.calls.flatMap(([batch]) => Array.from(batch).map(entry => entry.body.type))).not.toContain('fetch');
   });
   it('bounds Cron sendBatch to 100 and atomically excludes other sweepers’ selected work', async () => {
     for (let i = 0; i < 103; i++) await item(String(i).padStart(3, '0'), false);

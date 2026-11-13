@@ -101,13 +101,15 @@ export async function fetchItemContent(db: D1Database, itemId: string, fetcher: 
     const postIds = JSON.stringify(content.postIds);
     const saved = await db.batch([db.prepare(`UPDATE items SET source_title=?,author=?,site_name=?,content_text=?,quoted_content=?,linked_content=?,
       thread_post_ids=?,thread_partial=?,image_urls=?,published_at=?,fetch_status=?,fetch_error=?,fetched_at=?,fetch_retryable=?,
+      thumbnail_url=CASE WHEN kind='web' AND ? THEN ? ELSE thumbnail_url END,
+      thumbnail_checked_at=CASE WHEN kind='web' AND ? THEN ? ELSE thumbnail_checked_at END,
       job_enqueued_at=CASE WHEN ? THEN job_enqueued_at ELSE NULL END
       WHERE id=? AND fetch_attempted_at=? AND fetch_status='fetching'`)
       .bind(content.sourceTitle, content.author, content.siteName, content.text || fallback || null,
         content.quotes.length ? JSON.stringify(content.quotes) : null, linked,
         JSON.stringify(content.postIds), Number(content.threadPartial), JSON.stringify(content.images), content.publishedAt,
         content.text ? 'done' : 'failed', content.warning, content.text ? Date.now() : null,
-        Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(willRetry), itemId, now),
+        Number(!!content.text || retryable(content.warning ?? 'empty_content')), Number(!!content.text), content.thumbnail ?? null, Number(!!content.text), Date.now(), Number(willRetry), itemId, now),
       db.prepare(`INSERT OR IGNORE INTO item_posts(post_id,item_id)
         SELECT value,? FROM json_each(?) WHERE EXISTS(SELECT 1 FROM items WHERE id=? AND fetch_attempted_at=? AND fetch_status='done')`)
         .bind(itemId, postIds, itemId, now),

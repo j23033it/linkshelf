@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
+import { dayLabel, cardTags, overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
 import { isStale } from '../src/client/reads';
 import type { CardItem } from '../src/client/api';
 
@@ -81,4 +81,15 @@ it('does not expire an optimistic read while its POST is in flight', () => {
   expect(overlayItems([server],overlay)[0].has_unread_addenda).toBe(false);
   reconcileOverlay(overlay,new Map(overlay),[server]);
   expect(overlayItems([server],overlay)[0].has_unread_addenda).toBe(true);
+});
+
+
+it('formats local day headings and sorts up to two tags by count', () => {
+  const now = new Date(2026, 10, 11, 12);
+  expect(dayLabel(new Date(2026, 10, 11).getTime(), now)).toBe('今日');
+  expect(dayLabel(new Date(2026, 10, 10).getTime(), now)).toBe('昨日');
+  expect(dayLabel(new Date(2026, 10, 9).getTime(), now)).toContain('11月9日');
+  expect(dayLabel(new Date(2025, 9, 3).getTime(), now)).toContain('2025年');
+  const item = { ...card('a'), tags: [{id:'a',name:'A'}, {id:'b',name:'B'}, {id:'c',name:'C'}] };
+  expect(cardTags(item, [{id:'a',name:'A',count:3},{id:'b',name:'B',count:1}]).map(tag => tag.name)).toEqual(['B','A']);
 });

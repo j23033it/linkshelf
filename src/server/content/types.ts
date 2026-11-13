@@ -7,6 +7,7 @@ export interface Quote {
 }
 export interface LinkCard { url: string; title: string; description: string; domain: string }
 export interface Content {
+  thumbnail?: string | null;
   sourceTitle: string;
   author: string | null;
   siteName: string;

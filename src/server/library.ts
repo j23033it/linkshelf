@@ -70,14 +70,24 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
     if (!Array.isArray(decoded) || decoded.length !== 2 || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) throw new LibraryError('invalid_cursor');
     where.push('(i.created_at,i.id)<(?,?)'); values.push(decoded[0], decoded[1]);
   }
-  const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,
+  const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,i.detail_summary,i.thumbnail_url,i.image_urls,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
     i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.read_at IS NULL) AS has_unread_addenda,${tagsSql} AS tags
     FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT ${limit + 1}`).bind(...values).all()).results;
   const page = rows.slice(0, limit), last = page.at(-1);
   return { items: page.map(row => {
-    const { read_at, favorited_at, ...card } = row;
-    return { ...card, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
+    const { read_at, favorited_at, detail_summary, thumbnail_url, image_urls, ...card } = row;
+    let hook: string | null = null, thumbnail: string | null = null;
+    try {
+      const summary = JSON.parse(String(detail_summary));
+      const value = typeof summary?.hook === 'string' && summary.hook.trim() ? summary.hook : summary?.points?.[0];
+      if (typeof value === 'string' && value.trim()) hook = value;
+    } catch { /* Old or malformed summaries do not break the list. */ }
+    try {
+      const raw = row.kind === 'web' ? thumbnail_url : row.kind === 'x' ? JSON.parse(String(image_urls))?.[0] : null;
+      if (typeof raw === 'string' && (row.kind !== 'web' || raw.length <= 2048)) { const url = new URL(raw); if (url.protocol === 'https:') thumbnail = url.href; }
+    } catch { /* Ignore invalid image URLs. */ }
+    return { ...card, hook, thumbnail, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
   }), next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
 }
 libraryRoutes.get('/items', async c => {
