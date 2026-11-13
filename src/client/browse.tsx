@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api, date, domain, useAction, useRead, type CardItem, type List, type Tag, type TagSuggestion, type Usage } from './api';
+import { api, domain, useAction, useRead, type CardItem, type List, type Tag, type TagSuggestion, type Usage } from './api';
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
@@ -37,13 +37,28 @@ export function storeBrowse(cache: BrowseCache, url: string, page: { items: Card
   const expired = invalidated || cache.get(url)?.updatedAt === 0;
   cache.set(url, { items: page.items, next_cursor: page.next, scroll: page.scroll, updatedAt: expired ? 0 : updatedAt });
 }
-export function ItemCard({ item, selected, paused, open }: { item: CardItem; selected: boolean; paused: boolean; open: () => void }) {
-  const pending = item.status !== 'done';
+export function dayLabel(timestamp: number, now = new Date()) {
+  const value = new Date(timestamp), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
+  const day = new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  if (day === today.getTime()) return s.today;
+  if (day === yesterday.getTime()) return s.yesterday;
+  return s.cardDateHeading(value.getFullYear() === now.getFullYear() ? null : value.getFullYear(), value.getMonth() + 1, value.getDate(), value.toLocaleDateString('ja-JP', { weekday: 'short' }));
+}
+export function cardTags(item: CardItem, tags: Tag[]) {
+  const counts = new Map(tags.map(tag => [tag.id, tag.count]));
+  return [...item.tags].sort((a, b) => (counts.get(a.id) ?? Infinity) - (counts.get(b.id) ?? Infinity) || a.name.localeCompare(b.name, 'ja')).slice(0, 2);
+}
+export function ItemCard({ item, selected, paused, open, tags = [] }: { item: CardItem; selected: boolean; paused: boolean; open: () => void; tags?: Tag[] }) {
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const pending = item.status !== 'done' && !(item.title_summary && ['pending', 'processing'].includes(item.status));
   const badge = item.fetch_status === 'failed' ? s.fetchFailed : item.status === 'failed' ? s.failed
     : pending ? paused ? s.paused : item.status === 'processing' ? s.processing : s.waiting : '';
   return <a class={`item-card ${pending ? 'pending' : ''} ${selected ? 'selected' : ''}`} href={`/items/${item.id}`} onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) { event.preventDefault(); open(); } }} aria-current={selected ? 'true' : undefined}>
-    <div class={`item-title ${item.read ? '' : 'unread'}`}>{!item.read && <span class="unread-dot" aria-hidden="true" />}{item.title_summary || item.source_title || domain(item.canonical_url)}</div>
-    <div class="meta"><span class={`kind ${item.kind}`}>{item.kind === 'x' ? 'X' : 'Web'}</span><span class="source">{item.kind === 'x' ? item.author : domain(item.canonical_url)}</span><time dateTime={new Date(item.created_at).toISOString()}>{date(item.created_at)}</time>{badge && <span class="badge">{badge}</span>}{item.has_unread_addenda && <span class="badge">{s.addendumBadge}</span>}{item.favorite && <span class="favorite-mark" role="img" aria-label={s.favorite}>★</span>}{item.tags.map(tag => <span class="tag" key={tag.id}>#{tag.name}</span>)}</div>
+    <div class="card-content"><div class={`item-title ${item.read ? '' : 'unread'}`}>{!item.read && <span class="unread-dot" aria-hidden="true" />}{item.title_summary || item.source_title || domain(item.canonical_url)}</div>
+    {item.hook && <div class="card-hook"><span aria-hidden="true">→ </span>{item.hook}</div>}
+    <div class="meta"><span class={`kind ${item.kind}`}>{item.kind === 'x' ? 'X' : 'Web'}</span><span class="source">{item.kind === 'x' ? item.author : domain(item.canonical_url)}</span>{badge && <span class="badge">{badge}</span>}{item.has_unread_addenda && <span class="badge">{s.addendumBadge}</span>}{item.favorite && <span class="favorite-mark" role="img" aria-label={s.favorite}>★</span>}{cardTags(item, tags).map(tag => <span class="tag" key={tag.id}>#{tag.name}</span>)}</div></div>
+    {item.thumbnail && failedImage !== item.thumbnail && <img class="card-thumbnail" src={item.thumbnail} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt="" onError={() => setFailedImage(item.thumbnail ?? null)} />}
   </a>;
 }
 export function ListEditor({ list, close, changed }: { list: List | null; close: () => void; changed: () => void }) {
@@ -155,7 +170,7 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
     <ErrorMessage error={reader.error || metadataError || resume.error || retryAddendum.error} />
     {isTags && <>{skippedSuggestions > 0 && <p role="status">{s.tagSuggestionSkipped(skippedSuggestions)}</p>}<ErrorMessage error={suggestAction.error || applySuggestAction.error} /><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}{suggestions && !suggestions.merges.length && !suggestions.renames.length && <p class="muted" role="status">{s.noTagSuggestions}</p>}</>}
     {isLists && <><div class="rows">{lists.map(list => <div class="list-row" key={list.id}><a class="collection-row" href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }} onContextMenu={e => { e.preventDefault(); setEditing(list); }}><div><span>{list.icon} {list.name}</span><small class="list-description">{list.description}</small></div><span class="muted">{list.count} ›</span></a><button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button></div>)}</div><p class="muted">{s.listHint}</p></>}
-    {!isLists && !isTags && <><div class="item-list">{overlayItems(items, overlay).map(item => <div key={item.id}><ItemCard item={item} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />{isFailed && item.error === 'addendum_failed' && <div class="addendum-failure"><p>{s.errors.addendum_failed}</p><button disabled={retryAddendum.busy} onClick={() => { if (confirm(s.confirmResummarize)) void retryAddendum.run(async () => { await api('/api/items/' + item.id + '/resummarize', 'POST'); changed(); }); }}>{s.resummarize}</button></div>}</div>)}</div>
+    {!isLists && !isTags && <><div class="item-list">{overlayItems(items, overlay).map((item, index, all) => <div key={item.id}>{(index === 0 || new Date(item.created_at).toDateString() !== new Date(all[index - 1].created_at).toDateString()) && <h2 class="date-heading">{dayLabel(item.created_at)}</h2>}<ItemCard item={item} tags={tags} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => navigate('/items/' + item.id, url, selected !== null)} />{isFailed && item.error === 'addendum_failed' && <div class="addendum-failure"><p>{s.errors.addendum_failed}</p><button disabled={retryAddendum.busy} onClick={() => { if (confirm(s.confirmResummarize)) void retryAddendum.run(async () => { await api('/api/items/' + item.id + '/resummarize', 'POST'); changed(); }); }}>{s.resummarize}</button></div>}</div>)}</div>
       {(loading || !loaded) && !reader.error && <p class="empty" role="status">{s.loading}</p>}
       {loaded && !items.length && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isFailed ? s.noFailedItems : isSearch ? search.trim() ? s.noResults : s.searchStart : filter === 'unread' ? s.noUnread : filter === 'favorites' ? s.noFavorites : s.empty}</p>{!isSearch && !isFailed && !filter && <p class="muted">{s.emptyHint}</p>}</div>}
       {next && <div ref={sentinel} class="load-more"><button disabled={loading} onClick={() => void load(next)}>{loading ? s.loading : s.loadMore}</button></div>}

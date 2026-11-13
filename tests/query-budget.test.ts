@@ -36,7 +36,7 @@ it('keeps fetching 20 expanded references within the D1 budget', async () => {
   const counting = countingDb(env.DB);
   expect(await fetchItemContent(counting.db,'budget',fetcher)).toBe('done');
   expect(counting.state.queries).toBe(7);
-  expect(counting.state.maxBinds).toBe(17);
+  expect(counting.state.maxBinds).toBe(21);
 });
 
 it('keeps guarded absorption bounded with maximum reference inputs', async () => {

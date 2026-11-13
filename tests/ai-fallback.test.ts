@@ -58,6 +58,22 @@ describe('primary/fallback AI admission and bounded execution', () => {
     expect(await getSettings(env.DB)).toMatchObject({ ai_429_streak: 0, ai_paused: 0 });
     expect(await usageStatus(env.DB)).toMatchObject({ today: 1, hour: { calls: 2, fallback_operations: 1 } });
   });
+  it('does not repair or retry an invalid hook from DeepSeek', async () => {
+    await configure('deepseek', null); const id = await item();
+    const calls = vi.fn<Fetcher>().mockImplementation(async () => completion(JSON.stringify({ ...summary, hook: 42 })));
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(calls).toHaveBeenCalledTimes(1);
+    const saved = await env.DB.prepare('SELECT detail_summary,retry_count,ai_call_count FROM items WHERE id=?').bind(id).first<{detail_summary:string;retry_count:number;ai_call_count:number}>();
+    expect(saved?.retry_count).toBe(0); expect(saved?.ai_call_count).toBe(1);
+    expect(JSON.parse(saved!.detail_summary)).not.toHaveProperty('hook');
+  });
+  it('routes text to the fallback when the free Gemini minute quota is full', async () => {
+    const now = Date.now();
+    await env.DB.batch(Array.from({length:15},(_,i) => env.DB.prepare(`INSERT INTO ai_usage(id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state) VALUES(?,?,'google',?,1,1,0,?,'test','settled')`).bind(`m${i}`,`m${i}`,DEFAULT_MODELS.google,now-1000)));
+    const calls = vi.fn<Fetcher>().mockImplementation(async () => completion());
+    expect(await processItem(bindings, await item(), calls)).toBe('done');
+    expect(String(calls.mock.calls[0][0])).toContain('/custom-engy/');
+  });
   it('shares a 60-second cooldown with later items and restores primary at expiry', async () => {
     const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now);
     const calls = vi.fn<Fetcher>().mockResolvedValueOnce(http(429)).mockImplementation(async () => completion());

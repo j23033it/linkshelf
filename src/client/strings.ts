@@ -1,5 +1,6 @@
 // Provisional Japanese UI copy: keep all screen text here for the copy editor.
 export const strings = {
+  today: '今日', yesterday: '昨日', cardDateHeading: (year: number | null, month: number, day: number, weekday: string) => `${year === null ? '' : year + '年'}${month}月${day}日（${weekday}）`,
   aiRateRpm: '1 分あたりのリクエスト', aiRateTpm: '1 分あたりの入力トークン', aiRateRpd: '1 日あたりのリクエスト',
   aiRateNote: 'このアプリからの呼び出しだけを数えます。1 日の回数は太平洋時間の 0 時（日本時間 16 時、夏時間中は 17 時）にリセットされます。',
   aiRateUnknownLimit: '上限は未登録',
@@ -62,7 +63,7 @@ export const strings = {
   fetchErrorFallback: '本文を取得できませんでした。', aiErrorFallback: '要約できませんでした。',
   aiSettings: 'AI の設定', aiProvider: 'AI サービス', aiModel: 'モデル', aiDaily: '1 日の処理件数の上限（日本時間）',
   aiPrimary: '優先するサービス', aiFallback: '予備のサービス', aiFallbackNone: 'なし',
-  aiFallbackHint: '優先するサービスが回数制限などで失敗したとき、そのアイテムだけ予備で要約します。回数制限の直後は 60 秒間、予備を使います。',
+  aiFallbackHint: '優先するサービスが回数制限や障害で使えないとき、そのアイテムだけ予備で要約します。優先するサービスが Gemini の無料枠の場合、1 分あたりの上限に近いときや回数制限の直後（通常 60 秒）、1 日の上限に達したときは、画像のない記事を予備で要約します。画像付きの X の記事は予備に回さず、Gemini が使えるようになるまで待ちます。',
   aiSaveServiceFirst: 'サービスとモデルを保存してから、キー・接続テスト・単価を設定してください。',
   aiFallbackUsage: '予備を使った処理数（失敗・確保中を含む）',
   aiHourLimit: '直近 1 時間の費用上限（USD）', aiDayLimit: '直近 24 時間の費用上限（USD）', saveAiSettings: 'AI の設定を保存',

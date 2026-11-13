@@ -59,7 +59,7 @@ export type TagSuggestion = {
 export type ListRef = { id: string; name: string; icon: string; added_by?: 'ai' | 'user' };
 export type List = ListRef & { description: string; count: number };
 export type CardItem = { id: string; kind: 'x' | 'web'; title_summary: string | null; source_title: string | null; author: string | null;
-  canonical_url: string; created_at: number; status: string; error: string | null; fetch_status: string; fetch_error: string | null;
+  canonical_url: string; created_at: number; hook?: string | null; thumbnail?: string | null; status: string; error: string | null; fetch_status: string; fetch_error: string | null;
   read: boolean; favorite: boolean; has_unread_addenda: boolean; tags: TagRef[] };
 export type Item = Omit<CardItem, 'read' | 'favorite' | 'has_unread_addenda'> & { url: string; content_text: string | null; detail_summary: { points: string[]; summary: string } | null;
   linked_content: { url: string; title: string; site: string }[];

@@ -76,14 +76,26 @@ export async function gatewayCall(env: Bindings, provider: Provider, key: string
       // Native Google errors can carry RESOURCE_EXHAUSTED without HTTP 429.
       // Never let the response body override explicit authentication/input errors.
       let exhausted = false;
+      let retryDelayMs: number | undefined, dailyQuota = false;
       if (provider === 'google' && ![401, 403, 413].includes(response.status)) {
         try {
           const data = JSON.parse(new TextDecoder().decode(await readLimited(response, 16 * 1024, signal)));
-          exhausted = data?.error?.status === 'RESOURCE_EXHAUSTED';
+          const visit = (value: unknown) => {
+            if (!value || typeof value !== 'object') return;
+            if (Array.isArray(value)) { value.forEach(visit); return; }
+            const obj = value as Record<string, unknown>;
+            if (obj.status === 'RESOURCE_EXHAUSTED') exhausted = true;
+            if (typeof obj.retryDelay === 'string' && /^\d+(?:\.\d+)?s$/.test(obj.retryDelay)) retryDelayMs = Number(obj.retryDelay.slice(0, -1)) * 1000;
+            if (['quotaId', 'quotaMetric', 'quota_id', 'quota_metric'].some(k => typeof obj[k] === 'string' && /per_?day/i.test(obj[k] as string))) dailyQuota = true;
+            Object.values(obj).forEach(visit);
+          };
+          visit(data);
         } catch { /* HTTP status remains authoritative if the body is unavailable. */ }
       }
       await response.body?.cancel();
-      throw new AiError(response.status === 429 || exhausted ? 'gateway_429' : `ai_http_${response.status}`);
+      const failure = new AiError(response.status === 429 || exhausted ? 'gateway_429' : `ai_http_${response.status}`);
+      failure.retryDelayMs = retryDelayMs; failure.dailyQuota = dailyQuota;
+      throw failure;
     }
     let data;
     try { data = JSON.parse(new TextDecoder().decode(await readLimited(response, 128 * 1024, signal))); }

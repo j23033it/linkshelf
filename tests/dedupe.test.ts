@@ -363,7 +363,7 @@ describe('dedupeSweep', () => {
     // Cron backfills both keys, merges the post group, then queues only the survivor.
     await runScheduled(bindings);
     expect(await ids()).toEqual(['a']);
-    expect(jobs.sendBatch).toHaveBeenCalledOnce();
+    expect(jobs.sendBatch).toHaveBeenCalledTimes(2);
     expect(Array.from(jobs.sendBatch.mock.calls[0][0] as Iterable<{ body: { itemId: string } }>)
       .map(job => job.body.itemId)).toEqual(['a']);
   });
@@ -400,13 +400,13 @@ describe('dedupeSweep', () => {
     expect(jobs.sendBatch).not.toHaveBeenCalled();
     // The first sweep merges 10 groups; only their survivors are AI candidates.
     await runScheduled(bindings);
-    expect(jobs.sendBatch).toHaveBeenCalledOnce();
+    expect(jobs.sendBatch).toHaveBeenCalledTimes(2);
     expect(Array.from(jobs.sendBatch.mock.calls[0][0] as Iterable<{ body: { itemId: string } }>)
       .map(job => job.body.itemId).sort())
       .toEqual(Array.from({ length: 10 }, (_, group) => `g${group}a`));
     // The 11th pair is merged next, and its survivor is then eligible.
     await runScheduled(bindings);
-    expect(jobs.sendBatch).toHaveBeenLastCalledWith([{ body: { type: 'ai', itemId: 'g10a' } }]);
+    expect(jobs.sendBatch).toHaveBeenCalledWith([{ body: { type: 'ai', itemId: 'g10a' } }]);
   });
   it('merges overlapping key and post relations as one component in a single sweep', async () => {
     await item('a', 'https://example.com/a', { created: 1, status: 'done', fetchStatus: 'done', dedupe: 'web:shared' });

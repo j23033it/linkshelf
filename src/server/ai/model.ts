@@ -41,16 +41,18 @@ export function validPrice(value: unknown): value is Price & Record<string, unkn
 export type CallDiagnostics = { http_status: number | null; duration_ms: number };
 export class AiError extends Error {
   diagnostics?: CallDiagnostics;
+  retryDelayMs?: number;
+  dailyQuota?: boolean;
   constructor(code: string, readonly unknownUsagePaths: string[] = []) { super(code); }
 }
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider);
 export type Tag = { id: string; name: string; aliases?: string[] };
 export type List = { id: string; name: string; description: string };
-export type Summary = { title: string; points: string[]; summary: string; tags: string[]; list_ids: string[] };
+export type Summary = { title: string; points: string[]; summary: string; hook?: string | null; tags: string[]; list_ids: string[] };
 export const SUMMARY_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['title', 'points', 'summary', 'tags', 'list_ids'],
+  type: 'object', additionalProperties: false, required: ['title', 'points', 'summary', 'hook', 'tags', 'list_ids'],
   properties: {
-    title: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, summary: { type: 'string' },
+    title: { type: 'string' }, hook: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, summary: { type: 'string' },
     tags: { type: 'array', items: { type: 'string' } }, list_ids: { type: 'array', items: { type: 'string' } },
   },
 };
@@ -83,7 +85,7 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 export function validateSummary(content: unknown, tags: Tag[], lists: List[]): Summary {
   let data: unknown;
   try { data = typeof content === 'string' ? JSON.parse(content) : null; } catch { throw new AiError('invalid_ai_output'); }
-  if (!record(data) || Object.keys(data).sort().join(',') !== 'list_ids,points,summary,tags,title') throw new AiError('invalid_ai_output');
+  if (!record(data) || Object.keys(data).filter(key => key !== 'hook').sort().join(',') !== 'list_ids,points,summary,tags,title') throw new AiError('invalid_ai_output');
   const string = (value: unknown, max: number) => {
     if (typeof value !== 'string' || !value.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) throw new AiError('invalid_ai_output');
     return textLimit(value.trim(), max);
@@ -106,7 +108,9 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
   const validIds = new Set(lists.map(list => list.id));
   const listIds = [...new Set(array(data.list_ids, 0, 100).map(value => string(value, 100)))];
   if (listIds.some(id => !validIds.has(id))) throw new AiError('invalid_ai_list');
-  return { title, summary, points, tags: selected.slice(0, 4), list_ids: listIds };
+  const hookText = typeof data.hook === 'string' ? data.hook.replace(/[\r\n]+/g, ' ').trim() : '';
+  const hook = hookText && Array.from(hookText).length <= 60 ? hookText : null;
+  return { title, summary, points, hook, tags: selected.slice(0, 4), list_ids: listIds };
 }
 export type Tokens = { input: number; cached: number; output: number; cacheWrite?: number };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;

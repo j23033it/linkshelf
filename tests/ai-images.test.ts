@@ -39,6 +39,48 @@ function fixture(imageResponse: (url: string, init?: RequestInit) => Promise<Res
 const parts = (body: any) => body.messages[1].content;
 describe('X image summaries', () => {
   beforeEach(async () => configure());
+  it('waits for a free Gemini cooldown without downloads, reservations or counter changes', async () => {
+    await configure('google', 'engy');
+    await env.DB.prepare('UPDATE settings SET ai_primary_cooldown_until=?').bind(Date.now() + 60000).run();
+    const id = await item([image(1)]), f = fixture();
+    expect(await processItem(bindings, id, f.fetcher)).toEqual({ retryAfterSeconds: expect.any(Number) });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(await env.DB.prepare('SELECT status,retry_count,ai_runs,ai_call_count,error FROM items WHERE id=?').bind(id).first()).toEqual({status:'pending',retry_count:0,ai_runs:0,ai_call_count:0,error:null});
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM ai_usage').first('n')).toBe(0);
+  });
+  it('waits without downloads or changing the item when the minute quota is full', async () => {
+    await configure('google', 'engy'); const now = Date.now();
+    await env.DB.batch(Array.from({length:15},(_,i) => env.DB.prepare(`INSERT INTO ai_usage(id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state) VALUES(?,?,'google',?,1,1,0,?,'test','settled')`).bind(`m${i}`,`m${i}`,DEFAULT_MODELS.google,now-1000)));
+    const id = await item([image(1)]), f = fixture();
+    const result = await processItem(bindings, id, f.fetcher);
+    expect(result).toEqual({ retryAfterSeconds: expect.any(Number) });
+    expect((result as {retryAfterSeconds:number}).retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect((result as {retryAfterSeconds:number}).retryAfterSeconds).toBeLessThanOrEqual(43200);
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(await env.DB.prepare('SELECT status,retry_count,ai_runs,ai_call_count,error FROM items WHERE id=?').bind(id).first()).toEqual({status:'pending',retry_count:0,ai_runs:0,ai_call_count:0,error:null});
+    expect(await env.DB.prepare('SELECT COUNT(*) FROM ai_usage').first('COUNT(*)')).toBe(15);
+  });
+  it('waits without calls when the Pacific daily quota is full', async () => {
+    const now = Date.parse('2026-07-01T20:00:00Z'); vi.spyOn(Date, 'now').mockReturnValue(now);
+    await configure('google', 'engy');
+    await env.DB.batch(Array.from({length:500},(_,i) => env.DB.prepare(`INSERT INTO ai_usage(id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state) VALUES(?,?,'google',?,1,1,0,?,'test','settled')`).bind(`d${i}`,`d${i}`,DEFAULT_MODELS.google,now-120000)));
+    const id = await item([image(1)]), f = fixture();
+    expect(await processItem(bindings, id, f.fetcher)).toEqual({ retryAfterSeconds: 39600 });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(await env.DB.prepare('SELECT status,retry_count,ai_runs,ai_call_count,error FROM items WHERE id=?').bind(id).first()).toEqual({status:'pending',retry_count:0,ai_runs:0,ai_call_count:0,error:null});
+    vi.restoreAllMocks();
+  });
+  it('keeps image fetching for a free Google model without configured limits', async () => {
+    await configure();
+    await env.DB.prepare("UPDATE settings SET ai_model='gemini-custom' WHERE id=1").run();
+    const f = fixture(); expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toBe('done');
+    expect(f.urls).toHaveLength(1); expect(parts(f.bodies[0])).toHaveLength(2);
+  });
+  it('waits for cooldown even when no fallback is configured', async () => {
+    await configure('google', null); await env.DB.prepare('UPDATE settings SET ai_primary_cooldown_until=?').bind(Date.now()+60000).run();
+    const f = fixture(); expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toEqual({retryAfterSeconds:expect.any(Number)});
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
   it('normalizes and deduplicates the first four allowed images and sniffs MIME', async () => {
     const f = fixture(async url => new Response(url.includes('id1') ? jpeg : url.includes('id2') ? webp : png, { headers: { 'Content-Type': 'text/html' } }));
     const id = await item(['https://pbs.twimg.com/media/id1.png?format=webp', 'https://example.com/no', image(2), image(1), 'https://pbs.twimg.com/media/id3?format=webp', 'https://pbs.twimg.com/media/id4.jpeg?name=orig', image(5)]);
@@ -65,7 +107,7 @@ describe('X image summaries', () => {
     await env.DB.prepare('DELETE FROM ai_model_prices').run();
     f = fixture(); expect(await processItem(bindings, await item([image(1)], 'web'), f.fetcher)).toBe('done'); expect(f.urls).toEqual([]);
     await configure('google', 'engy'); await env.DB.prepare('UPDATE settings SET ai_primary_cooldown_until=?').bind(Date.now() + 60000).run();
-    f = fixture(); expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toBe('done'); expect(f.urls).toEqual([]);
+    f = fixture(); expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toEqual({ retryAfterSeconds: expect.any(Number) }); expect(f.urls).toEqual([]);
   });
   it('does not fetch images for quote addendum', async () => {
     const target = await item([], 'x'); await env.DB.prepare("UPDATE items SET status='done',title_summary='既存',detail_summary='既存' WHERE id=?").bind(target).run();
@@ -138,17 +180,36 @@ describe('X image summaries', () => {
   it.each([400, 413])('stops after a second HTTP %s', async status => {
     const f = fixture(undefined, () => new Response(null, { status })); expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toBe('failed'); expect(f.bodies).toHaveLength(2);
   });
-  it('never sends images on fallback or its engy repair', async () => {
-    await configure('google', 'engy'); const f = fixture(undefined, n => n === 1 ? new Response(null, { status: 429 }) : n === 2 ? completion('invalid') : completion());
-    expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toBe('done'); expect(f.urls).toHaveLength(1); expect(f.bodies).toHaveLength(3);
-    expect(typeof parts(f.bodies[1])).toBe('string'); expect(typeof parts(f.bodies[2])).toBe('string');
+  it.each([429, 500])('never falls back after an image summary returns HTTP %s', async status => {
+    await configure('google', 'engy'); const f = fixture(undefined, () => new Response(null, { status }));
+    const id = await item([image(1)]), result = await processItem(bindings, id, f.fetcher);
+    expect(status === 429 ? typeof result : result).toBe(status === 429 ? 'object' : 'retry');
+    expect(f.bodies).toHaveLength(1);
+    expect(await env.DB.prepare("SELECT COUNT(*) FROM ai_usage WHERE item_id=? AND service_slot='fallback'").bind(id).first('COUNT(*)')).toBe(0);
+    expect(await env.DB.prepare('SELECT ai_429_streak FROM settings').first('ai_429_streak')).toBe(0);
   });
-  it('switches to fallback if the image-free retry is rate limited', async () => {
-    await configure('google', 'engy'); const f = fixture(undefined, n => n === 1 ? new Response(null, { status: 400 }) : n === 2 ? new Response(null, { status: 429 }) : completion());
-    const id = await item([image(1)]); expect(await processItem(bindings, id, f.fetcher)).toBe('done');
-    expect(f.urls).toHaveLength(1); expect(f.bodies).toHaveLength(3); expect(typeof parts(f.bodies[1])).toBe('string'); expect(typeof parts(f.bodies[2])).toBe('string');
-    expect((await env.DB.prepare('SELECT state,error FROM ai_usage WHERE item_id=? ORDER BY rowid').bind(id).all()).results).toEqual([
-      { state: 'uncertain', error: 'ai_http_400' }, { state: 'uncertain', error: 'gateway_429' }, { state: 'settled', error: null }]);
+  it.each([['37s', 37000], ['1.5s', 10000], ['100s', 60000], [null, 60000]] as const)('uses bounded Google retry delay %s', async (delay, expected) => {
+    const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now);
+    await configure('google', 'engy');
+    const payload = { error: { status: 'RESOURCE_EXHAUSTED', details: delay ? [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: delay }] : [] } };
+    const f = fixture(undefined, () => Response.json(payload, { status: 429 }));
+    expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toEqual({ retryAfterSeconds: expected / 1000 });
+    expect(await env.DB.prepare('SELECT ai_primary_cooldown_until FROM settings').first('ai_primary_cooldown_until')).toBe(now + expected);
+    vi.restoreAllMocks();
+  });
+  it('waits until Pacific midnight when the error identifies a daily quota', async () => {
+    const now = Date.parse('2026-07-01T20:00:00Z'); vi.spyOn(Date, 'now').mockReturnValue(now);
+    await configure('google', 'engy');
+    const f = fixture(undefined, () => Response.json([{ error: { details: [{ violations: [{ quotaId: 'RequestsPerDayPerProject' }] }] } }], { status: 429 }));
+    expect(await processItem(bindings, await item([image(1)]), f.fetcher)).toEqual({ retryAfterSeconds: 39600 });
+    expect(await env.DB.prepare('SELECT ai_primary_cooldown_until FROM settings').first('ai_primary_cooldown_until')).toBe(Date.parse('2026-07-02T07:00:00Z'));
+    vi.restoreAllMocks();
+  });
+  it('does not fall back if the image-free retry returns 429', async () => {
+    await configure('google', 'engy'); const f = fixture(undefined, n => new Response(null, { status: n === 1 ? 400 : 429 }));
+    const id = await item([image(1)]); expect(await processItem(bindings, id, f.fetcher)).toEqual({ retryAfterSeconds: expect.any(Number) });
+    expect(f.bodies).toHaveLength(2); expect(typeof parts(f.bodies[1])).toBe('string');
+    expect(await env.DB.prepare("SELECT COUNT(*) FROM ai_usage WHERE item_id=? AND service_slot='fallback'").bind(id).first('COUNT(*)')).toBe(0);
   });
   it('reserves text estimate plus 1500 per accepted image at 200 KiB each', async () => {
     const bytes = new Uint8Array(200 * 1024); bytes.set(png);

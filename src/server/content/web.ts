@@ -102,6 +102,7 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
     const buffers = { body: '', article: '', main: '', title: '' };
     const depth = { article: 0, main: 0, title: 0 };
     const metadata = new Map<string, string>();
+    const thumbnails = new Map<string, string>();
     let ignored = 0, inHead = 0, rawText = 0, full = false, events = 0, eventLimit = false, headEnded = false;
     const visit = () => {
       if (++events > eventCap) { full = true; eventLimit = true; }
@@ -133,6 +134,13 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
     } }).on('body', { element() { headEnded = true; if (headOnly) full = true; } }).on('meta', { element(element) {
       if (!visit() || ignored || headEnded) return;
       const key = (element.getAttribute('property') ?? element.getAttribute('name') ?? '').toLowerCase();
+      if (['og:image:secure_url', 'og:image', 'twitter:image'].includes(key)) {
+        const raw = element.getAttribute('content');
+        if (raw && !thumbnails.has(key)) {
+          try { const image = new URL(raw.trim(), url); if (image.protocol === 'https:' && image.href.length <= 2048) thumbnails.set(key, image.href); } catch { /* Invalid metadata is ignored. */ }
+        }
+        return;
+      }
       if (!['og:title', 'og:site_name', 'author', 'article:author'].includes(key) || metadata.has(key)) return;
       const value = element.getAttribute('content');
       if (value) metadata.set(key, clean(value.slice(0, 1000)));
@@ -151,13 +159,14 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
       // Raw/ignored fragments still count, bounding huge scripts/styles.
       if ((ignored || chunk.lastInTextNode) ? visit() : !full) append(chunk.text);
     } });
+    let fedHeadBytes = 0;
     let pending: Uint8Array = bytes;
     let afterPrefix = remainder;
     let inputError: unknown;
     const input = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
-          if (full) { await chunks.return(undefined); controller.close(); return; }
+          if (full || (headOnly && fedHeadBytes >= MAX_HEAD_CHARS)) { await chunks.return(undefined); controller.close(); return; }
           let next: IteratorResult<Uint8Array>;
           if (!pending.length) {
             next = afterPrefix ? { done: false, value: afterPrefix } : await chunks.next();
@@ -165,9 +174,10 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
             if (!next.done) pending = next.value;
           }
           if (pending.length) {
-            const size = rawText ? 4096 : PARSER_CHUNK_BYTES;
+            const size = Math.min(rawText ? 4096 : PARSER_CHUNK_BYTES, headOnly ? MAX_HEAD_CHARS - fedHeadBytes : Infinity);
             next = { done: false, value: pending.subarray(0, size) };
             pending = pending.subarray(size);
+            if (headOnly) fedHeadBytes += next.value.length;
           } else next = { done: true, value: undefined };
           if (next.done) {
             const tail = decoder.decode();
@@ -189,6 +199,7 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
     await rewriter.transform(new Response(input)).arrayBuffer();
     if (inputError) throw inputError;
     return {
+      thumbnail: thumbnails.get('og:image:secure_url') ?? thumbnails.get('og:image') ?? thumbnails.get('twitter:image') ?? null,
       sourceTitle: (metadata.get('og:title') || clean(buffers.title) || url.hostname).slice(0, 500),
       siteName: (metadata.get('og:site_name') || url.hostname).slice(0, 300),
       author: (metadata.get('author') || metadata.get('article:author') || '').slice(0, 300) || null,
@@ -198,7 +209,7 @@ async function extractPage(response: Response, url: URL, signal?: AbortSignal, h
   } finally { await chunks.return(undefined); }
 }
 
-export async function fetchWeb(input: string, fetcher: Fetcher = fetch, ai?: MarkdownConverter): Promise<Content> {
+export async function fetchWeb(input: string, fetcher: Fetcher = fetch, ai?: MarkdownConverter, headOnly = false): Promise<Content> {
   const signal = AbortSignal.timeout(12000);
   let url = publicUrl(input);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
@@ -257,7 +268,7 @@ export async function fetchWeb(input: string, fetcher: Fetcher = fetch, ai?: Mar
         return fallback;
       }
     }
-    const result = await extractPage(response, url, signal);
+    const result = await extractPage(response, url, signal, headOnly, headOnly ? 64 : MAX_HTML_EVENTS);
     if (!result.text) result.warning ??= 'empty_content';
     return result;
   }

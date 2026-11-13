@@ -32,7 +32,7 @@ export type Reservation = {
   id: string; operationId: string; itemId: string | null; provider: Provider; model: string;
   input: number; output: number; cost: number; version: number; purpose: 'summary' | 'test' | 'tag_suggest'; continuation?: boolean;
   slot?: ServiceSlot;
-  accounting?: 'google_free_tier'; targetId?: string | null;
+  accounting?: 'google_free_tier'; targetId?: string | null; requirePrimaryCooldown?: boolean;
 };
 // Each statement is conditional, and batch executes in one SQLite transaction.
 // No read-then-write budget decisions in JS; concurrent admissions serialize in D1.
@@ -71,12 +71,15 @@ const dailyFits = `(candidate.exempt=1 OR ?12<>'summary' OR daily.n<daily_limit
   OR EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=0))`;
 const slotFits = `(?12='test' OR ?13=1 OR ?14!='primary' OR ai_primary_cooldown_until<=?9
   OR ai_fallback_provider IS NULL OR ai_fallback_model IS NULL OR ai_fallback_api_key_encrypted IS NULL)`;
-type AdmissionResult = 'reserved' | 'primary_cooldown' | 'item_call_limit' | 'deferred';
+type PrimaryLimitReason = 'primary_cooldown' | 'primary_rate' | 'primary_daily';
+type AdmissionResult = 'reserved' | 'primary_cooldown' | 'item_call_limit' | 'deferred' | { reason: PrimaryLimitReason; retryAt: number };
+const freeSlotFits = `(?17=0 OR ?12='test' OR ((SELECT COUNT(*) FROM ai_usage WHERE provider='google' AND model=?5 AND created_at>?9-60000)<?18 AND (SELECT COUNT(*) FROM ai_usage WHERE provider='google' AND model=?5 AND created_at>=?20)<?19 AND (ai_primary_cooldown_until<=?9 OR (?17=1 AND (ai_fallback_provider IS NULL OR ai_fallback_model IS NULL OR ai_fallback_api_key_encrypted IS NULL)))))`;
 export async function reserveUsageResult(db: D1Database, r: Reservation, now = Date.now()): Promise<AdmissionResult> {
   const freeTier = r.provider === 'google' && r.accounting === 'google_free_tier' && r.cost === 0;
   if (!Number.isFinite(r.cost) || (r.cost <= 0 && !freeTier)) return 'deferred';
+  const limits = freeTier && (r.slot ?? 'primary') === 'primary' && Object.hasOwn(GOOGLE_FREE_TIER_LIMITS, r.model) ? GOOGLE_FREE_TIER_LIMITS[r.model] : null;
   const args = [r.id, r.itemId, r.operationId, r.provider, r.model, r.input, r.output, r.cost,
-    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary', Number(freeTier), r.targetId ?? null];
+    now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.slot ?? 'primary', Number(freeTier), r.targetId ?? null, limits ? (r.requirePrimaryCooldown ? 2 : 1) : 0, limits?.rpm ?? 0, limits?.rpd ?? 0, pacificDayStart(now)];
   const inserted = db.prepare(`${candidate} INSERT INTO ai_usage
     (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits,service_slot)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt,?14 FROM candidate,budget,daily
@@ -85,9 +88,10 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
       AND ${testsFit}
       AND (?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND ai_call_count<${MAX_AI_CALLS_PER_ITEM}))
       AND ${slotFits}
+      AND ${freeSlotFits}
       AND (?12='test' OR (SELECT COUNT(*) FROM ai_usage WHERE operation_id=?3)<3)
       AND ${dailyFits}`);
-  const results = await db.batch<{ reason: AdmissionResult }>([
+  const results = await db.batch<{ reason: string; oldest: number | null; cooldown: number | null }>([
     inserted.bind(...args),
     db.prepare(`UPDATE items SET status='processing',ai_claim_id=?,ai_started_at=?,ai_runs=ai_runs+1,error=NULL,quote_judged=MAX(quote_judged,?)
       WHERE id=? AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?) AND ?=0`)
@@ -100,14 +104,25 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
     db.prepare(`${candidate} UPDATE settings SET ai_paused=1,ai_pause_reason='cost_limit'
       WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE id=?1)
       AND EXISTS(SELECT 1 FROM candidate,budget,daily WHERE candidate.exempt=0 AND ai_paused=0
-        AND ${slotFits} AND ${dailyFits} AND NOT (${costsFit}))`).bind(...args),
-    db.prepare(`SELECT CASE WHEN ai_call_count>=? THEN 'item_call_limit'
-      WHEN ?=0 AND ?='primary' AND (SELECT ai_primary_cooldown_until FROM settings WHERE id=1)>? THEN 'primary_cooldown'
-      ELSE 'deferred' END AS reason FROM items WHERE id=?`)
-      .bind(MAX_AI_CALLS_PER_ITEM, Number(!!r.continuation), r.slot ?? 'primary', now, r.itemId),
+        AND ${slotFits} AND ${freeSlotFits} AND ${dailyFits} AND NOT (${costsFit}))`).bind(...args),
+    db.prepare(`SELECT CASE WHEN COALESCE((SELECT ai_call_count FROM items WHERE id=?2),0)>=${MAX_AI_CALLS_PER_ITEM} THEN 'item_call_limit'
+      WHEN ?17>0 AND ?12!='test' AND (SELECT ai_primary_cooldown_until FROM settings WHERE id=1)>?9 AND (?17=2 OR (SELECT ai_fallback_provider IS NOT NULL AND ai_fallback_model IS NOT NULL AND ai_fallback_api_key_encrypted IS NOT NULL FROM settings WHERE id=1)) THEN 'primary_cooldown'
+      WHEN ?17>0 AND ?12!='test' AND (SELECT COUNT(*) FROM ai_usage WHERE provider='google' AND model=?5 AND created_at>=?20)>=?19 THEN 'primary_daily'
+      WHEN ?17>0 AND ?12!='test' AND (SELECT COUNT(*) FROM ai_usage WHERE provider='google' AND model=?5 AND created_at>?9-60000)>=?18 THEN 'primary_rate'
+      WHEN ?13=0 AND ?14='primary' AND (SELECT ai_primary_cooldown_until FROM settings WHERE id=1)>?9 THEN 'primary_cooldown'
+      ELSE 'deferred' END AS reason,
+      (SELECT MIN(created_at) FROM ai_usage WHERE provider='google' AND model=?5 AND created_at>?9-60000) AS oldest,
+      (SELECT ai_primary_cooldown_until FROM settings WHERE id=1) AS cooldown`).bind(...args),
   ]);
-  return results[0].meta.changes > 0 ? 'reserved'
-    : results.at(-1)?.results[0]?.reason ?? 'deferred';
+  if (results[0].meta.changes > 0) return 'reserved';
+  const result = results.at(-1)?.results[0];
+  if (limits && (result?.reason === 'primary_cooldown' || result?.reason === 'primary_rate' || result?.reason === 'primary_daily')) {
+    const retryAt = result.reason === 'primary_cooldown' ? result.cooldown ?? now + 60000
+      : result.reason === 'primary_daily' ? pacificDayStart(pacificDayStart(now) + 36 * 60 * 60 * 1000)
+        : (result.oldest ?? now) + 61000;
+    return { reason: result.reason, retryAt };
+  }
+  return result?.reason === 'primary_cooldown' || result?.reason === 'item_call_limit' ? result.reason : 'deferred';
 }
 export async function reserveUsage(db: D1Database, r: Reservation, now = Date.now()): Promise<boolean> {
   return await reserveUsageResult(db, r, now) === 'reserved';
