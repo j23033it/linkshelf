@@ -78,13 +78,22 @@ describe('library APIs', () => {
     const list = await (await request('/lists', 'POST', { name: '資料', icon: '📖', description: '' })).json() as { id: string };
     await env.DB.prepare("UPDATE items SET status='processing',ai_claim_id='claim' WHERE id='a'").run();
     await request('/items/a/classification', 'PUT', { tags: ['手動'], list_ids: [] });
-    await saveSummary(env.DB, 'a', 'claim', { title: '新しい要約', points: ['1', '2', '3'], summary: '本文', tags: ['AI分類'], list_ids: [list.id] });
+    await saveSummary(env.DB, 'a', 'claim', { title: '新しい要約', points: ['1', '2', '3'], summary: '本文', tags: ['AI分類'], list_ids: [list.id], quote_translations: [] });
     expect(await (await request('/items/a')).json()).toMatchObject({ status: 'done', tags: [{ name: '手動' }], lists: [] });
     expect((await request('/items/a/classification', 'PUT', { tags: [], list_ids: [list.id] })).status).toBe(200);
     expect(await (await request('/items/a')).json()).toMatchObject({ tags: [], lists: [{ added_by: 'user' }] });
     expect((await request('/items/a/classification', 'PUT', { tags: ['x'], list_ids: ['missing'] })).status).toBe(400);
     expect((await request('/items/missing/classification', 'PUT', { tags: [], list_ids: [] })).status).toBe(404);
     expect((await request('/lists', 'POST', { name: '', icon: '📖', description: '' })).status).toBe(400);
+  });
+  it('returns saved quote translations in item detail without exposing them on cards', async () => {
+    await insert('a');
+    const quote_translations = [{ id: '1', text: '引用の日本語訳' }];
+    const detail_summary = { points: ['要点'], summary: '要約', quote_translations };
+    await env.DB.prepare("UPDATE items SET detail_summary=? WHERE id='a'").bind(JSON.stringify(detail_summary)).run();
+    expect(await (await request('/items/a')).json()).toMatchObject({ detail_summary });
+    expect((await page()).items[0]).not.toHaveProperty('detail_summary');
+    expect((await page()).items[0]).not.toHaveProperty('quote_translations');
   });
   it('filters only AI-summary or content-fetch failures with status=failed', async () => {
     await insert('ai-failed', 101, '要約に失敗した資料'); await env.DB.prepare("UPDATE items SET status='failed' WHERE id='ai-failed'").run();

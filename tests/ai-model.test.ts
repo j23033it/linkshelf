@@ -7,7 +7,7 @@ const valid = { title: '記事の内容を表す日本語タイトルです', po
 const validate = (value: unknown) => validateSummary(JSON.stringify(value), [{ id: 'tag', name: '技術' }], [{ id: 'list', name: '開発', description: '開発関連' }]);
 describe('AI output validation and provider differences', () => {
   it('accepts the required JSON shape and existing lists', () => {
-    expect(validate({ ...valid, list_ids: ['list'] })).toEqual({ ...valid, hook: null, list_ids: ['list'] });
+    expect(validate({ ...valid, list_ids: ['list'] })).toEqual({ ...valid, hook: null, list_ids: ['list'], quote_translations: [] });
   });
   it.each([null, [], {}, { ...valid, other: true }, { ...valid, title: 123 }, { ...valid, title: '' },
     { ...valid, points: ['足りません'] }, { ...valid, points: Array(6).fill('多いです') }, { ...valid, tags: [] },

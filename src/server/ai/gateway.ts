@@ -15,6 +15,7 @@ export const GATEWAY_ROUTES: Record<Provider, { path: string; authHeader: string
 export const AI_TIMEOUT_MS = 30_000;
 export const AI_TEST_TIMEOUT_MS = 20_000;
 export const MAX_OUTPUT_TOKENS = 1800;
+export const MAX_OUTPUT_TOKENS_WITH_TRANSLATIONS = 4800;
 export type Message = { role: 'system' | 'user'; content: string };
 export type ImageMessage = { role: 'user'; content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
 export function gatewayReady(env: Bindings) {

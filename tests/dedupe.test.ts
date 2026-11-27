@@ -270,7 +270,7 @@ describe('mergeItems', () => {
     expect(await env.DB.prepare("SELECT lists_manual FROM items WHERE id='keep'").first('lists_manual')).toBe(1);
     await env.DB.prepare("UPDATE items SET status='processing',ai_claim_id='claim' WHERE id='keep'").run();
     await saveSummary(env.DB, 'keep', 'claim', { title: 'タイトル', points: ['要点'], summary: '要約',
-      tags: [], list_ids: ['shared'] });
+      tags: [], list_ids: ['shared'], quote_translations: [] });
     expect((await env.DB.prepare("SELECT list_id,added_by FROM list_items WHERE item_id='keep' ORDER BY list_id").all()).results)
       .toEqual([{ list_id: 'ai-only', added_by: 'user' }, { list_id: 'shared', added_by: 'user' }]);
   });

@@ -129,7 +129,18 @@ export function Detail({ id, back, navigate, changed, revision, lists, patched }
           {item.detail_summary ? <><h2>{s.points}</h2><ul class="points">{item.detail_summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul><h2>{s.summary}</h2><p class="summary-text">{item.detail_summary.summary}</p></>
             : !item.detail_summary && item.status !== 'processing' && item.fetch_status === 'done' && <><p class="muted summary-empty">{s.summaryPending}</p><p class="muted">{s.pendingHint}</p></>}
           {item.addenda.length > 0 && <section><h2>{s.addendaTitle}</h2>{item.addenda.map(entry => <div class="quote" key={entry.id}><strong>{s.addendumSource(entry.author || domain(entry.source_url))} {openedAddenda.current?.ids.has(entry.id) && <span class="badge">{s.addendumNew}</span>}</strong><p>{entry.text}</p><a href={safeUrl(entry.source_url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a> <time class="muted" dateTime={new Date(entry.created_at).toISOString()}>{date(entry.created_at, true)}</time></div>)}</section>}
-          {item.quoted_content.length > 0 && <><h2>{s.quotes}</h2>{item.quoted_content.map(quote => <blockquote class="quote" key={quote.post_id}><strong>{quote.author.name} (@{quote.author.screen_name})</strong><p>{quote.text}</p><a href={safeUrl(quote.url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a></blockquote>)}</>}
+          {item.quoted_content.length > 0 && <><h2>{s.quotes}</h2>{item.quoted_content.map(quote => {
+            const translation = item.detail_summary?.quote_translations?.find(entry => entry.id === quote.post_id);
+            return <blockquote class="quote" key={quote.post_id}>
+              <strong>{quote.author.name} (@{quote.author.screen_name})</strong>
+              <p>{translation?.text ?? quote.text}</p>
+              {translation && <>
+                <small class="muted">{s.quoteTranslated}</small>
+                <details><summary>{s.quoteOriginal}</summary><p>{quote.text}</p></details>
+              </>}
+              <a href={safeUrl(quote.url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a>
+            </blockquote>;
+          })}</>}
           {item.linked_content?.length > 0 && <><h2>{s.linkedPages}</h2>{item.linked_content.map(page => <div class="quote" key={page.url}><strong>{page.title || page.url}</strong>{page.site && <p>{page.site}</p>}<a href={safeUrl(page.url) ?? undefined} target="_blank" rel="noopener noreferrer">{page.url} ↗</a></div>)}</>}
           {item.source_title && item.title_summary && <div class="source-title"><h2>{s.sourceTitle}</h2><p>{item.source_title}</p></div>}
           {item.content_text && <details class="original-text"><summary>{s.originalText}</summary><p>{item.content_text}</p></details>}
