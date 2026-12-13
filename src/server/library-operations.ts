@@ -26,6 +26,27 @@ export async function removeList(db: D1Database, id: string, dryRun: boolean) {
   return { dry_run: dryRun, affected_lists: 1, affected_items: row.count, items_deleted: false };
 }
 
+export async function removeListItems(db: D1Database, id: string, expectedCount: unknown) {
+  if (typeof expectedCount !== 'number' || !Number.isSafeInteger(expectedCount) || expectedCount < 0) throw new LibraryError('invalid_request');
+  // The confirmed count is checked inside the DELETE itself: SQLite materializes
+  // the IN subquery (and its count) before deleting anything, so an item filed
+  // into the list after confirmation (by AI, a merge or another client) makes the
+  // whole statement delete nothing instead of deleting something unconfirmed.
+  // One statement whatever the size; cascades clear other lists and tags.
+  const result = await db.prepare(`DELETE FROM items WHERE id IN (SELECT item_id FROM list_items WHERE list_id=?1
+    AND (SELECT COUNT(*) FROM list_items WHERE list_id=?1)=?2) RETURNING id`)
+    .bind(id, expectedCount).all<{ id: string }>();
+  const deleted_ids = result.results.map(item => item.id);
+  // Nothing deleted: tell a missing list (404) from a changed count (409).
+  if (!deleted_ids.length) {
+    const row = await db.prepare(`SELECT (SELECT COUNT(*) FROM list_items WHERE list_id=lists.id) AS count FROM lists WHERE id=?`)
+      .bind(id).first<{ count: number }>();
+    if (!row) throw new LibraryError('not_found', 404);
+    if (row.count !== expectedCount) throw new LibraryError('list_changed', 409);
+  }
+  return { deleted_ids, deleted_items: deleted_ids.length };
+}
+
 export async function removeItems(db: D1Database, itemIds: string[], dryRun: boolean) {
   const ids = [...new Set(itemIds)];
   const rows = (await db.prepare('SELECT id,title_summary,source_title,canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))')

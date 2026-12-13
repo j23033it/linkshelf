@@ -54,7 +54,7 @@ it('groups search results by day across page boundaries without dates on cards',
   const render = () => {
     hooks.index = 0;
     return nodes(Browse({ url, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
-      cache, tags: [], lists: [], metadataError: '', refreshing: false, refresh: noop, overlay: new Map(), overlayRevision: 0 }));
+      cache, tags: [], lists: [], metadataError: '', refreshing: false, refresh: noop, overlay: new Map(), overlayRevision: 0, removed: new Set(), itemsRemoved: noop, refreshCounts: noop }));
   };
   const before = render();
   expect(before.filter(node => node.type === 'h2').map(node => node.props.children)).toEqual([dayLabel(today)]);

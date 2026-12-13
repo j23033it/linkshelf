@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from './types';
 import { insertItemTagsSql, insertTagsSql, tagIntents } from './tags';
 import { applyTagSuggestions, suggestTags } from './tag-suggestions';
+import { removeListItems } from './library-operations';
 
 export const libraryRoutes = new Hono<AppEnv>();
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -199,6 +200,12 @@ libraryRoutes.put('/lists/:id', async c => {
 });
 libraryRoutes.delete('/lists/:id', async c => {
   try { return c.json(await deleteList(c.env.DB, c.req.param('id'))); }
+  catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
+});
+libraryRoutes.post('/lists/:id/delete-items', async c => {
+  const body: unknown = await c.req.json();
+  if (!object(body) || Object.keys(body).join(',') !== 'expected_count') return c.json({ error: 'invalid_request' }, 400);
+  try { return c.json(await removeListItems(c.env.DB, c.req.param('id'), body.expected_count)); }
   catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.get('/export', async c => {

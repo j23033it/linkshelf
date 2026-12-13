@@ -29,6 +29,7 @@ export const strings = {
   newList: '新しいリスト', editList: 'リストを編集', listName: '名前', listIcon: '絵文字アイコン', listDescription: '説明',
   listHint: '説明をもとに、AI がアイテムをこのリストに振り分けます。', edit: '編集',
   confirmListDelete: 'このリストを削除しますか？ 中のアイテムは残ります。',
+  deleteListItems: 'リスト内のアイテムをすべて削除', confirmListItemsDelete: (icon: string, name: string, n: number) => `「${icon} ${name}」の ${n} 件のアイテムを削除しますか？ 他のリストやタグからも消え、元に戻せません。リストは残ります。`,
   addendaTitle: '追記', addendumNew: '新着', addendumBadge: '追記あり', addendumSource: (author: string) => `${author} の投稿`,
   points: '要点', summary: '要約', quotes: '引用元', linkedPages: 'リンク先', sourceTitle: '元のタイトル', originalText: '取得した本文', originalUrl: '元の URL', detail: '詳細', sort: '並び順',
   published: '投稿', stored: '保存', openBrowser: 'ブラウザで開く', openX: 'X アプリで開く', quoteLink: '元のポストを開く',
@@ -98,6 +99,7 @@ export const strings = {
   } as Record<string, string>,
   errors: {
     quote_cycle: '引用の関係が循環しているため、追記の判定ができませんでした。',
+    list_changed: 'リストの中身が変わったため削除しませんでした。件数を確認してから、もう一度お試しください。',
     resummary_unavailable: 'この記事は引用の追記として処理済みのため、再要約できません。',
     addendum_failed: '引用元の記事への追記の判定に失敗しました。もう一度お試しください。',
     addenda_limit: 'この記事への追記が上限（100 件）に達しているため、追記できませんでした。',
