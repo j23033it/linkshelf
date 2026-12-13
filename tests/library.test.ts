@@ -322,3 +322,75 @@ it('reads all 100 addenda and clears unread', async () => {
   expect((await request('/items/a/read','POST',{watermark:data.addenda_watermark})).status).toBe(200);
   expect((await page()).items.find(i=>i.id==='a')).toMatchObject({read:true,has_unread_addenda:false});
 });
+
+describe('deleting every item in a list', () => {
+  const createList = async (name: string) => (await (await request('/lists', 'POST', { name, icon: '📖', description: '' })).json() as { id: string }).id;
+  const join = (list: string, item: string, addedAt = 100) => env.DB.prepare("INSERT INTO list_items(list_id,item_id,added_by,added_at) VALUES(?,?,'user',?)").bind(list, item, addedAt).run();
+  const itemIds = async () => (await env.DB.prepare('SELECT id FROM items ORDER BY id').all<{ id: string }>()).results.map(row => row.id);
+  const remove = (list: string, body: unknown, db?: D1Database) => request(`/lists/${list}/delete-items`, 'POST', body, true, origin, undefined, db);
+
+  it('deletes the list items everywhere, keeping other items and the list itself', async () => {
+    await insert('a'); await insert('b'); await insert('c');
+    const list = await createList('消す'), other = await createList('残す');
+    await join(list, 'a'); await join(list, 'b'); await join(other, 'b'); await join(other, 'c');
+    await request('/items/c/classification', 'PUT', { tags: ['残る'], list_ids: [other] });
+    await env.DB.prepare("INSERT INTO tags(id,name) VALUES('t','t')").run();
+    await env.DB.prepare("INSERT INTO item_tags(item_id,tag_id) VALUES('b','t')").run();
+    const response = await remove(list, { expected_count: 2 });
+    expect(response.status).toBe(200);
+    const result = await response.json() as { deleted_ids: string[]; deleted_items: number };
+    expect(result.deleted_ids.sort()).toEqual(['a', 'b']); expect(result.deleted_items).toBe(2);
+    expect(await itemIds()).toEqual(['c']);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM item_tags WHERE tag_id='t'").first('n')).toBe(0);
+    expect(await (await request('/lists')).json()).toMatchObject([{ id: list, count: 0 }, { id: other, count: 1 }]);
+  });
+  it('deletes nothing when the count differs from the confirmed one', async () => {
+    await insert('a'); await insert('b');
+    const list = await createList('変化'); await join(list, 'a'); await join(list, 'b');
+    for (const expected_count of [0, 1, 3]) {
+      const response = await remove(list, { expected_count });
+      expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'list_changed' });
+    }
+    expect(await itemIds()).toEqual(['a', 'b']);
+  });
+  it('deletes nothing, not just the old items, when an item joined after confirmation', async () => {
+    await insert('a'); await insert('late');
+    const list = await createList('追加'); await join(list, 'a');
+    await join(list, 'late', 1); // e.g. a merge carrying an old added_at
+    const response = await remove(list, { expected_count: 1 });
+    expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'list_changed' });
+    expect(await itemIds()).toEqual(['a', 'late']);
+  });
+  it('rejects a missing list and invalid bodies, and requires session and Origin', async () => {
+    await insert('a'); const list = await createList('検証'); await join(list, 'a');
+    const missing = await remove('missing', { expected_count: 0 });
+    expect(missing.status).toBe(404); expect(await missing.json()).toEqual({ error: 'not_found' });
+    for (const body of [{}, null, [], { expected_count: -1 }, { expected_count: 1.5 }, { expected_count: '1' }, { expected_count: 2 ** 53 }, { expected_count: 1, extra: true }]) {
+      const response = await remove(list, body);
+      expect(response.status, JSON.stringify(body)).toBe(400); expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+    expect((await request(`/lists/${list}/delete-items`, 'POST', { expected_count: 1 }, false)).status).toBe(401);
+    expect((await request(`/lists/${list}/delete-items`, 'POST', { expected_count: 1 }, true, 'https://evil.example')).status).toBe(403);
+    expect(await itemIds()).toEqual(['a']); expect(jobs.send).not.toHaveBeenCalled();
+  });
+  it('succeeds with nothing to delete on an empty list', async () => {
+    await insert('a'); const list = await createList('空');
+    const response = await remove(list, { expected_count: 0 });
+    expect(response.status).toBe(200); expect(await response.json()).toEqual({ deleted_ids: [], deleted_items: 0 });
+    expect(await itemIds()).toEqual(['a']);
+  });
+  it('uses the same number of D1 queries for any list size', async () => {
+    const run = async (size: number) => {
+      const list = await createList('件数' + size);
+      await env.DB.batch(Array.from({ length: size }, (_, i) => env.DB.prepare("INSERT INTO items(id,url,canonical_url,kind,source,created_at) VALUES(?1,'https://e.test/'||?1,'https://e.test/'||?1,'web','web',1)").bind(`${size}-${i}`)));
+      await env.DB.prepare("INSERT INTO list_items(list_id,item_id,added_by,added_at) SELECT ?,id,'user',1 FROM items WHERE id LIKE ?").bind(list, `${size}-%`).run();
+      const count = countingDb(env.DB);
+      expect(await (await remove(list, { expected_count: size }, count.db)).json()).toMatchObject({ deleted_items: size });
+      return count.state;
+    };
+    const small = await run(1), large = await run(150);
+    expect(large.queries).toBe(small.queries);
+    // Session read and the guarded delete.
+    expect(large.queries).toBeLessThanOrEqual(4); expect(large.maxBinds).toBeLessThanOrEqual(2);
+  });
+});

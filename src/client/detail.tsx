@@ -37,7 +37,7 @@ function Classification({ item, close, changed, lists }: { item: Item; lists: Li
   </fieldset><ErrorMessage error={action.error} /></form></Modal>;
 }
 
-export function Detail({ id, back, navigate, changed, revision, lists, patched }: { id: string; back: () => void; navigate: Navigate; changed: () => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
+export function Detail({ id, back, navigate, changed, removed, revision, lists, patched }: { id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
   const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
@@ -108,7 +108,7 @@ export function Detail({ id, back, navigate, changed, revision, lists, patched }
               setItem(current => { const next = current?.id === id ? { ...current, read_at: null } : current; latest.current = next; return next; });
               patched({ id, values: { read: false } });
             }); }}>{s.markUnread}</button>
-            <button class="danger" disabled={action.busy} onClick={() => { closeMenu(); if (confirm(s.confirmItemDelete)) void action.run(async () => { await api('/api/items/' + id, 'DELETE'); changed(); back(); }); }}>{s.remove}</button>
+            <button class="danger" disabled={action.busy} onClick={() => { closeMenu(); if (confirm(s.confirmItemDelete)) void action.run(async () => { await api('/api/items/' + id, 'DELETE'); removed([id]); back(); }); }}>{s.remove}</button>
           </div></details>
         </div>}
       </div>
