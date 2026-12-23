@@ -46,6 +46,12 @@ final class LinkshelfUITests: XCTestCase {
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 5))
         settingsTab.tap()
         attachScreenshot(named: "03-settings")
+        let aiSettings = app.buttons["ai-settings-link"]
+        XCTAssertTrue(aiSettings.waitForExistence(timeout: 5))
+        aiSettings.tap()
+        XCTAssertTrue(app.navigationBars["AI の設定"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["稼働中"].waitForExistence(timeout: 5))
+        attachScreenshot(named: "06-ai-settings")
 
         homeTab.tap()
         let first = app.descendants(matching: .any)["item-demo-1"]

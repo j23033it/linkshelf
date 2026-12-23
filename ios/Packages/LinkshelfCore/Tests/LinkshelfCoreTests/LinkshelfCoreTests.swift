@@ -395,6 +395,95 @@ extension LinkshelfCoreTests {
         XCTAssertEqual(transport.capturedRequests.count, 2)
     }
 
+    func testAISettingsContract() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.url?.path, "/api/settings/ai")
+            if request.httpMethod == "GET" {
+                let json = """
+                {"ai_provider":"google","ai_model":"gemini-3.1-flash-lite","ai_api_key_last4":"4290",
+                 "ai_fallback_provider":"engy","ai_fallback_model":"deepseek-v4.1-flash-1017",
+                 "ai_fallback_api_key_last4":null,"ai_primary_cooldown_until":1730000000000,
+                 "daily_limit":100,"cost_limit_1h":0.5,"cost_limit_24h":2,"ai_paused":false,"pause_reason":null,
+                 "builtin_prices":{},"price_overrides":[{"provider":"google","model":"custom",
+                 "input_per_mtok":1,"cached_input_per_mtok":0,"cache_write_per_mtok":1,"output_per_mtok":2}]}
+                """
+                return (Data(json.utf8), 200)
+            }
+            XCTAssertEqual(request.httpMethod, "PUT")
+            let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary
+            XCTAssertEqual(body, ["ai_fallback_provider": NSNull()] as NSDictionary)
+            return (Data(#"{"ok":true}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let settings = try await client.fetchAISettings(token: "test")
+        XCTAssertEqual(settings.aiProvider, .google)
+        XCTAssertEqual(settings.aiApiKeyLast4, "4290")
+        XCTAssertEqual(settings.aiFallbackProvider, .engy)
+        XCTAssertEqual(settings.costLimit1h, 0.5)
+        XCTAssertEqual(settings.price(provider: .google, model: "custom")?.outputPerMtok, 2)
+        XCTAssertEqual(settings.price(provider: .google, model: "other")?.accounting, "google_free_tier")
+        try await client.updateAISettings(token: "test", request: .init(aiFallbackProvider: .some(nil)))
+        let data = try JSONEncoder().encode(AISettingsUpdateRequest(dailyLimit: 20))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: Int], ["daily_limit": 20])
+    }
+
+    func testAIConnectionDiagnostics() async throws {
+        for status in [200, 400, 409, 502] {
+            let transport = StubTransport { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.url?.path, "/api/settings/ai/test")
+                XCTAssertEqual(request.url?.query, "slot=fallback")
+                let ok = #"{"ok":true,"reason":"ok","http_status":200,"duration_ms":42,"unknown_usage_paths":[]}"#
+                let failure = #"{"ok":false,"reason":"usage_unrecognized","error":"usage_unrecognized","http_status":200,"duration_ms":51,"unknown_usage_paths":["usage.new"]}"#
+                return (Data((status == 200 ? ok : failure).utf8), status)
+            }
+            let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+            let result = try await client.testAIConnection(token: "test", slot: .fallback)
+            XCTAssertEqual(result.ok, status == 200)
+            XCTAssertEqual(result.httpStatus, 200)
+            XCTAssertEqual(result.durationMs, status == 200 ? 42 : 51)
+            XCTAssertEqual(result.unknownUsagePaths, status == 200 ? [] : ["usage.new"])
+            XCTAssertEqual(transport.capturedRequests.count, 1)
+        }
+    }
+
+    func testAIKeysPriceAndLogoutAll() async throws {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/settings/ai/key":
+                if request.httpMethod == "PUT" {
+                    XCTAssertEqual(request.url?.query, "slot=primary")
+                    let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+                    XCTAssertEqual(body, ["key": "fake4290"])
+                    return (Data(#"{"ok":true,"last4":"4290"}"#.utf8), 200)
+                }
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                XCTAssertEqual(request.url?.query, "slot=fallback")
+                XCTAssertNil(request.httpBody)
+            case "/api/settings/ai/prices":
+                XCTAssertEqual(request.httpMethod, "PUT")
+                let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary
+                let expected = #"{"provider":"engy","model":"custom","input_per_mtok":1,"cached_input_per_mtok":0,"cache_write_per_mtok":1,"output_per_mtok":2}"#
+                XCTAssertEqual(body, try JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSDictionary)
+            case "/api/auth/logout-all":
+                XCTAssertEqual(request.httpMethod, "POST")
+            default: XCTFail("Unexpected route")
+            }
+            return (Data(#"{"ok":true}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let suffix = try await client.saveAIKey(token: "test", slot: .primary, key: "fake4290")
+        XCTAssertEqual(suffix, "4290")
+        try await client.deleteAIKey(token: "test", slot: .fallback)
+        var price = AIModelPrice(inputPerMtok: 1, cachedInputPerMtok: 0, cacheWritePerMtok: 1, outputPerMtok: 2)
+        XCTAssertTrue(price.isValid)
+        try await client.updateAIModelPrice(token: "test", provider: .engy, model: "custom", price: price)
+        price.cachedInputPerMtok = 1.01
+        XCTAssertFalse(price.isValid)
+        try await client.logoutAll(token: "test")
+        XCTAssertEqual(transport.capturedRequests.count, 4)
+    }
+
     func testUsageAndResume() async throws {
         let transport = StubTransport { request in
             let paused = request.url?.path == "/api/settings/ai/usage"
@@ -411,6 +500,12 @@ extension LinkshelfCoreTests {
         XCTAssertTrue(usage.aiPaused)
         XCTAssertEqual(usage.pauseReason, "cost_limit")
         XCTAssertEqual(usage.failedItems, 33)
+        XCTAssertNil(usage.hour)
+        XCTAssertTrue(usage.googleRate.isEmpty)
+        let fixture = try JSONEncoder().encode(DemoFixtures.sampleAIUsage)
+        let full = try JSONDecoder().decode(AIUsageStatus.self, from: fixture)
+        XCTAssertEqual(full.googleRate.first?.limits?.rpd, 500)
+        XCTAssertEqual(full.day?.calls, 42)
         let resumed = try await client.resumeAI(token: "test")
         XCTAssertFalse(resumed.aiPaused)
         XCTAssertNil(resumed.pauseReason)

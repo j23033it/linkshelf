@@ -1,6 +1,28 @@
 import Foundation
 
 public enum DemoFixtures {
+    public static let sampleAISettings = AISettingsResponse(
+        aiProvider: .google, aiModel: AIProvider.google.defaultModel, aiApiKeyLast4: "4290",
+        aiFallbackProvider: .engy, aiFallbackModel: AIProvider.engy.defaultModel,
+        dailyLimit: 100, costLimit1h: 0.5, costLimit24h: 2, aiPaused: false,
+        builtinPrices: [
+            "openai": [AIProvider.openai.defaultModel: .init(inputPerMtok: 0.1, cachedInputPerMtok: 0.01,
+                                                           cacheWritePerMtok: 0.125, outputPerMtok: 0.5)],
+            "deepseek": [AIProvider.deepseek.defaultModel: .init(inputPerMtok: 0.3, cachedInputPerMtok: 0.006,
+                                                               cacheWritePerMtok: 0.3, outputPerMtok: 1.2)],
+            "engy": [AIProvider.engy.defaultModel: .init(inputPerMtok: 0.03, cachedInputPerMtok: 0.006,
+                                                       cacheWritePerMtok: 0.03, outputPerMtok: 0.12)]
+        ])
+
+    public static let sampleAIUsage = AIUsageStatus(
+        aiPaused: false, dailyLimitReached: false, today: 34, dailyLimit: 100, failedItems: 0,
+        hour: .init(calls: 8, estimatedCost: 0, inputTokens: 14600, outputTokens: 1800,
+                    cachedInputTokens: 300, cacheWriteTokens: 0, unknownTokens: 0, fallbackOperations: 0),
+        day: .init(calls: 42, estimatedCost: 0, inputTokens: 79300, outputTokens: 9800,
+                   cachedInputTokens: 1500, cacheWriteTokens: 0, unknownTokens: 0, fallbackOperations: 0),
+        googleRate: [.init(model: AIProvider.google.defaultModel, minuteRequests: 3, minuteInputTokens: 5400,
+                           dayRequests: 39, limits: .init(rpm: 15, tpm: 250000, rpd: 500))])
+
     public static func sampleItems(now: Date = Date()) -> [ItemSummary] {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let hourMs: Int64 = 60 * 60 * 1000

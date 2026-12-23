@@ -1,9 +1,13 @@
 import LinkshelfCore
 import SwiftUI
 
+@MainActor
 struct SettingsView: View {
     @Bindable var session: SessionStore
 
+    @State private var confirmAll = false
+    @State private var logoutFeedback = AIFeedback()
+    @State private var settingsFailed = false
     @State private var versionTapCount = 0
     @State private var showLogoutConfirm = false
     @State private var lastHapticLabel = "ボタンを押して振動を確認できます"
@@ -11,6 +15,23 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink {
+                        AISettingsView(session: session)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("AI の設定", systemImage: "sparkles").font(.headline)
+                            if let settings = session.aiSettings {
+                                Text(settings.aiApiKeyLast4 == nil ? "未設定" :
+                                     "\(settings.aiProvider?.displayName ?? "AI") · \(session.aiStatusLabel)")
+                                    .font(.caption).foregroundStyle(session.aiStatusLabel == "稼働中" ? Color.green : .orange)
+                            } else {
+                                Text(settingsFailed ? "取得できませんでした" : "読み込み中…").font(.caption)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("ai-settings-link")
+                }
                 Section("アカウント・同期") {
                     LabeledContent("接続先", value: session.preferences.serverEnvironment.displayLabel)
                     LabeledContent("状態") {
@@ -28,6 +49,19 @@ struct SettingsView: View {
                             session.exitDemoMode()
                         }
                     } else {
+                        Link("Web 設定（パスキー管理・データ書き出し）を開く",
+                             destination: URL(string: "https://linkshelf.0030514.xyz/settings")!)
+                        Button("全デバイスからログアウト", role: .destructive) { confirmAll = true }
+                            .disabled(session.aiBusy)
+                            .confirmationDialog("この端末を含む全デバイスからログアウトしますか？", isPresented: $confirmAll, titleVisibility: .visible) {
+                                Button("全デバイスからログアウト", role: .destructive) {
+                                    logoutFeedback.run(session) {
+                                        try await session.signOutAll()
+                                        return "ログアウトしました。"
+                                    }
+                                }
+                            }
+                        logoutFeedback.banner
                         Button("ログアウト", role: .destructive) {
                             showLogoutConfirm = true
                         }
@@ -146,6 +180,11 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("設定")
+            .task(id: session.isDemoMode) {
+                guard session.isSignedIn, !session.aiBusy else { return }
+                do { try await session.loadAISettings(); settingsFailed = false }
+                catch { settingsFailed = true }
+            }
             .confirmationDialog("この端末からログアウトしますか？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
                 Button("ログアウト", role: .destructive) {
                     Task {

@@ -206,6 +206,47 @@ public struct LinkshelfAPIClient: Sendable {
         return try decode(TagApplyResponse.self, from: data)
     }
 
+    public func fetchAISettings(token: String) async throws -> AISettingsResponse {
+        let data = try await send(path: "/api/settings/ai", method: "GET", token: token)
+        return try decode(AISettingsResponse.self, from: data)
+    }
+
+    public func updateAISettings(token: String, request: AISettingsUpdateRequest) async throws {
+        _ = try await send(path: "/api/settings/ai", method: "PUT", token: token,
+                           body: JSONEncoder().encode(request))
+    }
+
+    public func saveAIKey(token: String, slot: AIServiceSlot, key: String) async throws -> String {
+        let data = try await send(path: "/api/settings/ai/key", method: "PUT",
+                                  queryItems: [.init(name: "slot", value: slot.rawValue)], token: token,
+                                  body: JSONEncoder().encode(["key": key]))
+        let result = try decode(AIKeySaveResponse.self, from: data)
+        guard result.ok, result.last4.count == 4 else { throw LinkshelfAPIError.invalidResponse }
+        return result.last4
+    }
+
+    public func deleteAIKey(token: String, slot: AIServiceSlot) async throws {
+        _ = try await send(path: "/api/settings/ai/key", method: "DELETE",
+                           queryItems: [.init(name: "slot", value: slot.rawValue)], token: token)
+    }
+
+    public func testAIConnection(token: String, slot: AIServiceSlot) async throws -> AITestResult {
+        let data = try await send(path: "/api/settings/ai/test", method: "POST",
+                                  queryItems: [.init(name: "slot", value: slot.rawValue)], token: token,
+                                  acceptTestDiagnostics: true)
+        return try decode(AITestResult.self, from: data)
+    }
+
+    public func updateAIModelPrice(token: String, provider: AIProvider, model: String, price: AIModelPrice) async throws {
+        let body = AIPriceOverride(provider: provider, model: model, price: price)
+        _ = try await send(path: "/api/settings/ai/prices", method: "PUT", token: token,
+                           body: JSONEncoder().encode(body))
+    }
+
+    public func logoutAll(token: String) async throws {
+        _ = try await send(path: "/api/auth/logout-all", method: "POST", token: token)
+    }
+
     public func fetchAIUsageStatus(token: String) async throws -> AIUsageStatus {
         let data = try await send(path: "/api/settings/ai/usage", method: "GET", token: token)
         return try decode(AIUsageStatus.self, from: data)
@@ -226,7 +267,8 @@ public struct LinkshelfAPIClient: Sendable {
         queryItems: [URLQueryItem] = [],
         token: String?,
         body: Data? = nil,
-        accepted: Set<Int>? = nil
+        accepted: Set<Int>? = nil,
+        acceptTestDiagnostics: Bool = false
     ) async throws -> Data {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         let basePath = components?.percentEncodedPath ?? ""
@@ -271,6 +313,10 @@ public struct LinkshelfAPIClient: Sendable {
                 throw MergeRedirect.target(id)
             }
             throw LinkshelfAPIError.notFound
+        }
+        if acceptTestDiagnostics, [400, 409, 502].contains(http.statusCode),
+           let result = try? JSONDecoder().decode(AITestResult.self, from: data), !result.ok {
+            return data
         }
         guard accepted?.contains(http.statusCode) ?? (200..<300).contains(http.statusCode) else {
             let code = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error
