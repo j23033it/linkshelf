@@ -22,6 +22,7 @@ final class SessionStore {
     var nextCursor: String?
     var lists: [ListSummary] = []
     var tags: [TagSummary] = []
+    var deletedItemIDs: Set<String> = []
 
     var isLoading = false
     var isLoadingMore = false
@@ -96,6 +97,7 @@ final class SessionStore {
         nextCursor = nil
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
+        deletedItemIDs = []
         hasLoadedInitialData = true
         HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
     }
@@ -120,6 +122,7 @@ final class SessionStore {
         items = DemoFixtures.sampleItems()
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
+        deletedItemIDs = []
         HapticEngine.shared.success(enabled: preferences.hapticsEnabled)
     }
 
@@ -134,6 +137,7 @@ final class SessionStore {
         nextCursor = nil
         lists = []
         tags = []
+        deletedItemIDs = []
         loadErrorMessage = nil
         authErrorMessage = nil
         hasLoadedInitialData = false
@@ -246,88 +250,122 @@ final class SessionStore {
         }
     }
 
-    func markRead(_ id: String) async {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        let previous = items[index].read
-        if !previous {
-            items[index].read = true
+    private func authenticated<T: Sendable>(
+        _ operation: (LinkshelfAPIClient, String) async throws -> T
+    ) async throws -> T {
+        guard isSignedIn, let token = KeychainStore.loadToken() else {
+            throw LinkshelfAPIError.unauthorized
         }
-        HapticEngine.shared.impactLight(enabled: preferences.hapticsEnabled)
-
-        guard authState == .signedIn, !previous, let token = KeychainStore.loadToken() else { return }
         do {
-            try await makeClient().markRead(token: token, itemID: id)
-        } catch let error as LinkshelfAPIError {
-            if error == .unauthorized {
-                handleUnauthorized()
-            } else if let idx = items.firstIndex(where: { $0.id == id }) {
-                items[idx].read = previous
-            }
-        } catch {
-            if let idx = items.firstIndex(where: { $0.id == id }) {
-                items[idx].read = previous
-            }
+            return try await operation(makeClient(), token)
+        } catch LinkshelfAPIError.unauthorized {
+            handleUnauthorized()
+            throw LinkshelfAPIError.unauthorized
         }
     }
 
-    func toggleRead(_ id: String) async {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        let previous = items[index].read
-        let next = !previous
-        items[index].read = next
-        HapticEngine.shared.impactMedium(enabled: preferences.hapticsEnabled)
-
-        guard authState == .signedIn, let token = KeychainStore.loadToken() else { return }
-        do {
-            if next {
-                try await makeClient().markRead(token: token, itemID: id)
-            } else {
-                try await makeClient().markUnread(token: token, itemID: id)
-            }
-        } catch let error as LinkshelfAPIError {
-            if error == .unauthorized {
-                handleUnauthorized()
-            } else {
-                if let idx = items.firstIndex(where: { $0.id == id }) {
-                    items[idx].read = previous
+    func detail(for id: String) async throws -> ItemDetail {
+        if isDemoMode {
+            guard let item = items.first(where: { $0.id == id }) else { throw LinkshelfAPIError.notFound }
+            return DemoFixtures.sampleDetail(for: item)
+        }
+        return try await authenticated { client, token in
+            var target = id
+            var visited = Set<String>()
+            while visited.count < 4, visited.insert(target).inserted {
+                switch try await client.fetchItemDetail(token: token, itemID: target) {
+                case let .item(detail): return detail
+                case let .merged(into): target = into
                 }
-                HapticEngine.shared.error(enabled: preferences.hapticsEnabled)
             }
-        } catch {
-            if let idx = items.firstIndex(where: { $0.id == id }) {
-                items[idx].read = previous
-            }
-            HapticEngine.shared.error(enabled: preferences.hapticsEnabled)
+            throw LinkshelfAPIError.invalidResponse
         }
     }
 
-    func toggleFavorite(_ id: String) async {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        let previous = items[index].favorite
-        let next = !previous
-        items[index].favorite = next
-        HapticEngine.shared.impactLight(enabled: preferences.hapticsEnabled)
-
-        guard authState == .signedIn, let token = KeychainStore.loadToken() else { return }
-        do {
-            let response = try await makeClient().setFavorite(token: token, itemID: id, favorite: next)
-            if let idx = items.firstIndex(where: { $0.id == id }) {
-                items[idx].favorite = response.favorite
-            }
-        } catch let error as LinkshelfAPIError {
-            if error == .unauthorized {
-                handleUnauthorized()
-            } else {
-                if let idx = items.firstIndex(where: { $0.id == id }) {
-                    items[idx].favorite = previous
+    func filteredItems(tag: String?, listID: String?, query: String, cursor: String?) async throws -> ItemsPageResponse {
+        if isDemoMode {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matches = items.filter { item in
+                if let tag, !item.tags.contains(where: { $0.name == tag }) { return false }
+                if let listID, !DemoFixtures.sampleDetail(for: item).lists.contains(where: { $0.id == listID }) {
+                    return false
                 }
-                HapticEngine.shared.error(enabled: preferences.hapticsEnabled)
+                return term.isEmpty || item.displayTitle.localizedStandardContains(term)
+                    || item.hook?.localizedStandardContains(term) == true
+                    || item.tags.contains { $0.name.localizedStandardContains(term) }
             }
+            return ItemsPageResponse(items: matches, nextCursor: nil)
+        }
+        return try await authenticated {
+            try await $0.fetchItems(token: $1, query: query, tag: tag, listID: listID, cursor: cursor)
+        }
+    }
+
+    func setRead(_ read: Bool, id: String, watermark: AddendaWatermark? = nil) async throws {
+        if !isDemoMode {
+            try await authenticated { client, token in
+                if read {
+                    try await client.markRead(token: token, itemID: id, watermark: watermark)
+                } else {
+                    try await client.markUnread(token: token, itemID: id)
+                }
+            }
+        }
+        if let index = items.firstIndex(where: { $0.id == id }) {
+            if read && watermark != nil { items[index].hasUnreadAddenda = false }
+            items[index].read = read && !items[index].hasUnreadAddenda
+        }
+    }
+
+    func setFavorite(_ favorite: Bool, id: String) async throws -> Bool {
+        HapticEngine.shared.impactLight(enabled: preferences.hapticsEnabled)
+        var value = favorite
+        if !isDemoMode {
+            value = try await authenticated {
+                try await $0.setFavorite(token: $1, itemID: id, favorite: favorite).favorite
+            }
+        }
+        if let index = items.firstIndex(where: { $0.id == id }) {
+            items[index].favorite = value
+        }
+        return value
+    }
+
+    func resummarizeItem(_ id: String) async throws {
+        guard !isDemoMode else { return }
+        try await authenticated { try await $0.resummarizeItem(token: $1, itemID: id) }
+    }
+
+    func deleteItem(_ id: String) async throws {
+        if !isDemoMode {
+            try await authenticated { try await $0.deleteItem(token: $1, itemID: id) }
+        }
+        deletedItemIDs.insert(id)
+        items.removeAll { $0.id == id }
+        await refreshCounts()
+    }
+
+    func refreshCounts() async {
+        if isDemoMode {
+            tags = DemoFixtures.sampleTags.compactMap { tag in
+                let count = items.filter { $0.tags.contains { $0.id == tag.id } }.count
+                return count > 0 ? TagSummary(id: tag.id, name: tag.name, count: count) : nil
+            }
+            lists = DemoFixtures.sampleLists.map { list in
+                let count = items.filter { DemoFixtures.sampleDetail(for: $0).lists.contains { $0.id == list.id } }.count
+                return ListSummary(id: list.id, name: list.name, icon: list.icon, description: list.description, count: count)
+            }
+            return
+        }
+        do {
+            let counts = try await authenticated { client, token in
+                async let tags = client.fetchTags(token: token)
+                async let lists = client.fetchLists(token: token)
+                return try await (tags, lists)
+            }
+            (tags, lists) = counts
         } catch {
-            if let idx = items.firstIndex(where: { $0.id == id }) {
-                items[idx].favorite = previous
-            }
-            HapticEngine.shared.error(enabled: preferences.hapticsEnabled)
+            // Keep the last counts if refreshing fails after a successful deletion.
         }
     }
 

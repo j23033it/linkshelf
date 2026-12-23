@@ -36,6 +36,14 @@ final class LinkshelfUITests: XCTestCase {
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 5))
         settingsTab.tap()
         attachScreenshot(named: "03-settings")
+
+        homeTab.tap()
+        let first = app.descendants(matching: .any)["item-demo-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        XCTAssertTrue(app.staticTexts["要点"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["X アプリで開く"].waitForExistence(timeout: 5))
+        attachScreenshot(named: "04-detail")
     }
 
     @MainActor

@@ -17,6 +17,7 @@ public struct URLSessionHTTPTransport: HTTPTransport {
 }
 
 public enum LinkshelfAPIError: Error, Equatable, Sendable {
+    case notFound
     case unauthorized
     case serverError(status: Int, code: String?)
     case invalidResponse
@@ -24,6 +25,8 @@ public enum LinkshelfAPIError: Error, Equatable, Sendable {
 
     public var localizedMessage: String {
         switch self {
+        case .notFound:
+            return ErrorStrings.japaneseAIError("not_found")
         case .unauthorized:
             return "ログインの有効期限が切れました。もう一度ログインしてください。"
         case let .serverError(status, code):
@@ -41,6 +44,7 @@ public enum LinkshelfAPIError: Error, Equatable, Sendable {
 
 private struct ErrorEnvelope: Decodable {
     let error: String?
+    let merged_into: String?
 }
 
 public struct LinkshelfAPIClient: Sendable {
@@ -110,8 +114,31 @@ public struct LinkshelfAPIClient: Sendable {
         return try decode([TagSummary].self, from: data)
     }
 
-    public func markRead(token: String, itemID: String) async throws {
-        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/read", method: "POST", token: token)
+    public func fetchItemDetail(token: String, itemID: String) async throws -> ItemDetailResult {
+        do {
+            let data = try await send(path: "/api/items/\(encodePathSegment(itemID))", method: "GET", token: token)
+            return .item(try decode(ItemDetail.self, from: data))
+        } catch let MergeRedirect.target(id) {
+            return .merged(into: id)
+        }
+    }
+
+    private enum MergeRedirect: Error {
+        case target(String)
+    }
+
+    public func deleteItem(token: String, itemID: String) async throws {
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))", method: "DELETE", token: token)
+    }
+
+    public func resummarizeItem(token: String, itemID: String) async throws {
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/resummarize", method: "POST",
+                           token: token, accepted: [200, 202])
+    }
+
+    public func markRead(token: String, itemID: String, watermark: AddendaWatermark? = nil) async throws {
+        let body = try watermark.map { try JSONEncoder().encode(["watermark": $0]) }
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/read", method: "POST", token: token, body: body)
     }
 
     public func markUnread(token: String, itemID: String) async throws {
@@ -131,7 +158,7 @@ public struct LinkshelfAPIClient: Sendable {
     }
 
     private func encodePathSegment(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? value
     }
 
     private func send(
@@ -139,12 +166,13 @@ public struct LinkshelfAPIClient: Sendable {
         method: String,
         queryItems: [URLQueryItem] = [],
         token: String?,
-        body: Data? = nil
+        body: Data? = nil,
+        accepted: Set<Int>? = nil
     ) async throws -> Data {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        let basePath = components?.path ?? ""
+        let basePath = components?.percentEncodedPath ?? ""
         let trimmedBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
-        components?.path = trimmedBase + path
+        components?.percentEncodedPath = trimmedBase + path
         if !queryItems.isEmpty {
             components?.queryItems = queryItems
         }
@@ -178,7 +206,14 @@ public struct LinkshelfAPIClient: Sendable {
         if http.statusCode == 401 {
             throw LinkshelfAPIError.unauthorized
         }
-        guard (200..<300).contains(http.statusCode) else {
+        if http.statusCode == 404 {
+            let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+            if method == "GET", envelope?.error == "not_found", let id = envelope?.merged_into, !id.isEmpty {
+                throw MergeRedirect.target(id)
+            }
+            throw LinkshelfAPIError.notFound
+        }
+        guard accepted?.contains(http.statusCode) ?? (200..<300).contains(http.statusCode) else {
             let code = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error
             throw LinkshelfAPIError.serverError(status: http.statusCode, code: code)
         }

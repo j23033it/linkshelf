@@ -187,4 +187,112 @@ final class LinkshelfCoreTests: XCTestCase {
             XCTAssertEqual(error, .unauthorized)
         }
     }
+
+    func testDetailDecodesServerFieldsAndWatermark() throws {
+        let json = """
+        {
+          "id":"i", "kind":"x", "url":"https://x.com/a/status/1", "canonical_url":"https://x.com/i/status/1",
+          "created_at":100, "published_at":90, "read_at":null, "favorited_at":101, "thread_partial":true,
+          "status":"done", "fetch_status":"done", "content_text":"<b>本文</b>",
+          "detail_summary":{"points":["要点"],"summary":"要約","hook":null},
+          "tags":[{"id":"t","name":"iOS"}], "lists":[{"id":"l","name":"開発","icon":"📱","added_by":"user"}],
+          "quoted_content":[{"post_id":"2","url":"https://x.com/i/status/2","author":{"screen_name":"a"},"text":"引用"}],
+          "linked_content":[{"url":"https://example.com","title":"記事","site":"サイト"}],
+          "addenda":[{"id":"a","text":"新着","source_url":"https://x.com/i/status/3","author":null,"created_at":123,"unread":true}],
+          "addenda_watermark":{"from":[123,"a"],"to":[123,"a"],"ids":["a"]}
+        }
+        """
+        let item = try JSONDecoder().decode(ItemDetail.self, from: Data(json.utf8))
+        XCTAssertEqual(item.contentText, "<b>本文</b>")
+        XCTAssertEqual(item.detailSummary?.points, ["要点"])
+        XCTAssertEqual(item.lists.first?.addedBy, "user")
+        XCTAssertEqual(item.quotedContent.first?.author?.screenName, "a")
+        XCTAssertEqual(item.linkedContent.first?.site, "サイト")
+        XCTAssertEqual(item.addenda.first?.unread, true)
+        XCTAssertEqual(item.addendaWatermark?.from.createdAtMs, 123)
+        XCTAssertEqual(item.addendaWatermark?.to.id, "a")
+        XCTAssertEqual(item.addendaWatermark?.ids, ["a"])
+    }
+
+    func testWatermarkRoundTripAndReadBody() async throws {
+        let json = #"{"from":[1700000000000,"a"],"to":[1700000000001,"b"],"ids":["a","b"]}"#
+        let watermark = try JSONDecoder().decode(AddendaWatermark.self, from: Data(json.utf8))
+        let encoded = try JSONEncoder().encode(watermark)
+        XCTAssertEqual(try JSONDecoder().decode(AddendaWatermark.self, from: encoded), watermark)
+        XCTAssertThrowsError(try JSONDecoder().decode(AddendaWatermarkPoint.self, from: Data(#"[1,"a",0]"#.utf8)))
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/items/i/read")
+            let data = try XCTUnwrap(request.httpBody)
+            let body = try JSONDecoder().decode([String: AddendaWatermark].self, from: data)
+            XCTAssertEqual(body, ["watermark": watermark])
+            return (Data(), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        try await client.markRead(token: "test", itemID: "i", watermark: watermark)
+    }
+
+    func testDemoDetailThroughClient() async throws {
+        let detail = DemoFixtures.sampleDetail(for: "demo-1")
+        XCTAssertTrue(detail.addenda.first?.unread == true)
+        XCTAssertFalse(detail.quotedContent.isEmpty)
+        XCTAssertFalse(detail.linkedContent.isEmpty)
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.url?.path, "/api/items/demo-1")
+            return (try JSONEncoder().encode(detail), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let result = try await client.fetchItemDetail(token: "test", itemID: detail.id)
+        XCTAssertEqual(result, .item(detail))
+    }
+
+    func testDetailMergeAndPlainNotFound() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.path == "/api/items/old" {
+                return (Data(#"{"error":"not_found","merged_into":"new"}"#.utf8), 404)
+            }
+            return (Data(#"{"error":"not_found"}"#.utf8), 404)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let result = try await client.fetchItemDetail(token: "test", itemID: "old")
+        XCTAssertEqual(result, .merged(into: "new"))
+        do {
+            _ = try await client.fetchItemDetail(token: "test", itemID: "missing")
+            XCTFail("Expected notFound")
+        } catch let error as LinkshelfAPIError {
+            XCTAssertEqual(error, .notFound)
+        }
+    }
+
+    func testDeleteAndResummarize() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test")
+            switch request.url?.path {
+            case "/api/items/i":
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                return (Data(), 200)
+            case "/api/items/i/resummarize":
+                XCTAssertEqual(request.httpMethod, "POST")
+                return (Data(), 202)
+            case "/api/items/ok/resummarize": return (Data(), 200)
+            case "/api/items/blocked/resummarize":
+                return (Data(#"{"error":"resummary_unavailable"}"#.utf8), 409)
+            default: throw LinkshelfAPIError.invalidResponse
+            }
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        try await client.deleteItem(token: "test", itemID: "i")
+        try await client.resummarizeItem(token: "test", itemID: "i")
+        try await client.resummarizeItem(token: "test", itemID: "ok")
+        do {
+            try await client.resummarizeItem(token: "test", itemID: "blocked")
+            XCTFail("Expected conflict")
+        } catch let error as LinkshelfAPIError {
+            XCTAssertEqual(error, .serverError(status: 409, code: "resummary_unavailable"))
+        }
+        XCTAssertEqual(transport.capturedRequests.count, 4)
+        XCTAssertEqual(ErrorStrings.japaneseAIError("unknown"), "要約できませんでした。")
+        XCTAssertEqual(ErrorStrings.japaneseFetchError("unknown"), "本文を取得できませんでした。")
+    }
 }

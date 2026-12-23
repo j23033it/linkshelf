@@ -53,7 +53,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     public var favorite: Bool
     public let hook: String?
     public let thumbnail: String?
-    public let hasUnreadAddenda: Bool
+    public var hasUnreadAddenda: Bool
 
     public init(
         id: String,
@@ -274,5 +274,253 @@ public struct FavoriteUpdateResponse: Codable, Sendable, Equatable {
         self.ok = ok
         self.favorite = favorite
         self.favoritedAtMs = favoritedAtMs
+    }
+}
+
+public struct DetailSummary: Codable, Sendable, Equatable {
+    public let points: [String]
+    public let summary: String
+    public let hook: String?
+}
+
+public struct QuotedAuthor: Codable, Sendable, Equatable {
+    public let name: String?
+    public let screenName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case screenName = "screen_name"
+    }
+}
+
+public struct QuotedPost: Codable, Sendable, Equatable {
+    public let postID: String
+    public let url: String
+    public let author: QuotedAuthor?
+    public let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case postID = "post_id"
+        case url
+        case author
+        case text
+    }
+}
+
+public struct LinkedPage: Codable, Sendable, Equatable {
+    public let url: String
+    public let title: String?
+    public let site: String?
+}
+
+public struct ItemListRef: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let icon: String
+    public let addedBy: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case icon
+        case addedBy = "added_by"
+    }
+}
+
+public struct ItemAddendum: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let text: String
+    public let sourceURL: String
+    public let author: String?
+    public let createdAtMs: Int64
+    public let unread: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case text
+        case sourceURL = "source_url"
+        case author
+        case createdAtMs = "created_at"
+        case unread
+    }
+}
+
+public struct AddendaWatermark: Codable, Sendable, Equatable {
+    public let from: AddendaWatermarkPoint
+    public let to: AddendaWatermarkPoint
+    public let ids: [String]
+}
+
+public struct ItemDetail: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let url: String
+    public let canonicalURL: String
+    public let kind: ItemKind
+    public let sourceTitle: String?
+    public let author: String?
+    public let siteName: String?
+    public let contentText: String?
+    public let quotedContent: [QuotedPost]
+    public let linkedContent: [LinkedPage]
+    public let threadPartial: Bool
+    public let titleSummary: String?
+    public let detailSummary: DetailSummary?
+    public let status: ItemStatus
+    public let error: String?
+    public let createdAtMs: Int64
+    public let publishedAtMs: Int64?
+    public let fetchStatus: FetchStatus
+    public let fetchError: String?
+    public let readAtMs: Int64?
+    public let favoritedAtMs: Int64?
+    public let tags: [ItemTagRef]
+    public let lists: [ItemListRef]
+    public let addenda: [ItemAddendum]
+    public let addendaWatermark: AddendaWatermark?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case url
+        case canonicalURL = "canonical_url"
+        case kind
+        case sourceTitle = "source_title"
+        case author
+        case siteName = "site_name"
+        case contentText = "content_text"
+        case quotedContent = "quoted_content"
+        case linkedContent = "linked_content"
+        case threadPartial = "thread_partial"
+        case titleSummary = "title_summary"
+        case detailSummary = "detail_summary"
+        case status
+        case error
+        case createdAtMs = "created_at"
+        case publishedAtMs = "published_at"
+        case fetchStatus = "fetch_status"
+        case fetchError = "fetch_error"
+        case readAtMs = "read_at"
+        case favoritedAtMs = "favorited_at"
+        case tags
+        case lists
+        case addenda
+        case addendaWatermark = "addenda_watermark"
+    }
+}
+
+public struct AddendaWatermarkPoint: Codable, Sendable, Equatable {
+    public let createdAtMs: Int64
+    public let id: String
+
+    public init(createdAtMs: Int64, id: String) {
+        self.createdAtMs = createdAtMs
+        self.id = id
+    }
+
+    public init(from decoder: Decoder) throws {
+        var values = try decoder.unkeyedContainer()
+        createdAtMs = try values.decode(Int64.self)
+        id = try values.decode(String.self)
+        guard values.isAtEnd else {
+            throw DecodingError.dataCorruptedError(in: values, debugDescription: "Expected [created_at, id]")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.unkeyedContainer()
+        try values.encode(createdAtMs)
+        try values.encode(id)
+    }
+}
+
+public enum ItemDetailResult: Sendable, Equatable {
+    case item(ItemDetail)
+    case merged(into: String)
+}
+
+public enum ErrorStrings {
+    public static func japaneseFetchError(_ code: String?) -> String {
+        switch code {
+        case "unsupported_x_url": return "X のポスト以外の URL のため、本文は取得しません。"
+        case "fetch_attempts_exhausted": return "本文の取得を 3 回試みましたが、取得できませんでした。"
+        case "fetch_interrupted": return "本文の取得が中断されました。"
+        case "fetch_failed": return "本文を取得できませんでした。"
+        case "timeout": return "本文の取得が時間切れになりました。"
+        case "empty_content": return "本文が見つかりませんでした。"
+        case "non_html": return "この形式のページからは本文を取得できません。"
+        case "invalid_html": return "ページの内容を読み取れませんでした。"
+        case "invalid_pdf": return "PDF の内容を読み取れませんでした。"
+        case "response_too_large": return "ページが大きすぎるため、本文を取得できませんでした。"
+        case "redirect_without_location": return "ページの転送先を確認できませんでした。"
+        case "html_parse_limit": return "ページが大きいため、本文の一部のみを取得しています。"
+        case "markdown_fallback": return "本文の変換に失敗したため、別の方法で抽出しています。"
+        case "markdown_failed": return "本文を変換できませんでした。"
+        case "syndication_may_truncate": return "予備の API で取得したため、本文が省略されている可能性があります。"
+        case "quote_unavailable": return "引用元を取得できませんでした。"
+        case "too_many_refs": return "引用やリンクが多すぎるため、既存の記事との照合ができませんでした。"
+        default: return "本文を取得できませんでした。"
+        }
+    }
+
+    public static func japaneseAIError(_ code: String?) -> String {
+        switch code {
+        case "quote_cycle": return "引用の関係が循環しているため、追記の判定ができませんでした。"
+        case "list_changed": return "リストの中身が変わったため削除しませんでした。件数を確認してから、もう一度お試しください。"
+        case "resummary_unavailable": return "この記事は引用の追記として処理済みのため、再要約できません。"
+        case "addendum_failed": return "引用元の記事への追記の判定に失敗しました。もう一度お試しください。"
+        case "addenda_limit": return "この記事への追記が上限（100 件）に達しているため、追記できませんでした。"
+        case "invalid_search": return "検索キーワードは 300 文字・12 語以内で入力してください。"
+        case "invalid_cursor": return "ページの情報を更新できませんでした。一覧を再読み込みしてください。"
+        case "invalid_filter": return "絞り込みの指定に誤りがあります。一覧を開き直してください。"
+        case "invalid_favorite": return "お気に入りの指定に誤りがあります。画面を開き直してください。"
+        case "invalid_list": return "入力内容に誤りがあります。リストの名前・アイコン・説明を確認してください。"
+        case "list_limit": return "リストが上限（100 個）に達しました。不要なリストを削除してください。"
+        case "invalid_classification": return "分類の指定に誤りがあります。タグは 20 個・各 64 文字以内で入力してください。"
+        case "not_found": return "アイテムまたはリストが見つかりませんでした。"
+        case "invalid_url": return "URL の形式が正しくありません。http または https で始まる URL を入力してください。"
+        case "ai_busy": return "現在要約中です。完了してから再度お試しください。"
+        case "invalid_ai_settings": return "AI 設定の入力内容に誤りがあります。サービス・モデル・上限の値を確認してください。"
+        case "invalid_model_price": return "単価の入力内容に誤りがあります。モデル名と単価を確認してください。"
+        case "invalid_api_key": return "API キーの形式が正しくありません。入力内容を確認してください。"
+        case "ai_not_configured": return "AI の設定が完了していません。設定画面でサービスと API キーを登録してください。"
+        case "unknown_model_price": return "モデルの単価が設定されていません。設定画面で単価を登録してください。"
+        case "ai_admission_deferred": return "AI 処理を受け付けられませんでした。費用の上限や停止状態を確認してください。"
+        case "ai_item_call_limit": return "このアイテムの AI 呼び出し回数が上限に達しました。再開するには手動で再要約してください。"
+        case "gateway_429": return "AI サービスが混み合っているか、利用制限に達しました。しばらく待ってからお試しください。"
+        case "ai_http_400": return "AI サービスが入力形式を受け付けませんでした。モデルと対応形式を確認してください。"
+        case "ai_http_401": return "AI サービスの認証に失敗しました。API キーを確認してください。"
+        case "ai_http_402": return "AI サービスの残高や支払い設定を確認してください。"
+        case "ai_http_403": return "AI サービスの利用が許可されていません。API キーの権限を確認してください。"
+        case "ai_payment_required": return "予備の engy が支払いエラーを返したため、AI 処理を停止しました。残高を確認してから再開してください。"
+        case "cost_limit": return "費用の上限に達したため、AI 処理を停止しました。設定画面で使用量を確認してください。"
+        case "usage_unrecognized": return "使用量を確認できなかったため、安全のため AI 処理を停止しました。設定画面を確認してください。"
+        case "api_key_unavailable": return "API キーを読み出せませんでした。設定画面でキーを再保存してください。"
+        case "settings_changed": return "設定が変更されました。画面を再読み込みしてください。"
+        case "ai_input_too_large": return "本文が長すぎるため、要約できませんでした。"
+        case "taxonomy_too_large": return "タグまたはリストが多すぎるため、要約できませんでした。不要な分類を整理してください。"
+        case "content_unavailable": return "本文を取得できていないため、要約できませんでした。"
+        case "empty_content": return "本文が見つからなかったため、要約できませんでした。"
+        case "invalid_ai_output": return "AI の出力を正しく処理できませんでした。もう一度「再要約」をお試しください。"
+        case "invalid_ai_list": return "AI が指定したリストが見つかりませんでした。もう一度「再要約」をお試しください。"
+        case "invalid_ai_language": return "AI の出力が日本語ではなかったため、要約できませんでした。もう一度「再要約」をお試しください。"
+        case "invalid_ai_response": return "AI から正しい応答を受け取れませんでした。時間をおいて再度お試しください。"
+        case "ai_network_error": return "AI サービスに接続できませんでした。ネットワーク接続を確認するか、しばらく待ってお試しください。"
+        case "ai_timeout": return "AI サービスの応答が時間切れになりました。しばらく待ってから再要約をお試しください。"
+        case "ai_failed": return "AI の処理に失敗しました。しばらく待ってから再要約をお試しください。"
+        case "processing_interrupted": return "要約処理が中断されました。メニューから再要約をお試しください。"
+        case "authentication_failed": return "認証できませんでした。パスキーや合言葉を確認してください。"
+        case "rate_limited": return "連続して失敗したため、一時的に受け付けを停止しています。15 分ほど待ってからお試しください。"
+        case "unauthorized": return "ログインの有効期限が切れました。ログインし直してください。"
+        case "origin_forbidden": return "アクセス元を確認できませんでした。画面を開き直してください。"
+        case "setup_closed": return "初期設定は完了しています。パスキーでログインしてください。"
+        case "setup_unavailable": return "初期設定を利用できません。サーバーの設定を確認してください。"
+        case "last_passkey_or_not_found": return "最後のパスキーは削除できません。"
+        case "registration_conflict": return "このパスキーを登録できませんでした。画面を開き直してください。"
+        case "invalid_name": return "名前は 1〜100 文字で入力してください。"
+        case "tag_suggest_cooldown": return "タグの候補は 60 秒に 1 回まで作成できます。しばらく待ってからお試しください。"
+        case "too_many_tags": return "タグが多すぎるため、統合候補を作成できませんでした。タグを整理してからお試しください。"
+        case "invalid_tag_suggestions": return "統合の指定に誤りがあります。候補を作り直してください。"
+        case "ai_paused": return "AI 処理を停止しています。設定画面で使用量を確認してください。"
+        default: return "要約できませんでした。"
+        }
     }
 }

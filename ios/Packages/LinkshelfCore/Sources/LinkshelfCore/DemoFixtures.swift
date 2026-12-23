@@ -117,4 +117,48 @@ public enum DemoFixtures {
         TagSummary(id: "t-ai", name: "AI", count: 1),
         TagSummary(id: "t-design", name: "設計", count: 1),
     ]
+
+    public static func sampleDetail(for itemID: String, now: Date = Date()) -> ItemDetail {
+        let samples = sampleItems(now: now)
+        return sampleDetail(for: samples.first { $0.id == itemID } ?? samples[0])
+    }
+
+    public static func sampleDetail(for item: ItemSummary) -> ItemDetail {
+        let first = item.id == "demo-1"
+        let list = sampleLists[item.id == "demo-2" ? 0 : item.id == "demo-4" ? 2 : 1]
+        let point = AddendaWatermarkPoint(createdAtMs: item.createdAtMs + 3_600_000, id: "note-1")
+        let hook = item.hook ?? item.displayTitle
+        let body = first
+            ? "選択が変わったら軽い振動を返し、保存が完了したら成功の振動を返します。操作のたびに同じ強さで振動させると、何が起きたか区別しづらくなります。"
+            : hook
+        return ItemDetail(
+            id: item.id, url: item.canonicalURL, canonicalURL: item.canonicalURL, kind: item.kind,
+            sourceTitle: item.sourceTitle, author: item.author, siteName: item.sourceSubtitle,
+            contentText: first ? "触覚で伝えたいのは、ボタンに触れたこと？ それとも、保存が完了したこと？\n" + body : body,
+            quotedContent: first ? [QuotedPost(
+                postID: "1900000000000000002", url: "https://x.com/i/status/1900000000000000002",
+                author: QuotedAuthor(name: "アプリ設計ノート", screenName: "design_notes"),
+                text: "画面を見なくても操作の結果がわかるようにしたい。"
+            )] : [],
+            linkedContent: first ? [LinkedPage(
+                url: "https://developer.apple.com/design/human-interface-guidelines/playing-haptics",
+                title: "触覚フィードバックの設計", site: "Apple Developer"
+            )] : [],
+            threadPartial: false, titleSummary: item.titleSummary,
+            detailSummary: item.status == .done ? DetailSummary(
+                points: first ? ["選択の変更には軽い振動を使う", "成功と失敗を異なる振動で伝える", "設定で振動をオフにできるようにする"] : [hook],
+                summary: body, hook: hook
+            ) : nil,
+            status: item.status, error: nil, createdAtMs: item.createdAtMs, publishedAtMs: item.createdAtMs - 600_000,
+            fetchStatus: item.fetchStatus, fetchError: nil, readAtMs: item.read ? item.createdAtMs : nil,
+            favoritedAtMs: item.favorite ? item.createdAtMs : nil, tags: item.tags,
+            lists: [ItemListRef(id: list.id, name: list.name, icon: list.icon, addedBy: "ai")],
+            addenda: first ? [ItemAddendum(
+                id: point.id, text: "実機では連続操作も試して、振動が重ならないか確認しました。",
+                sourceURL: "https://x.com/i/status/1900000000000000004", author: "@swift_craft",
+                createdAtMs: point.createdAtMs, unread: item.hasUnreadAddenda
+            )] : [],
+            addendaWatermark: first ? AddendaWatermark(from: point, to: point, ids: [point.id]) : nil
+        )
+    }
 }
