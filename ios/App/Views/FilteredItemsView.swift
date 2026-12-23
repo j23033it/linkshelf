@@ -6,6 +6,18 @@ struct FilteredItemsView: View {
     let session: SessionStore
     private let tag: TagSummary?
     private let list: ListSummary?
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing = false
+    @State private var deleted = false
+    private var failed: Bool { list == nil && tag == nil }
+    private var currentList: ListSummary? { session.lists.first { $0.id == list?.id } ?? list }
+
+    init(failedItemsFor session: SessionStore) {
+        self.session = session
+        tag = nil
+        list = nil
+    }
+
     @State private var query = ""
     @State private var rows: [ItemSummary] = []
     @State private var cursor: String?
@@ -13,6 +25,7 @@ struct FilteredItemsView: View {
     @State private var failure: String?
     @State private var generation = 0
     @State private var loadedQuery: String?
+    @State private var loadedRevision = 0
 
     init(session: SessionStore, tag: TagSummary) {
         self.session = session
@@ -31,7 +44,7 @@ struct FilteredItemsView: View {
             let count = session.tags.first { $0.id == tag.id }?.count ?? 0
             return "#\(tag.name)（\(count)件）"
         }
-        guard let list else { return "" }
+        guard let list = currentList else { return "失敗したアイテム" }
         let count = session.lists.first { $0.id == list.id }?.count ?? 0
         return "\(list.icon) \(list.name)（\(count)件）"
     }
@@ -39,6 +52,10 @@ struct FilteredItemsView: View {
     var body: some View {
         let counts = Dictionary(uniqueKeysWithValues: session.tags.map { ($0.name, $0.count) })
         List {
+            if failed && !rows.isEmpty {
+                Text("記事を開いてメニューから「再要約」できます。本文未取得のアイテムは再要約できません。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             ForEach(DateSectionFormatter.groupByDay(rows)) { section in
                 Section(section.title) {
                     ForEach(section.items) { item in
@@ -59,14 +76,23 @@ struct FilteredItemsView: View {
                 ProgressView().frame(maxWidth: .infinity)
                     .onAppear { Task { await load(more: true, expected: cursor) } }
             } else if rows.isEmpty {
-                ContentUnavailableView("アイテムはありません", systemImage: "bookmark")
+                ContentUnavailableView(failed ? "失敗したアイテムはありません。" : "アイテムはありません", systemImage: "bookmark")
             }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "アイテムを検索")
+        .modifier(ItemSearch(enabled: !failed, query: $query))
+        .toolbar {
+            if list != nil {
+                Button("リストを編集", systemImage: "ellipsis.circle") { editing = true }
+            }
+        }
+        .sheet(isPresented: $editing, onDismiss: { if deleted { dismiss() } }) {
+            ListEditorSheetView(session: session, list: currentList) { deleted = true }
+        }
         .task(id: query) {
             if loadedQuery != query {
+                loadedQuery = nil
                 rows = []
                 cursor = nil
                 failure = nil
@@ -74,7 +100,7 @@ struct FilteredItemsView: View {
             if !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             }
-            await load()
+            if loadedQuery != query || loadedRevision != session.classificationRevision || failed { await load() }
         }
         .refreshable {
             HapticEngine.shared.impactMedium(enabled: session.preferences.hapticsEnabled)
@@ -95,15 +121,32 @@ struct FilteredItemsView: View {
         if !more { cursor = nil }
         defer { if request == generation { loading = false } }
         do {
-            let page = try await session.filteredItems(tag: tag?.name, listID: list?.id, query: term, cursor: cursor)
+            let page: ItemsPageResponse
+            if failed {
+                page = try await session.fetchFailedItems(cursor: cursor)
+            } else {
+                page = try await session.filteredItems(tag: tag?.name, listID: list?.id, query: term, cursor: cursor)
+            }
             guard request == generation, term == query, !Task.isCancelled else { return }
             let seen = Set(rows.map(\.id))
             rows = more ? rows + page.items.filter { !seen.contains($0.id) } : page.items
+            rows.removeAll { session.deletedItemIDs.contains($0.id) }
+            loadedRevision = session.classificationRevision
             loadedQuery = term
             cursor = page.nextCursor
         } catch {
             guard request == generation, term == query, !Task.isCancelled else { return }
             failure = (error as? LinkshelfAPIError)?.localizedMessage ?? "一覧を読み込めませんでした。"
         }
+    }
+}
+
+private struct ItemSearch: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if enabled { content.searchable(text: $query, prompt: "アイテムを検索") }
+        else { content }
     }
 }

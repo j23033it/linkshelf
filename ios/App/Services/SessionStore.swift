@@ -24,6 +24,13 @@ final class SessionStore {
     var tags: [TagSummary] = []
     var deletedItemIDs: Set<String> = []
 
+    var usageStatus: AIUsageStatus?
+    var failedItemsCount = 0
+    var classificationRevision = 0
+    private var demoMembership: [String: Set<String>] = [:]
+    private static let demoUsage = AIUsageStatus(aiPaused: false, dailyLimitReached: false,
+                                                 pauseReason: nil, today: 0, dailyLimit: 0, failedItems: 0)
+
     var isLoading = false
     var isLoadingMore = false
     var loadErrorMessage: String?
@@ -36,6 +43,7 @@ final class SessionStore {
         self.preferences = preferences
         if forceDemoMode || preferences.demoModeEnabled {
             self.authState = .demo
+            self.usageStatus = Self.demoUsage
             self.items = DemoFixtures.sampleItems()
             self.lists = DemoFixtures.sampleLists
             self.tags = DemoFixtures.sampleTags
@@ -93,6 +101,9 @@ final class SessionStore {
         authErrorMessage = nil
         loadErrorMessage = nil
         authState = .demo
+        demoMembership = [:]
+        usageStatus = Self.demoUsage
+        failedItemsCount = 0
         items = DemoFixtures.sampleItems()
         nextCursor = nil
         lists = DemoFixtures.sampleLists
@@ -104,6 +115,9 @@ final class SessionStore {
 
     func exitDemoMode() {
         preferences.demoModeEnabled = false
+        usageStatus = nil
+        failedItemsCount = 0
+        deletedItemIDs = []
         items = []
         nextCursor = nil
         lists = []
@@ -119,6 +133,9 @@ final class SessionStore {
 
     func resetDemoData() {
         guard authState == .demo else { return }
+        demoMembership = [:]
+        usageStatus = Self.demoUsage
+        failedItemsCount = 0
         items = DemoFixtures.sampleItems()
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
@@ -133,11 +150,13 @@ final class SessionStore {
         }
         KeychainStore.deleteToken()
         preferences.demoModeEnabled = false
+        usageStatus = nil
+        failedItemsCount = 0
+        deletedItemIDs = []
         items = []
         nextCursor = nil
         lists = []
         tags = []
-        deletedItemIDs = []
         loadErrorMessage = nil
         authErrorMessage = nil
         hasLoadedInitialData = false
@@ -167,11 +186,14 @@ final class SessionStore {
 
         let client = makeClient()
         do {
+            async let statusTask: Void = refreshStatus(includeFailedPage: true)
             async let itemsTask = client.fetchItems(token: token, filter: filter, query: query)
             async let listsTask = client.fetchLists(token: token)
             async let tagsTask = client.fetchTags(token: token)
             let (page, fetchedLists, fetchedTags) = try await (itemsTask, listsTask, tagsTask)
-            items = page.items
+            await statusTask
+            guard isSignedIn, !Task.isCancelled else { return }
+            items = page.items.filter { !deletedItemIDs.contains($0.id) }
             nextCursor = page.nextCursor
             lists = fetchedLists
             tags = fetchedTags
@@ -204,7 +226,7 @@ final class SessionStore {
 
         do {
             let page = try await makeClient().fetchItems(token: token, filter: filter, query: query)
-            items = page.items
+            items = page.items.filter { !deletedItemIDs.contains($0.id) }
             nextCursor = page.nextCursor
             hasLoadedInitialData = true
         } catch let error as LinkshelfAPIError {
@@ -239,7 +261,7 @@ final class SessionStore {
                 cursor: cursor
             )
             let existingIDs = Set(items.map(\.id))
-            items.append(contentsOf: page.items.filter { !existingIDs.contains($0.id) })
+            items.append(contentsOf: page.items.filter { !existingIDs.contains($0.id) && !deletedItemIDs.contains($0.id) })
             nextCursor = page.nextCursor
         } catch let error as LinkshelfAPIError {
             if error == .unauthorized {
@@ -267,7 +289,12 @@ final class SessionStore {
     func detail(for id: String) async throws -> ItemDetail {
         if isDemoMode {
             guard let item = items.first(where: { $0.id == id }) else { throw LinkshelfAPIError.notFound }
-            return DemoFixtures.sampleDetail(for: item)
+            var detail = DemoFixtures.sampleDetail(for: item)
+            let ids = membership(for: item)
+            detail.lists = lists.filter { ids.contains($0.id) }.map {
+                ItemListRef(id: $0.id, name: $0.name, icon: $0.icon, addedBy: "user")
+            }
+            return detail
         }
         return try await authenticated { client, token in
             var target = id
@@ -287,7 +314,7 @@ final class SessionStore {
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
             let matches = items.filter { item in
                 if let tag, !item.tags.contains(where: { $0.name == tag }) { return false }
-                if let listID, !DemoFixtures.sampleDetail(for: item).lists.contains(where: { $0.id == listID }) {
+                if let listID, !membership(for: item).contains(listID) {
                     return false
                 }
                 return term.isEmpty || item.displayTitle.localizedStandardContains(term)
@@ -334,6 +361,7 @@ final class SessionStore {
     func resummarizeItem(_ id: String) async throws {
         guard !isDemoMode else { return }
         try await authenticated { try await $0.resummarizeItem(token: $1, itemID: id) }
+        await refreshStatus()
     }
 
     func deleteItem(_ id: String) async throws {
@@ -347,30 +375,158 @@ final class SessionStore {
 
     func refreshCounts() async {
         if isDemoMode {
-            tags = DemoFixtures.sampleTags.compactMap { tag in
-                let count = items.filter { $0.tags.contains { $0.id == tag.id } }.count
-                return count > 0 ? TagSummary(id: tag.id, name: tag.name, count: count) : nil
+            tags = Dictionary(grouping: items.flatMap(\.tags), by: \.id).values.compactMap { group in
+                guard let tag = group.first else { return nil }
+                return TagSummary(id: tag.id, name: tag.name, count: group.count)
             }
-            lists = DemoFixtures.sampleLists.map { list in
-                let count = items.filter { DemoFixtures.sampleDetail(for: $0).lists.contains { $0.id == list.id } }.count
+            lists = lists.map { list in
+                let count = items.filter { membership(for: $0).contains(list.id) }.count
                 return ListSummary(id: list.id, name: list.name, icon: list.icon, description: list.description, count: count)
             }
             return
         }
         do {
+            async let status: Void = refreshStatus()
             let counts = try await authenticated { client, token in
                 async let tags = client.fetchTags(token: token)
                 async let lists = client.fetchLists(token: token)
                 return try await (tags, lists)
             }
             (tags, lists) = counts
+            await status
         } catch {
             // Keep the last counts if refreshing fails after a successful deletion.
         }
     }
 
+    private func membership(for item: ItemSummary) -> Set<String> {
+        demoMembership[item.id] ?? Set(DemoFixtures.sampleDetail(for: item).lists.map(\.id))
+    }
+
+    private func refreshStatus(includeFailedPage: Bool = false) async {
+        guard isSignedIn else { return }
+        async let usage = try? authenticated { try await $0.fetchAIUsageStatus(token: $1) }
+        var page: ItemsPageResponse?
+        if includeFailedPage { page = try? await fetchFailedItems(cursor: nil) }
+        let status = await usage
+        guard isSignedIn, !Task.isCancelled else { return }
+        if let status { usageStatus = status }
+        if let count = status?.failedItems ?? page?.items.count { failedItemsCount = count }
+    }
+
+    func fetchFailedItems(cursor: String?) async throws -> ItemsPageResponse {
+        if isDemoMode { return ItemsPageResponse(items: [], nextCursor: nil) }
+        return try await authenticated { try await $0.fetchItems(token: $1, status: "failed", cursor: cursor) }
+    }
+
+    func resumeAI() async throws {
+        guard !isDemoMode else { return }
+        let status = try await authenticated { try await $0.resumeAI(token: $1) }
+        usageStatus = status
+        if let count = status.failedItems { failedItemsCount = count }
+    }
+
+    func saveURL(_ url: String) async throws -> SaveItemResponse {
+        if isDemoMode {
+            guard URL.webLink(url) != nil else { throw LinkshelfAPIError.serverError(status: 400, code: "invalid_url") }
+            let existing = items.first { $0.canonicalURL == url }
+            let id = existing?.id ?? UUID().uuidString
+            if existing == nil {
+                demoMembership[id] = []
+                items.insert(ItemSummary(id: id, kind: .web, titleSummary: nil, sourceTitle: url, author: nil,
+                                         canonicalURL: url, createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                                         status: .pending, fetchStatus: .pending), at: 0)
+            }
+            return SaveItemResponse(ok: true, id: id, duplicate: existing != nil, canonicalURL: url)
+        }
+        let result = try await authenticated { try await $0.saveItem(token: $1, url: url) }
+        if !result.duplicate { await refreshAll(filter: activeFilter, query: activeQuery) }
+        return result
+    }
+
+    func updateClassification(itemID: String, tags names: [String], listIDs: [String]) async throws {
+        if isDemoMode {
+            demoMembership[itemID] = Set(listIDs)
+        } else {
+            try await authenticated {
+                try await $0.updateClassification(token: $1, itemID: itemID, tags: names, listIDs: listIDs)
+            }
+            await refreshCounts()
+        }
+        if let index = items.firstIndex(where: { $0.id == itemID }) {
+            let refs = names.map { name in
+                ItemTagRef(id: tags.first { $0.name == name }?.id ?? UUID().uuidString, name: name)
+            }
+            items[index].tags = refs
+        }
+        if isDemoMode { await refreshCounts() }
+        classificationRevision += 1
+    }
+
+    func createList(name: String, icon: String, description: String) async throws {
+        if isDemoMode {
+            lists.append(ListSummary(id: UUID().uuidString, name: name, icon: icon, description: description, count: 0))
+            return
+        }
+        _ = try await authenticated { try await $0.createList(token: $1, name: name, icon: icon, description: description) }
+        await refreshCounts()
+    }
+
+    func updateList(listID: String, name: String, icon: String, description: String) async throws {
+        if !isDemoMode {
+            try await authenticated {
+                try await $0.updateList(token: $1, listID: listID, name: name, icon: icon, description: description)
+            }
+        }
+        if let index = lists.firstIndex(where: { $0.id == listID }) {
+            lists[index] = ListSummary(id: listID, name: name, icon: icon, description: description, count: lists[index].count)
+        }
+    }
+
+    func deleteList(listID: String) async throws {
+        if !isDemoMode { try await authenticated { try await $0.deleteList(token: $1, listID: listID) } }
+        lists.removeAll { $0.id == listID }
+    }
+
+    func deleteListItems(listID: String, expectedCount: Int) async throws {
+        let ids: [String]
+        if isDemoMode {
+            ids = items.filter { membership(for: $0).contains(listID) }.map(\.id)
+            guard ids.count == expectedCount else { throw LinkshelfAPIError.serverError(status: 409, code: "list_changed") }
+        } else {
+            do {
+                ids = try await authenticated {
+                    try await $0.deleteListItems(token: $1, listID: listID, expectedCount: expectedCount).deletedIDs
+                }
+            } catch let error as LinkshelfAPIError {
+                if error == .serverError(status: 409, code: "list_changed") { await refreshCounts() }
+                throw error
+            }
+        }
+        deletedItemIDs.formUnion(ids)
+        items.removeAll { deletedItemIDs.contains($0.id) }
+        await refreshCounts()
+    }
+
+    func suggestTags() async throws -> TagSuggestionsResponse {
+        if isDemoMode { return TagSuggestionsResponse(merges: [], renames: []) }
+        return try await authenticated { try await $0.suggestTags(token: $1) }
+    }
+
+    func applyTagSuggestions(_ request: TagApplyRequest) async throws -> TagApplyResponse {
+        if isDemoMode { return TagApplyResponse(ok: true, merged: 0, renamed: 0, skipped: 0) }
+        let result = try await authenticated { try await $0.applyTagSuggestions(token: $1, request: request) }
+        await refreshCounts()
+        classificationRevision += 1
+        await reloadItems(filter: activeFilter, query: activeQuery)
+        return result
+    }
+
     private func handleUnauthorized() {
         KeychainStore.deleteToken()
+        usageStatus = nil
+        failedItemsCount = 0
+        deletedItemIDs = []
         items = []
         nextCursor = nil
         lists = []

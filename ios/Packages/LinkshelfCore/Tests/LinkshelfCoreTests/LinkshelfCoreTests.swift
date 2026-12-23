@@ -296,3 +296,124 @@ final class LinkshelfCoreTests: XCTestCase {
         XCTAssertEqual(ErrorStrings.japaneseFetchError("unknown"), "本文を取得できませんでした。")
     }
 }
+
+extension LinkshelfCoreTests {
+    func testSaveNewAndDuplicate() async throws {
+        for status in [201, 200] {
+            let transport = StubTransport { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.url?.path, "/api/items")
+                let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body, ["url": "https://example.com/"])
+                let json = #"{"ok":true,"id":"i","duplicate":\#(status == 200),"canonical_url":"https://example.com"}"#
+                return (Data(json.utf8), status)
+            }
+            let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+            let result = try await client.saveItem(token: "test", url: "https://example.com/")
+            XCTAssertEqual(result, SaveItemResponse(ok: true, id: "i", duplicate: status == 200, canonicalURL: "https://example.com"))
+        }
+    }
+
+    func testClassificationAndFailedPage() async throws {
+        let transport = StubTransport { request in
+            if request.httpMethod == "PUT" {
+                XCTAssertEqual(request.url?.path, "/api/items/i/classification")
+                let body = try JSONDecoder().decode([String: [String]].self, from: XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body, ["tags": ["Swift"], "list_ids": ["l"]])
+                return (Data(), 200)
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/api/items")
+            XCTAssertEqual(request.url?.query, "status=failed&cursor=next")
+            return (Data(#"{"items":[],"next_cursor":"more"}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        try await client.updateClassification(token: "test", itemID: "i", tags: ["Swift"], listIDs: ["l"])
+        let page = try await client.fetchItems(token: "test", status: "failed", cursor: "next")
+        XCTAssertEqual(page.nextCursor, "more")
+    }
+
+    func testListMutationsAndCountConflict() async throws {
+        let transport = StubTransport { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/api/lists"), ("PUT", "/api/lists/l"):
+                let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body, ["name": "本", "icon": "📚", "description": "読む"])
+                return (Data(#"{"id":"l"}"#.utf8), request.httpMethod == "POST" ? 201 : 200)
+            case ("DELETE", "/api/lists/l"): return (Data(), 200)
+            case ("POST", "/api/lists/l/delete-items"):
+                let body = try JSONDecoder().decode([String: Int].self, from: XCTUnwrap(request.httpBody))
+                if body == ["expected_count": 2] { return (Data(#"{"error":"list_changed"}"#.utf8), 409) }
+                XCTAssertEqual(body, ["expected_count": 1])
+                return (Data(#"{"deleted_ids":["i"],"deleted_items":1}"#.utf8), 200)
+            default: throw LinkshelfAPIError.invalidResponse
+            }
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let list = try await client.createList(token: "test", name: "本", icon: "📚", description: "読む")
+        XCTAssertEqual(list.id, "l")
+        try await client.updateList(token: "test", listID: list.id, name: "本", icon: "📚", description: "読む")
+        do {
+            _ = try await client.deleteListItems(token: "test", listID: list.id, expectedCount: 2)
+            XCTFail("Expected list_changed")
+        } catch let error as LinkshelfAPIError {
+            XCTAssertEqual(error, .serverError(status: 409, code: "list_changed"))
+            XCTAssertEqual(error.localizedMessage, ErrorStrings.japaneseAIError("list_changed"))
+        }
+        let deleted = try await client.deleteListItems(token: "test", listID: list.id, expectedCount: 1)
+        XCTAssertEqual(deleted, DeleteListItemsResponse(deletedIDs: ["i"], deletedItems: 1))
+        try await client.deleteList(token: "test", listID: list.id)
+        XCTAssertEqual(transport.capturedRequests.count, 5)
+    }
+
+    func testTagSuggestionsAndApply() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            if request.url?.path == "/api/tags/suggestions" {
+                let json = """
+                {"merges":[{"target":{"id":null,"name":"Swift","count":0},"sources":[{"id":"a","name":"swift","count":4}]}],
+                 "renames":[{"from":{"id":"b","name":"ios","count":2},"to":"iOS"}]}
+                """
+                return (Data(json.utf8), 200)
+            }
+            XCTAssertEqual(request.url?.path, "/api/tags/apply")
+            let body = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary
+            let expected = #"{"merges":[{"target_name":"Swift","source_ids":["a"]}],"renames":[{"tag_id":"b","name":"iOS"}]}"#
+            XCTAssertEqual(body, try JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSDictionary)
+            return (Data(#"{"ok":true,"merged":1,"renamed":0,"skipped":1}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let suggestions = try await client.suggestTags(token: "test")
+        let merge = try XCTUnwrap(suggestions.merges.first)
+        XCTAssertNil(merge.target.id)
+        XCTAssertEqual(merge.sources.first?.count, 4)
+        let rename = try XCTUnwrap(suggestions.renames.first)
+        let request = TagApplyRequest(merges: [.init(targetName: merge.target.name, sourceIDs: merge.sources.map(\.id))],
+                                      renames: [.init(tagID: rename.from.id, name: rename.to)])
+        let result = try await client.applyTagSuggestions(token: "test", request: request)
+        XCTAssertEqual(result, TagApplyResponse(ok: true, merged: 1, renamed: 0, skipped: 1))
+        XCTAssertEqual(transport.capturedRequests.count, 2)
+    }
+
+    func testUsageAndResume() async throws {
+        let transport = StubTransport { request in
+            let paused = request.url?.path == "/api/settings/ai/usage"
+            XCTAssertEqual(request.httpMethod, paused ? "GET" : "POST")
+            if !paused { XCTAssertEqual(request.url?.path, "/api/settings/ai/resume") }
+            let json = """
+            {"ai_paused":\(paused),"daily_limit_reached":false,"pause_reason":\(paused ? "\"cost_limit\"" : "null"),
+             "today":2,"daily_limit":10,"failed_items":33,"hour":{"extra":true},"ok":true}
+            """
+            return (Data(json.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let usage = try await client.fetchAIUsageStatus(token: "test")
+        XCTAssertTrue(usage.aiPaused)
+        XCTAssertEqual(usage.pauseReason, "cost_limit")
+        XCTAssertEqual(usage.failedItems, 33)
+        let resumed = try await client.resumeAI(token: "test")
+        XCTAssertFalse(resumed.aiPaused)
+        XCTAssertNil(resumed.pauseReason)
+        XCTAssertEqual(resumed.dailyLimit, 10)
+    }
+}

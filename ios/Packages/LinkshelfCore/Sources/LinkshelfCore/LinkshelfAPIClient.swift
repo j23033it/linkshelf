@@ -30,6 +30,10 @@ public enum LinkshelfAPIError: Error, Equatable, Sendable {
         case .unauthorized:
             return "ログインの有効期限が切れました。もう一度ログインしてください。"
         case let .serverError(status, code):
+            if let code {
+                let message = ErrorStrings.japaneseAIError(code)
+                if message != ErrorStrings.japaneseAIError(nil) { return message }
+            }
             if code == "rate_limited" || status == 429 {
                 return "連続して失敗したため一時的に停止しています。しばらく待ってからお試しください。"
             }
@@ -81,6 +85,7 @@ public struct LinkshelfAPIClient: Sendable {
         query: String? = nil,
         tag: String? = nil,
         listID: String? = nil,
+        status: String? = nil,
         cursor: String? = nil
     ) async throws -> ItemsPageResponse {
         var queryItems: [URLQueryItem] = []
@@ -96,6 +101,7 @@ public struct LinkshelfAPIClient: Sendable {
         if let listID, !listID.isEmpty {
             queryItems.append(URLQueryItem(name: "list", value: listID))
         }
+        if let status { queryItems.append(URLQueryItem(name: "status", value: status)) }
         if let cursor, !cursor.isEmpty {
             queryItems.append(URLQueryItem(name: "cursor", value: cursor))
         }
@@ -155,6 +161,59 @@ public struct LinkshelfAPIClient: Sendable {
             body: body
         )
         return try decode(FavoriteUpdateResponse.self, from: data)
+    }
+
+    public func saveItem(token: String, url: String) async throws -> SaveItemResponse {
+        let body = try JSONEncoder().encode(["url": url])
+        let data = try await send(path: "/api/items", method: "POST", token: token, body: body, accepted: [200, 201])
+        return try decode(SaveItemResponse.self, from: data)
+    }
+
+    public func updateClassification(token: String, itemID: String, tags: [String], listIDs: [String]) async throws {
+        let body = try JSONEncoder().encode(["tags": tags, "list_ids": listIDs])
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/classification", method: "PUT", token: token, body: body)
+    }
+
+    public func createList(token: String, name: String, icon: String, description: String) async throws -> CreateListResponse {
+        let body = try JSONEncoder().encode(["name": name, "icon": icon, "description": description])
+        let data = try await send(path: "/api/lists", method: "POST", token: token, body: body)
+        return try decode(CreateListResponse.self, from: data)
+    }
+
+    public func updateList(token: String, listID: String, name: String, icon: String, description: String) async throws {
+        let body = try JSONEncoder().encode(["name": name, "icon": icon, "description": description])
+        _ = try await send(path: "/api/lists/\(encodePathSegment(listID))", method: "PUT", token: token, body: body)
+    }
+
+    public func deleteList(token: String, listID: String) async throws {
+        _ = try await send(path: "/api/lists/\(encodePathSegment(listID))", method: "DELETE", token: token)
+    }
+
+    public func deleteListItems(token: String, listID: String, expectedCount: Int) async throws -> DeleteListItemsResponse {
+        let body = try JSONEncoder().encode(["expected_count": expectedCount])
+        let data = try await send(path: "/api/lists/\(encodePathSegment(listID))/delete-items", method: "POST", token: token, body: body)
+        return try decode(DeleteListItemsResponse.self, from: data)
+    }
+
+    public func suggestTags(token: String) async throws -> TagSuggestionsResponse {
+        let data = try await send(path: "/api/tags/suggestions", method: "POST", token: token)
+        return try decode(TagSuggestionsResponse.self, from: data)
+    }
+
+    public func applyTagSuggestions(token: String, request: TagApplyRequest) async throws -> TagApplyResponse {
+        let body = try JSONEncoder().encode(request)
+        let data = try await send(path: "/api/tags/apply", method: "POST", token: token, body: body)
+        return try decode(TagApplyResponse.self, from: data)
+    }
+
+    public func fetchAIUsageStatus(token: String) async throws -> AIUsageStatus {
+        let data = try await send(path: "/api/settings/ai/usage", method: "GET", token: token)
+        return try decode(AIUsageStatus.self, from: data)
+    }
+
+    public func resumeAI(token: String) async throws -> AIUsageStatus {
+        let data = try await send(path: "/api/settings/ai/resume", method: "POST", token: token)
+        return try decode(AIUsageStatus.self, from: data)
     }
 
     private func encodePathSegment(_ value: String) -> String {

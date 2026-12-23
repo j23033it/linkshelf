@@ -26,6 +26,16 @@ final class LinkshelfUITests: XCTestCase {
         XCTAssertTrue(homeTab.waitForExistence(timeout: 10))
         attachScreenshot(named: "01-home")
 
+        let save = app.buttons["save-url-button"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        let input = app.textFields["save-url-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        attachScreenshot(named: "05-save")
+        app.buttons["キャンセル"].tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+
         let listsTab = app.tabBars.buttons["リスト"]
         if listsTab.exists {
             listsTab.tap()

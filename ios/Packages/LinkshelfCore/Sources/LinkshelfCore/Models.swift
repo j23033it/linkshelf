@@ -48,7 +48,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     public let error: String?
     public let fetchStatus: FetchStatus
     public let fetchError: String?
-    public let tags: [ItemTagRef]
+    public var tags: [ItemTagRef]
     public var read: Bool
     public var favorite: Bool
     public let hook: String?
@@ -319,6 +319,13 @@ public struct ItemListRef: Identifiable, Codable, Sendable, Equatable {
     public let icon: String
     public let addedBy: String
 
+    public init(id: String, name: String, icon: String, addedBy: String) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.addedBy = addedBy
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
         case name
@@ -374,7 +381,7 @@ public struct ItemDetail: Identifiable, Codable, Sendable, Equatable {
     public let readAtMs: Int64?
     public let favoritedAtMs: Int64?
     public let tags: [ItemTagRef]
-    public let lists: [ItemListRef]
+    public var lists: [ItemListRef]
     public let addenda: [ItemAddendum]
     public let addendaWatermark: AddendaWatermark?
 
@@ -519,8 +526,178 @@ public enum ErrorStrings {
         case "tag_suggest_cooldown": return "タグの候補は 60 秒に 1 回まで作成できます。しばらく待ってからお試しください。"
         case "too_many_tags": return "タグが多すぎるため、統合候補を作成できませんでした。タグを整理してからお試しください。"
         case "invalid_tag_suggestions": return "統合の指定に誤りがあります。候補を作り直してください。"
+        case "daily_limit_reached": return "今日の処理件数が上限に達しました。続きは明日処理します。"
         case "ai_paused": return "AI 処理を停止しています。設定画面で使用量を確認してください。"
         default: return "要約できませんでした。"
         }
+    }
+}
+
+public struct SaveItemResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let id: String
+    public let duplicate: Bool
+    public let canonicalURL: String
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case id
+        case duplicate
+        case canonicalURL = "canonical_url"
+    }
+
+    public init(ok: Bool, id: String, duplicate: Bool, canonicalURL: String) {
+        self.ok = ok
+        self.id = id
+        self.duplicate = duplicate
+        self.canonicalURL = canonicalURL
+    }
+}
+
+public struct CreateListResponse: Codable, Equatable, Sendable {
+    public let id: String
+
+    public init(id: String) {
+        self.id = id
+    }
+}
+
+public struct DeleteListItemsResponse: Codable, Equatable, Sendable {
+    public let deletedIDs: [String]
+    public let deletedItems: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case deletedIDs = "deleted_ids"
+        case deletedItems = "deleted_items"
+    }
+
+    public init(deletedIDs: [String], deletedItems: Int) {
+        self.deletedIDs = deletedIDs
+        self.deletedItems = deletedItems
+    }
+}
+
+public typealias TagSuggestionView = TagSummary
+
+public struct TagMergeTarget: Codable, Equatable, Sendable {
+    public let id: String?
+    public let name: String
+    public let count: Int
+
+    public init(id: String?, name: String, count: Int) {
+        self.id = id
+        self.name = name
+        self.count = count
+    }
+}
+
+public struct TagMergeSuggestion: Codable, Equatable, Sendable {
+    public let target: TagMergeTarget
+    public let sources: [TagSuggestionView]
+
+    public init(target: TagMergeTarget, sources: [TagSuggestionView]) {
+        self.target = target
+        self.sources = sources
+    }
+}
+
+public struct TagRenameSuggestion: Codable, Equatable, Sendable {
+    public let from: TagSuggestionView
+    public let to: String
+
+    public init(from: TagSuggestionView, to: String) {
+        self.from = from
+        self.to = to
+    }
+}
+
+public struct TagSuggestionsResponse: Codable, Equatable, Sendable {
+    public let merges: [TagMergeSuggestion]
+    public let renames: [TagRenameSuggestion]
+
+    public init(merges: [TagMergeSuggestion], renames: [TagRenameSuggestion]) {
+        self.merges = merges
+        self.renames = renames
+    }
+}
+
+public struct TagMergeApply: Codable, Equatable, Sendable {
+    public let targetName: String
+    public let sourceIDs: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case targetName = "target_name"
+        case sourceIDs = "source_ids"
+    }
+
+    public init(targetName: String, sourceIDs: [String]) {
+        self.targetName = targetName
+        self.sourceIDs = sourceIDs
+    }
+}
+
+public struct TagRenameApply: Codable, Equatable, Sendable {
+    public let tagID: String
+    public let name: String
+
+    private enum CodingKeys: String, CodingKey {
+        case tagID = "tag_id"
+        case name
+    }
+
+    public init(tagID: String, name: String) {
+        self.tagID = tagID
+        self.name = name
+    }
+}
+
+public struct TagApplyRequest: Codable, Equatable, Sendable {
+    public let merges: [TagMergeApply]
+    public let renames: [TagRenameApply]
+
+    public init(merges: [TagMergeApply], renames: [TagRenameApply]) {
+        self.merges = merges
+        self.renames = renames
+    }
+}
+
+public struct TagApplyResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let merged: Int
+    public let renamed: Int
+    public let skipped: Int
+
+    public init(ok: Bool, merged: Int, renamed: Int, skipped: Int) {
+        self.ok = ok
+        self.merged = merged
+        self.renamed = renamed
+        self.skipped = skipped
+    }
+}
+
+public struct AIUsageStatus: Codable, Equatable, Sendable {
+    public let aiPaused: Bool
+    public let dailyLimitReached: Bool
+    public let pauseReason: String?
+    public let today: Int
+    public let dailyLimit: Int
+    public let failedItems: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case aiPaused = "ai_paused"
+        case dailyLimitReached = "daily_limit_reached"
+        case pauseReason = "pause_reason"
+        case today
+        case dailyLimit = "daily_limit"
+        case failedItems = "failed_items"
+    }
+
+    public init(aiPaused: Bool, dailyLimitReached: Bool, pauseReason: String?, today: Int, dailyLimit: Int, failedItems: Int? = nil) {
+        self.aiPaused = aiPaused
+        self.dailyLimitReached = dailyLimitReached
+        self.pauseReason = pauseReason
+        self.today = today
+        self.dailyLimit = dailyLimit
+        self.failedItems = failedItems
     }
 }

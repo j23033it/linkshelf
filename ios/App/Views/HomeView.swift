@@ -7,6 +7,11 @@ struct HomeView: View {
     @Bindable var session: SessionStore
 
     @State private var filter: HomeFilter = .all
+    @State private var saving = false
+    @State private var pendingID: String?
+    @State private var destinationID: String?
+    @State private var confirmResume = false
+    @State private var resume = SheetAction()
     @State private var searchText = ""
 
     private var tagCounts: [String: Int] {
@@ -34,6 +39,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             List {
+                notices
                 if session.isDemoMode {
                     Section {
                         HStack(spacing: 8) {
@@ -118,6 +124,19 @@ struct HomeView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("ホーム")
+            .toolbar {
+                Button("URL を保存", systemImage: "plus") { saving = true }
+                    .accessibilityIdentifier("save-url-button")
+            }
+            .sheet(isPresented: $saving, onDismiss: {
+                destinationID = pendingID
+                pendingID = nil
+            }) {
+                SaveURLSheetView(session: session) { pendingID = $0 }
+            }
+            .navigationDestination(item: $destinationID) { id in
+                ItemDetailView(session: session, itemID: id)
+            }
             .searchable(text: $searchText, prompt: "タイトル・タグを検索")
             .onSubmit(of: .search) {
                 Task {
@@ -147,6 +166,42 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var notices: some View {
+        if let usage = session.usageStatus, usage.aiPaused {
+            Section {
+                Label("AI 処理を停止しています。設定で使用量を確認してください。", systemImage: "pause.circle")
+                    .foregroundStyle(.orange)
+                if let reason = usage.pauseReason { Text(ErrorStrings.japaneseAIError(reason)).font(.footnote) }
+                Button("再開") { confirmResume = true }
+                    .disabled(resume.busy)
+                    .confirmationDialog("AI 処理を再開しますか？ AI の呼び出し費用が発生します。",
+                                        isPresented: $confirmResume, titleVisibility: .visible) {
+                        Button("再開") {
+                            resume.run(session) {
+                                try await session.resumeAI()
+                                HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
+                            }
+                        }
+                    }
+                if let failure = resume.failure { Text(failure).foregroundStyle(.red) }
+            }
+        }
+        if session.usageStatus?.dailyLimitReached == true {
+            Text("今日の処理件数が上限に達しました。続きは明日処理します。")
+        }
+        if session.failedItemsCount > 0 {
+            NavigationLink {
+                FailedItemsView(session: session)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text("要約や本文取得に失敗したアイテムが \(session.failedItemsCount) 件あります。")
+                    Text("一覧を見る").foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+    }
+
     private var emptyTitle: String {
         switch filter {
         case .all: return "アイテムはまだありません"
@@ -165,6 +220,7 @@ struct HomeView: View {
 
 private struct ItemRowCard: View {
     let item: ItemSummary
+    let paused: Bool
     let visibleTags: [ItemTagRef]
 
     var body: some View {
@@ -213,8 +269,10 @@ private struct ItemRowCard: View {
                             .accessibilityLabel("お気に入り")
                     }
 
-                    if item.isAwaitingFirstSummary {
-                        Text("要約待ち")
+                    if item.fetchStatus == .failed || item.status == .failed {
+                        Text(item.fetchStatus == .failed ? "本文未取得" : "要約失敗").font(.caption2).foregroundStyle(.red)
+                    } else if item.isAwaitingFirstSummary {
+                        Text(paused ? "停止中" : "要約待ち")
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -260,6 +318,8 @@ private struct ItemRowCard: View {
 
 @MainActor
 struct ListsView: View {
+    @State private var creating = false
+    @State private var editing: ListSummary?
     @Bindable var session: SessionStore
 
     var body: some View {
@@ -269,7 +329,7 @@ struct ListsView: View {
                     ContentUnavailableView(
                         "リストはまだありません",
                         systemImage: "folder",
-                        description: Text("Web または今後追加予定の画面からリストを作成できます。")
+                        description: Text("右上の＋からリストを作成できます。")
                     )
                 } else {
                     List(session.lists) { list in
@@ -296,10 +356,16 @@ struct ListsView: View {
                             }
                             .padding(.vertical, 4)
                         }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("編集", systemImage: "pencil") { editing = list }.tint(.blue)
+                        }
                     }
                 }
             }
             .navigationTitle("リスト")
+            .toolbar { Button("新しいリスト", systemImage: "plus") { creating = true } }
+            .sheet(isPresented: $creating) { ListEditorSheetView(session: session) }
+            .sheet(item: $editing) { ListEditorSheetView(session: session, list: $0) }
             .refreshable {
                 HapticEngine.shared.impactMedium(enabled: session.preferences.hapticsEnabled)
                 await session.refreshCounts()
@@ -312,6 +378,9 @@ struct ListsView: View {
 struct TagsView: View {
     @Bindable var session: SessionStore
     @State private var query = ""
+    @State private var confirmSuggestions = false
+    @State private var suggestions: TagSuggestionsResponse?
+    @State private var suggest = SheetAction()
     @State private var byName = false
 
     private var tags: [TagSummary] {
@@ -342,6 +411,25 @@ struct TagsView: View {
                 }
             }
             .navigationTitle("タグ")
+            .safeAreaInset(edge: .top) {
+                VStack {
+                    Button("似たタグをまとめる", systemImage: "sparkles") { confirmSuggestions = true }
+                        .disabled(suggest.busy)
+                        .confirmationDialog("似たタグの統合候補を探しますか？",
+                                            isPresented: $confirmSuggestions, titleVisibility: .visible) {
+                            Button("候補を探す") {
+                                suggest.run(session) { suggestions = try await session.suggestTags() }
+                            }
+                        } message: {
+                            Text(session.isDemoMode ? "デモでは AI API を呼び出しません。" : "AI を 1 回呼び出すため、費用が発生します。")
+                        }
+                    if suggest.busy { ProgressView() }
+                    if let failure = suggest.failure { Text(failure).foregroundStyle(.red).font(.footnote) }
+                }.padding(8)
+            }
+            .sheet(isPresented: Binding(get: { suggestions != nil }, set: { if !$0 { suggestions = nil } })) {
+                if let suggestions { TagSuggestionsSheetView(session: session, suggestions: suggestions) }
+            }
             .searchable(text: $query, prompt: "タグ名で検索")
             .toolbar {
                 Menu {
@@ -385,7 +473,7 @@ struct LibraryRow: View {
         NavigationLink {
             ItemDetailView(session: session, itemID: item.id)
         } label: {
-            ItemRowCard(item: item, visibleTags: DateSectionFormatter.visibleTags(for: item.tags, counts: tagCounts))
+            ItemRowCard(item: item, paused: session.usageStatus?.aiPaused == true, visibleTags: DateSectionFormatter.visibleTags(for: item.tags, counts: tagCounts))
         }
         .accessibilityIdentifier("item-\(item.id)")
         .swipeActions(edge: .leading) { readButton.tint(.blue) }

@@ -13,6 +13,7 @@ struct ItemDetailView: View {
     @State private var read = false
     @State private var busy = false
     @State private var showSafari = false
+    @State private var editingClassification = false
     @State private var confirmDelete = false
     @State private var confirmSummary = false
     @State private var requested = false
@@ -43,6 +44,11 @@ struct ItemDetailView: View {
                 }
                 .safeAreaInset(edge: .bottom) { openBar(detail) }
                 .toolbar { ToolbarItemGroup(placement: .topBarTrailing) { actions(detail) } }
+                .sheet(isPresented: $editingClassification) {
+                    ClassificationEditSheetView(session: session, item: detail) {
+                        perform { self.detail = try await session.detail(for: detail.id) }
+                    }
+                }
                 .confirmationDialog("このアイテムを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
                     Button("削除", role: .destructive) {
                         perform {
@@ -96,7 +102,8 @@ struct ItemDetailView: View {
                     read = false
                 }
             }.disabled(!read)
-            Button("再要約", systemImage: "sparkles") { confirmSummary = true }.disabled(requested)
+            Button("タグ・リストを修正", systemImage: "tag") { editingClassification = true }
+            Button("再要約", systemImage: "sparkles") { confirmSummary = true }.disabled(requested || item.fetchStatus != .done)
             Button("削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
         } label: { Label("その他", systemImage: "ellipsis.circle") }
         .disabled(busy)
