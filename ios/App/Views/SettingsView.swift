@@ -1,30 +1,51 @@
 import LinkshelfCore
 import SwiftUI
 
-struct SettingsPreviewView: View {
-    @Bindable var preferences: AppPreferences
-    let onResetDemoData: () -> Void
+struct SettingsView: View {
+    @Bindable var session: SessionStore
 
     @State private var versionTapCount = 0
+    @State private var showLogoutConfirm = false
     @State private var lastHapticLabel = "ボタンを押して振動を確認できます"
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("アカウント・同期") {
-                    LabeledContent("接続先", value: preferences.serverEnvironment.displayLabel)
-                    LabeledContent("認証状態", value: "Phase 1 で実装予定")
+                    LabeledContent("接続先", value: session.preferences.serverEnvironment.displayLabel)
+                    LabeledContent("状態") {
+                        if session.isDemoMode {
+                            Text("デモデータモード")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Label("ログイン済み", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
+
+                    if session.isDemoMode {
+                        Button("デモを終了してログイン画面へ") {
+                            session.exitDemoMode()
+                        }
+                    } else {
+                        Button("ログアウト", role: .destructive) {
+                            showLogoutConfirm = true
+                        }
+                    }
                 }
 
                 Section {
-                    Toggle("触覚フィードバック（Haptics）", isOn: $preferences.hapticsEnabled)
-                        .onChange(of: preferences.hapticsEnabled) { _, enabled in
-                            if enabled {
+                    Toggle("触覚フィードバック（Haptics）", isOn: Binding(
+                        get: { session.preferences.hapticsEnabled },
+                        set: { newValue in
+                            session.preferences.hapticsEnabled = newValue
+                            if newValue {
                                 HapticEngine.shared.selection(enabled: true)
                             }
                         }
+                    ))
 
-                    if preferences.hapticsEnabled {
+                    if session.preferences.hapticsEnabled {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(lastHapticLabel)
                                 .font(.caption)
@@ -70,7 +91,7 @@ struct SettingsPreviewView: View {
 
                 Section("アプリ情報") {
                     LabeledContent("バージョン") {
-                        Text("v\(preferences.appVersion) (Build \(preferences.buildNumber))")
+                        Text("v\(session.preferences.appVersion) (Build \(session.preferences.buildNumber))")
                             .monospacedDigit()
                     }
                     .contentShape(Rectangle())
@@ -78,23 +99,40 @@ struct SettingsPreviewView: View {
                         handleVersionTap()
                     }
 
-                    LabeledContent("Bundle ID", value: preferences.bundleIdentifier)
+                    LabeledContent("Bundle ID", value: session.preferences.bundleIdentifier)
                     LabeledContent("更新配信", value: "SideStore カスタムソース")
                 }
 
-                if preferences.developerMenuUnlocked {
+                if session.preferences.developerMenuUnlocked {
                     Section {
-                        Toggle("デモデータモード", isOn: $preferences.demoModeEnabled)
-                        Button("デモデータを初期状態に戻す") {
-                            onResetDemoData()
+                        Toggle("デモデータモード", isOn: Binding(
+                            get: { session.isDemoMode },
+                            set: { enabled in
+                                if enabled {
+                                    session.enterDemoMode()
+                                } else {
+                                    session.exitDemoMode()
+                                }
+                            }
+                        ))
+                        if session.isDemoMode {
+                            Button("デモデータを初期状態に戻す") {
+                                session.resetDemoData()
+                            }
                         }
-                        Toggle("開発用サーバーを使う", isOn: $preferences.useCustomServer)
-                        if preferences.useCustomServer {
-                            TextField("http://localhost:5173", text: $preferences.customServerURLString)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.URL)
-                            if LinkshelfConfig.validateBaseURL(preferences.customServerURLString) == nil {
+                        Toggle("開発用サーバーを使う", isOn: Binding(
+                            get: { session.preferences.useCustomServer },
+                            set: { session.preferences.useCustomServer = $0 }
+                        ))
+                        if session.preferences.useCustomServer {
+                            TextField("http://localhost:5173", text: Binding(
+                                get: { session.preferences.customServerURLString },
+                                set: { session.preferences.customServerURLString = $0 }
+                            ))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            if LinkshelfConfig.validateBaseURL(session.preferences.customServerURLString) == nil {
                                 Text("https:// またはローカルネットワークの http:// URL を入力してください。")
                                     .font(.caption)
                                     .foregroundStyle(.red)
@@ -108,6 +146,14 @@ struct SettingsPreviewView: View {
                 }
             }
             .navigationTitle("設定")
+            .confirmationDialog("この端末からログアウトしますか？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+                Button("ログアウト", role: .destructive) {
+                    Task {
+                        await session.signOut()
+                    }
+                }
+                Button("キャンセル", role: .cancel) {}
+            }
         }
     }
 
@@ -118,12 +164,12 @@ struct SettingsPreviewView: View {
     }
 
     private func handleVersionTap() {
-        guard !preferences.developerMenuUnlocked else { return }
+        guard !session.preferences.developerMenuUnlocked else { return }
         versionTapCount += 1
-        HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
+        HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
         if versionTapCount >= 5 {
-            preferences.developerMenuUnlocked = true
-            HapticEngine.shared.success(enabled: preferences.hapticsEnabled)
+            session.preferences.developerMenuUnlocked = true
+            HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
         }
     }
 }

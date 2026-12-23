@@ -9,12 +9,11 @@ enum MainTab: String, Hashable {
 }
 
 struct RootTabView: View {
-    @Bindable var preferences: AppPreferences
+    @Bindable var session: SessionStore
     @State private var selectedTab: MainTab = .home
-    @State private var demoItems: [ItemSummary] = DemoFixtures.sampleItems()
 
-    init(preferences: AppPreferences) {
-        self.preferences = preferences
+    init(session: SessionStore) {
+        self.session = session
         if let tabArgIndex = ProcessInfo.processInfo.arguments.firstIndex(of: "-tab"),
            ProcessInfo.processInfo.arguments.indices.contains(tabArgIndex + 1),
            let tab = MainTab(rawValue: ProcessInfo.processInfo.arguments[tabArgIndex + 1]) {
@@ -23,36 +22,39 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            DemoHomeView(preferences: preferences, items: $demoItems)
-                .tabItem {
-                    Label("ホーム", systemImage: "house")
-                }
-                .tag(MainTab.home)
+        Group {
+            if session.authState == .signedOut {
+                LoginView(session: session)
+            } else {
+                TabView(selection: $selectedTab) {
+                    HomeView(session: session)
+                        .tabItem {
+                            Label("ホーム", systemImage: "house")
+                        }
+                        .tag(MainTab.home)
 
-            DemoListsView(preferences: preferences)
-                .tabItem {
-                    Label("リスト", systemImage: "folder")
-                }
-                .tag(MainTab.lists)
+                    ListsView(session: session)
+                        .tabItem {
+                            Label("リスト", systemImage: "folder")
+                        }
+                        .tag(MainTab.lists)
 
-            DemoTagsView(preferences: preferences)
-                .tabItem {
-                    Label("タグ", systemImage: "tag")
-                }
-                .tag(MainTab.tags)
+                    TagsView(session: session)
+                        .tabItem {
+                            Label("タグ", systemImage: "tag")
+                        }
+                        .tag(MainTab.tags)
 
-            SettingsPreviewView(preferences: preferences, onResetDemoData: {
-                demoItems = DemoFixtures.sampleItems()
-                HapticEngine.shared.success(enabled: preferences.hapticsEnabled)
-            })
-            .tabItem {
-                Label("設定", systemImage: "gearshape")
+                    SettingsView(session: session)
+                        .tabItem {
+                            Label("設定", systemImage: "gearshape")
+                        }
+                        .tag(MainTab.settings)
+                }
+                .onChange(of: selectedTab) { _, _ in
+                    HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
+                }
             }
-            .tag(MainTab.settings)
-        }
-        .onChange(of: selectedTab) { _, _ in
-            HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
         }
     }
 }

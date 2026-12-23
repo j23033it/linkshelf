@@ -2,19 +2,22 @@ import SwiftUI
 
 @main
 struct LinkshelfApp: App {
-    @State private var preferences: AppPreferences
+    @State private var session: SessionStore
 
     init() {
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-demo-mode") {
-            UserDefaults.standard.set(true, forKey: AppPreferences.Keys.demoModeEnabled)
+        let forceDemo = args.contains("-demo-mode")
+        if args.contains("-reset-auth") {
+            KeychainStore.deleteToken()
+            UserDefaults.standard.set(false, forKey: AppPreferences.Keys.demoModeEnabled)
         }
-        _preferences = State(initialValue: AppPreferences())
+        let preferences = AppPreferences()
+        _session = State(initialValue: SessionStore(preferences: preferences, forceDemoMode: forceDemo))
     }
 
     var body: some Scene {
         WindowGroup {
-            RootTabView(preferences: preferences)
+            RootTabView(session: session)
         }
     }
 }

@@ -6,6 +6,17 @@ final class LinkshelfUITests: XCTestCase {
     }
 
     @MainActor
+    func testCaptureLoginScreen() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-reset-auth"]
+        app.launch()
+
+        let loginButton = app.buttons["パスキーでログイン"]
+        XCTAssertTrue(loginButton.waitForExistence(timeout: 10))
+        attachScreenshot(named: "00-login")
+    }
+
+    @MainActor
     func testCapturePrimaryScreens() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-demo-mode"]

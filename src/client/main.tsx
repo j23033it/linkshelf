@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, useAction, useRead, type List, type Tag, type Usage } from './api';
 import { strings as s } from './strings';
-import { Auth, Settings, type AuthStatus } from './account';
+import { Auth, MobileAuth, Settings, type AuthStatus } from './account';
 import { Browse, expireFiltered, libraryNeedsFetch, recordPatch, removeItems, type BrowseCache, type ItemOverlay, type ItemPatch } from './browse';
 import { Detail, SaveSheet } from './detail';
 import { ErrorMessage, Icon } from './ui';
@@ -17,6 +17,7 @@ export function App() {
   const [revision, setRevision] = useState(0), cache = useRef<BrowseCache>(new Map()), overlay = useRef<ItemOverlay>(new Map()), action = useAction();
   const [overlayRevision, setOverlayRevision] = useState(0);
   const { route, navigate, back } = useRouter(), detail = route.url.startsWith('/items/'), saving = route.url === '/save';
+  const mobileAuth = route.url === '/auth/mobile' || route.url.startsWith('/auth/mobile?');
   const base = detail || saving ? route.from ?? '/' : route.url, settings = base === '/settings';
   const id = detail ? route.url.slice(7).split('?')[0] : null;
   const tabs = [{ path: '/', name: s.home, icon: 'home' }, { path: '/lists', name: s.lists, icon: 'lists' }, { path: '/tags', name: s.tags, icon: 'tags' }, { path: '/settings', name: s.settings, icon: 'settings' }];
@@ -50,6 +51,7 @@ export function App() {
   }, [status?.authenticated]);
   useEffect(() => { document.title = `${s.appName}${settings ? ' · ' + s.settings : ''}`; }, [settings]);
   if (!status) return <main class="auth-shell"><h1 class="brand">{s.appName}</h1><p role="status">{s.loading}</p><ErrorMessage error={action.error} />{action.error && <button onClick={() => void action.run(refresh)}>{s.retry}</button>}</main>;
+  if (mobileAuth) return <MobileAuth status={status} refresh={refresh} />;
   if (!status.authenticated) return <Auth status={status} refresh={refresh} />;
   const link = (path: string, name: string, icon: string) => <a href={path} aria-current={active(path) ? 'page' : undefined} onClick={event => { event.preventDefault(); navigate(path); }}><Icon name={icon} /><span>{name}</span></a>;
   const collections = base === '/tags' || base === '/lists';

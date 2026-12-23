@@ -16,7 +16,11 @@ public enum DemoFixtures {
                 canonicalURL: "https://x.com/i/status/1900000000000000001",
                 createdAtMs: nowMs - 2 * hourMs,
                 status: .done,
-                tags: ["SwiftUI", "Haptics", "iOS"],
+                tags: [
+                    ItemTagRef(id: "t-swiftui", name: "SwiftUI"),
+                    ItemTagRef(id: "t-haptics", name: "Haptics"),
+                    ItemTagRef(id: "t-ios", name: "iOS"),
+                ],
                 read: false,
                 favorite: true,
                 hook: "選択・衝撃・通知の3系統を役割で分けると操作感が一気に明快になる",
@@ -31,7 +35,11 @@ public enum DemoFixtures {
                 canonicalURL: "https://developers.cloudflare.com/workers/",
                 createdAtMs: nowMs - 5 * hourMs,
                 status: .done,
-                tags: ["Cloudflare", "Workers", "D1"],
+                tags: [
+                    ItemTagRef(id: "t-cf", name: "Cloudflare"),
+                    ItemTagRef(id: "t-workers", name: "Workers"),
+                    ItemTagRef(id: "t-d1", name: "D1"),
+                ],
                 read: false,
                 favorite: false,
                 hook: "Queuesと毎時Cronで処理権を分けるとCPU上限10msでも安定運用できる"
@@ -46,7 +54,10 @@ public enum DemoFixtures {
                 createdAtMs: nowMs - dayMs - 3 * hourMs,
                 status: .pending,
                 fetchStatus: .done,
-                tags: ["SideStore", "iOS"],
+                tags: [
+                    ItemTagRef(id: "t-sidestore", name: "SideStore"),
+                    ItemTagRef(id: "t-ios", name: "iOS"),
+                ],
                 read: false,
                 favorite: false,
                 hook: nil
@@ -60,7 +71,10 @@ public enum DemoFixtures {
                 canonicalURL: "https://example.com/articles/ai-cost-guardrails",
                 createdAtMs: nowMs - 3 * dayMs,
                 status: .done,
-                tags: ["AI", "設計"],
+                tags: [
+                    ItemTagRef(id: "t-ai", name: "AI"),
+                    ItemTagRef(id: "t-design", name: "設計"),
+                ],
                 read: true,
                 favorite: true,
                 hook: "呼び出し前に最大見込み額を原子的に確保するfail-closed方式が安全"
@@ -93,14 +107,14 @@ public enum DemoFixtures {
     ]
 
     public static let sampleTags: [TagSummary] = [
-        TagSummary(name: "iOS", count: 2),
-        TagSummary(name: "SwiftUI", count: 1),
-        TagSummary(name: "Haptics", count: 1),
-        TagSummary(name: "Cloudflare", count: 1),
-        TagSummary(name: "Workers", count: 1),
-        TagSummary(name: "D1", count: 1),
-        TagSummary(name: "SideStore", count: 1),
-        TagSummary(name: "AI", count: 1),
-        TagSummary(name: "設計", count: 1),
+        TagSummary(id: "t-ios", name: "iOS", count: 2),
+        TagSummary(id: "t-swiftui", name: "SwiftUI", count: 1),
+        TagSummary(id: "t-haptics", name: "Haptics", count: 1),
+        TagSummary(id: "t-cf", name: "Cloudflare", count: 1),
+        TagSummary(id: "t-workers", name: "Workers", count: 1),
+        TagSummary(id: "t-d1", name: "D1", count: 1),
+        TagSummary(id: "t-sidestore", name: "SideStore", count: 1),
+        TagSummary(id: "t-ai", name: "AI", count: 1),
+        TagSummary(id: "t-design", name: "設計", count: 1),
     ]
 }

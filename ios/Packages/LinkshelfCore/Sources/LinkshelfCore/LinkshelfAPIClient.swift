@@ -1,0 +1,195 @@
+import Foundation
+
+public protocol HTTPTransport: Sendable {
+    func data(for request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+public struct URLSessionHTTPTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: request)
+    }
+}
+
+public enum LinkshelfAPIError: Error, Equatable, Sendable {
+    case unauthorized
+    case serverError(status: Int, code: String?)
+    case invalidResponse
+    case network(String)
+
+    public var localizedMessage: String {
+        switch self {
+        case .unauthorized:
+            return "ログインの有効期限が切れました。もう一度ログインしてください。"
+        case let .serverError(status, code):
+            if code == "rate_limited" || status == 429 {
+                return "連続して失敗したため一時的に停止しています。しばらく待ってからお試しください。"
+            }
+            return "サーバーエラーが発生しました（HTTP \(status)）。時間をおいてお試しください。"
+        case .invalidResponse:
+            return "サーバーからの応答を読み取れませんでした。"
+        case .network:
+            return "ネットワークに接続できませんでした。通信状態を確認してください。"
+        }
+    }
+}
+
+private struct ErrorEnvelope: Decodable {
+    let error: String?
+}
+
+public struct LinkshelfAPIClient: Sendable {
+    public let baseURL: URL
+    private let transport: HTTPTransport
+
+    public init(baseURL: URL, transport: HTTPTransport = URLSessionHTTPTransport()) {
+        self.baseURL = baseURL
+        self.transport = transport
+    }
+
+    public func exchangeMobileCode(code: String, codeVerifier: String) async throws -> MobileTokenExchangeResponse {
+        struct Payload: Encodable {
+            let code: String
+            let code_verifier: String
+        }
+        let body = try JSONEncoder().encode(Payload(code: code, code_verifier: codeVerifier))
+        let data = try await send(path: "/api/auth/mobile/exchange", method: "POST", token: nil, body: body)
+        return try decode(MobileTokenExchangeResponse.self, from: data)
+    }
+
+    public func checkSession(token: String) async throws -> Bool {
+        let data = try await send(path: "/api/me", method: "GET", token: token)
+        return try decode(AuthMeResponse.self, from: data).authenticated
+    }
+
+    public func logout(token: String) async throws {
+        _ = try await send(path: "/api/auth/logout", method: "POST", token: token)
+    }
+
+    public func fetchItems(
+        token: String,
+        filter: HomeFilter = .all,
+        query: String? = nil,
+        tag: String? = nil,
+        listID: String? = nil,
+        cursor: String? = nil
+    ) async throws -> ItemsPageResponse {
+        var queryItems: [URLQueryItem] = []
+        if let filterValue = filter.queryValue {
+            queryItems.append(URLQueryItem(name: "filter", value: filterValue))
+        }
+        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append(URLQueryItem(name: "q", value: query))
+        }
+        if let tag, !tag.isEmpty {
+            queryItems.append(URLQueryItem(name: "tag", value: tag))
+        }
+        if let listID, !listID.isEmpty {
+            queryItems.append(URLQueryItem(name: "list", value: listID))
+        }
+        if let cursor, !cursor.isEmpty {
+            queryItems.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        let data = try await send(path: "/api/items", method: "GET", queryItems: queryItems, token: token)
+        return try decode(ItemsPageResponse.self, from: data)
+    }
+
+    public func fetchLists(token: String) async throws -> [ListSummary] {
+        let data = try await send(path: "/api/lists", method: "GET", token: token)
+        return try decode([ListSummary].self, from: data)
+    }
+
+    public func fetchTags(token: String, sortByName: Bool = false) async throws -> [TagSummary] {
+        let queryItems = sortByName ? [URLQueryItem(name: "sort", value: "name")] : []
+        let data = try await send(path: "/api/tags", method: "GET", queryItems: queryItems, token: token)
+        return try decode([TagSummary].self, from: data)
+    }
+
+    public func markRead(token: String, itemID: String) async throws {
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/read", method: "POST", token: token)
+    }
+
+    public func markUnread(token: String, itemID: String) async throws {
+        _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/read", method: "DELETE", token: token)
+    }
+
+    public func setFavorite(token: String, itemID: String, favorite: Bool) async throws -> FavoriteUpdateResponse {
+        struct Payload: Encodable { let favorite: Bool }
+        let body = try JSONEncoder().encode(Payload(favorite: favorite))
+        let data = try await send(
+            path: "/api/items/\(encodePathSegment(itemID))/favorite",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+        return try decode(FavoriteUpdateResponse.self, from: data)
+    }
+
+    private func encodePathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    private func send(
+        path: String,
+        method: String,
+        queryItems: [URLQueryItem] = [],
+        token: String?,
+        body: Data? = nil
+    ) async throws -> Data {
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        let basePath = components?.path ?? ""
+        let trimmedBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
+        components?.path = trimmedBase + path
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
+        }
+        guard let url = components?.url else {
+            throw LinkshelfAPIError.invalidResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await transport.data(for: request)
+        } catch {
+            throw LinkshelfAPIError.network(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw LinkshelfAPIError.invalidResponse
+        }
+        if http.statusCode == 401 {
+            throw LinkshelfAPIError.unauthorized
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let code = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error
+            throw LinkshelfAPIError.serverError(status: http.statusCode, code: code)
+        }
+        return data
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw LinkshelfAPIError.invalidResponse
+        }
+    }
+}

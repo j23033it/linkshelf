@@ -26,6 +26,16 @@ public enum FetchStatus: String, Codable, Sendable, Equatable {
     case failed
 }
 
+public struct ItemTagRef: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let kind: ItemKind
@@ -38,7 +48,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     public let error: String?
     public let fetchStatus: FetchStatus
     public let fetchError: String?
-    public let tags: [String]
+    public let tags: [ItemTagRef]
     public var read: Bool
     public var favorite: Bool
     public let hook: String?
@@ -57,7 +67,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         error: String? = nil,
         fetchStatus: FetchStatus = .done,
         fetchError: String? = nil,
-        tags: [String] = [],
+        tags: [ItemTagRef] = [],
         read: Bool = false,
         favorite: Bool = false,
         hook: String? = nil,
@@ -116,7 +126,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         error = try container.decodeIfPresent(String.self, forKey: .error)
         fetchStatus = try container.decodeIfPresent(FetchStatus.self, forKey: .fetchStatus) ?? .done
         fetchError = try container.decodeIfPresent(String.self, forKey: .fetchError)
-        tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+        tags = try container.decodeIfPresent([ItemTagRef].self, forKey: .tags) ?? []
         read = try container.decodeIfPresent(Bool.self, forKey: .read) ?? false
         favorite = try container.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         hook = try container.decodeIfPresent(String.self, forKey: .hook)
@@ -153,6 +163,21 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct ItemsPageResponse: Codable, Sendable, Equatable {
+    public let items: [ItemSummary]
+    public let nextCursor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case nextCursor = "next_cursor"
+    }
+
+    public init(items: [ItemSummary], nextCursor: String?) {
+        self.items = items
+        self.nextCursor = nextCursor
+    }
+}
+
 public enum HomeFilter: String, CaseIterable, Sendable {
     case all
     case unread
@@ -166,6 +191,14 @@ public enum HomeFilter: String, CaseIterable, Sendable {
         }
     }
 
+    public var queryValue: String? {
+        switch self {
+        case .all: return nil
+        case .unread: return "unread"
+        case .favorites: return "favorites"
+        }
+    }
+
     public func matches(_ item: ItemSummary) -> Bool {
         switch self {
         case .all: return true
@@ -176,11 +209,12 @@ public enum HomeFilter: String, CaseIterable, Sendable {
 }
 
 public struct TagSummary: Identifiable, Codable, Sendable, Equatable {
-    public var id: String { name }
+    public let id: String
     public let name: String
     public let count: Int
 
-    public init(name: String, count: Int) {
+    public init(id: String, name: String, count: Int) {
+        self.id = id
         self.name = name
         self.count = count
     }
@@ -199,5 +233,46 @@ public struct ListSummary: Identifiable, Codable, Sendable, Equatable {
         self.icon = icon
         self.description = description
         self.count = count
+    }
+}
+
+public struct MobileTokenExchangeResponse: Codable, Sendable, Equatable {
+    public let token: String
+    public let expiresAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case token
+        case expiresAtMs = "expires_at"
+    }
+
+    public init(token: String, expiresAtMs: Int64) {
+        self.token = token
+        self.expiresAtMs = expiresAtMs
+    }
+}
+
+public struct AuthMeResponse: Codable, Sendable, Equatable {
+    public let authenticated: Bool
+
+    public init(authenticated: Bool) {
+        self.authenticated = authenticated
+    }
+}
+
+public struct FavoriteUpdateResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let favorite: Bool
+    public let favoritedAtMs: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case favorite
+        case favoritedAtMs = "favorited_at"
+    }
+
+    public init(ok: Bool, favorite: Bool, favoritedAtMs: Int64?) {
+        self.ok = ok
+        self.favorite = favorite
+        self.favoritedAtMs = favoritedAtMs
     }
 }

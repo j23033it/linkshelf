@@ -18,6 +18,37 @@ export function Auth({ status, refresh }: { status: AuthStatus; refresh: () => P
     {!supported && <p role="alert">{s.unsupported}</p>}<ErrorMessage error={action.error} />
   </section></main>;
 }
+
+const MOBILE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
+const MOBILE_STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function MobileAuth({ status, refresh }: { status: AuthStatus; refresh: () => Promise<void> }) {
+  const action = useAction();
+  const [redirecting, setRedirecting] = useState(false);
+  const params = new URLSearchParams(location.search);
+  const challenge = params.get('code_challenge') ?? '';
+  const state = params.get('state') ?? '';
+  const validParams = MOBILE_CHALLENGE_RE.test(challenge) && MOBILE_STATE_RE.test(state);
+
+  if (!validParams) {
+    return <main class="auth-shell"><a class="brand" href="/">{s.appName}</a><section class="auth-card">
+      <h1>{s.mobileAuthTitle}</h1><p role="alert">{s.mobileAuthInvalid}</p>
+    </section></main>;
+  }
+  if (!status.authenticated) {
+    return <Auth status={status} refresh={refresh} />;
+  }
+  return <main class="auth-shell"><a class="brand" href="/">{s.appName}</a><section class="auth-card">
+    <h1>{s.mobileAuthTitle}</h1>
+    <p>{redirecting ? s.mobileAuthRedirecting : s.mobileAuthConfirm}</p>
+    <button class="primary" disabled={action.busy || redirecting} onClick={() => void action.run(async () => {
+      const { code } = await api<{ code: string }>('/api/auth/mobile/code', 'POST', { code_challenge: challenge });
+      setRedirecting(true);
+      location.href = `linkshelf://auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
+    })}>{action.busy || redirecting ? s.working : s.mobileAuthContinue}</button>
+    <ErrorMessage error={action.error} />
+  </section></main>;
+}
 type Passkey = { id: string; name: string; last_used_at: number | null };
 type Purpose = 'ios' | 'extension' | 'mcp';
 type Token = { purpose: Purpose };

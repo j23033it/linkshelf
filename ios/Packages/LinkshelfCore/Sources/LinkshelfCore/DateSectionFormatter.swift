@@ -90,19 +90,19 @@ public enum DateSectionFormatter {
     }
 
     public static func visibleTags(
-        for tags: [String],
+        for tags: [ItemTagRef],
         counts: [String: Int],
         limit: Int = 2
-    ) -> [String] {
+    ) -> [ItemTagRef] {
         guard limit > 0 else { return [] }
         return Array(
             tags.sorted { lhs, rhs in
-                let lc = counts[lhs] ?? Int.max
-                let rc = counts[rhs] ?? Int.max
+                let lc = counts[lhs.name] ?? Int.max
+                let rc = counts[rhs.name] ?? Int.max
                 if lc != rc {
                     return lc < rc
                 }
-                return lhs.localizedStandardCompare(rhs) == .orderedAscending
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
             .prefix(limit)
         )

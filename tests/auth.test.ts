@@ -1,9 +1,10 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/server';
-import { sha256, toBase64, randomToken } from '../src/server/crypto';
+import { sha256, sha256Base64Url, toBase64, randomToken } from '../src/server/crypto';
 import * as cryptoUtils from '../src/server/crypto';
 import { SESSION_COOKIE, SESSION_LIFETIME, SESSION_REFRESH } from '../src/server/auth/session';
+import { MOBILE_CODE_LIFETIME } from '../src/server/auth/mobile';
 import { CHALLENGE_COOKIE, CHALLENGE_LIMIT } from '../src/server/auth/challenges';
 import { FAILURE_LIMIT, FAILURE_WINDOW, OPTIONS_LIMIT, OPTIONS_WINDOW } from '../src/server/auth/rate-limit';
 import type { Bindings, Session } from '../src/server/types';
@@ -360,5 +361,124 @@ describe('API tokens', () => {
     expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM api_tokens').first<{ count: number }>())!.count).toBe(3);
     expect((await request('/mcp', { bearer: randomToken() })).status).toBe(401);
     expect((await request('/api/tokens/other', { method: 'POST', cookie: session.cookie })).status).toBe(400);
+  });
+});
+
+describe('mobile PKCE auth and bearer sessions', () => {
+  it('exchanges a one-time PKCE code for a bearer session and allows native API access without Origin', async () => {
+    const webSession = await seedSession();
+    const verifier = `${randomToken()}${randomToken().slice(0, 16)}`;
+    const challenge = await sha256Base64Url(verifier);
+
+    const issued = await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: webSession.cookie, body: { code_challenge: challenge },
+    });
+    expect(issued.status).toBe(201);
+    const { code } = await issued.json() as { code: string };
+    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const exchanged = await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code, code_verifier: verifier },
+    });
+    expect(exchanged.status).toBe(200);
+    expect(exchanged.headers.get('Set-Cookie')).toBeNull();
+    const { token, expires_at } = await exchanged.json() as { token: string; expires_at: number };
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(expires_at).toBeGreaterThan(Date.now());
+
+    // Stored hashed only.
+    const row = await env.DB.prepare('SELECT * FROM sessions WHERE token_hash = ?').bind(await sha256(token)).first<Session>();
+    expect(row).not.toBeNull();
+    expect(JSON.stringify(row)).not.toContain(token);
+
+    // Replay of the same code fails.
+    expect((await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code, code_verifier: verifier },
+    })).status).toBe(401);
+
+    // Native client calls read & mutation APIs without Origin.
+    expect((await request('/api/me', { origin: null, bearer: token })).status).toBe(200);
+    expect((await request('/api/items', { origin: null, bearer: token })).status).toBe(200);
+    expect((await request('/api/lists', {
+      method: 'POST', origin: null, bearer: token, body: { name: 'iOS', icon: '📱', description: 'Mobile' },
+    })).status).toBe(201);
+
+    // Bearer session cannot call cookie-only code issuance or token-scoped endpoints.
+    expect((await request('/api/auth/mobile/code', {
+      method: 'POST', origin: null, bearer: token, body: { code_challenge: challenge },
+    })).status).toBe(403);
+    expect((await request('/api/ingest', { method: 'POST', origin: null, bearer: token, body: {} })).status).toBe(401);
+    expect((await request('/mcp', { method: 'POST', origin: null, bearer: token })).status).toBe(401);
+
+    // Cross-origin browser spoofing with a bearer token is rejected.
+    expect((await request('/api/me', { origin: 'https://evil.example', bearer: token })).status).toBe(403);
+    expect((await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: 'https://evil.example', body: { code, code_verifier: verifier },
+    })).status).toBe(403);
+
+    // Bearer logout revokes only that session without setting cookies.
+    const logout = await request('/api/auth/logout', { method: 'POST', origin: null, bearer: token });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get('Set-Cookie')).toBeNull();
+    expect((await request('/api/me', { origin: null, bearer: token })).status).toBe(401);
+    expect((await request('/api/me', { cookie: webSession.cookie })).status).toBe(200);
+  });
+
+  it('rejects wrong verifier, expired codes, and concurrent code replay', async () => {
+    const webSession = await seedSession();
+    const verifier = `${randomToken()}abcdefghijkl`;
+    const challenge = await sha256Base64Url(verifier);
+
+    expect((await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: webSession.cookie, body: { code_challenge: 'too-short' },
+    })).status).toBe(400);
+
+    // Wrong verifier consumes the one-time code and returns 401.
+    const badAttemptCode = (await (await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: webSession.cookie, body: { code_challenge: challenge },
+    })).json() as { code: string }).code;
+    expect((await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code: badAttemptCode, code_verifier: `${randomToken()}wrongwrong12` },
+    })).status).toBe(401);
+    expect((await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code: badAttemptCode, code_verifier: verifier },
+    })).status).toBe(401);
+
+    // Expired code is rejected.
+    const expiredCode = (await (await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: webSession.cookie, body: { code_challenge: challenge },
+    })).json() as { code: string }).code;
+    await env.DB.prepare('UPDATE mobile_auth_codes SET expires_at = ?').bind(Date.now() - MOBILE_CODE_LIFETIME).run();
+    expect((await request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code: expiredCode, code_verifier: verifier },
+    })).status).toBe(401);
+
+    // Concurrent exchange succeeds at most once.
+    const raceCode = (await (await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: webSession.cookie, body: { code_challenge: challenge },
+    })).json() as { code: string }).code;
+    const raceResults = await Promise.all([0, 1].map(() => request('/api/auth/mobile/exchange', {
+      method: 'POST', origin: null, body: { code: raceCode, code_verifier: verifier },
+    })));
+    expect(raceResults.map(r => r.status).sort()).toEqual([200, 401]);
+  });
+
+  it('slides bearer sessions without Set-Cookie and revokes them on logout-all', async () => {
+    const mobile = await seedSession(SESSION_REFRESH + 5000);
+    const web = await seedSession();
+    const challenge = await sha256Base64Url(`${randomToken()}abcdefghijkl`);
+    await request('/api/auth/mobile/code', {
+      method: 'POST', cookie: web.cookie, body: { code_challenge: challenge },
+    });
+
+    const extended = await request('/api/me', { origin: null, bearer: mobile.token });
+    expect(extended.status).toBe(200);
+    expect(extended.headers.get('Set-Cookie')).toBeNull();
+    const stored = await env.DB.prepare('SELECT * FROM sessions WHERE id = ?').bind(mobile.id).first<Session>();
+    expect(stored!.last_seen_at).toBeGreaterThan(mobile.seen);
+
+    expect((await request('/api/auth/logout-all', { method: 'POST', cookie: web.cookie })).status).toBe(200);
+    expect((await request('/api/me', { origin: null, bearer: mobile.token })).status).toBe(401);
+    expect(await env.DB.prepare('SELECT * FROM mobile_auth_codes').first()).toBeNull();
   });
 });

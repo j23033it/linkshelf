@@ -2,6 +2,27 @@ import Foundation
 import XCTest
 @testable import LinkshelfCore
 
+private final class StubTransport: HTTPTransport, @unchecked Sendable {
+    var capturedRequests: [URLRequest] = []
+    let handler: @Sendable (URLRequest) throws -> (Data, Int)
+
+    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, Int)) {
+        self.handler = handler
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        capturedRequests.append(request)
+        let (data, status) = try handler(request)
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        return (data, response)
+    }
+}
+
 final class LinkshelfCoreTests: XCTestCase {
     func testValidateBaseURLAcceptsProductionAndLocalhost() {
         XCTAssertEqual(
@@ -62,11 +83,16 @@ final class LinkshelfCoreTests: XCTestCase {
     func testVisibleTagsPrioritizesSpecificTagsByLowestCount() {
         let counts = ["AI": 40, "SwiftUI": 3, "Haptics": 3, "iOS": 12]
         let visible = DateSectionFormatter.visibleTags(
-            for: ["AI", "iOS", "SwiftUI", "Haptics"],
+            for: [
+                ItemTagRef(id: "1", name: "AI"),
+                ItemTagRef(id: "2", name: "iOS"),
+                ItemTagRef(id: "3", name: "SwiftUI"),
+                ItemTagRef(id: "4", name: "Haptics"),
+            ],
             counts: counts,
             limit: 2
         )
-        XCTAssertEqual(visible, ["Haptics", "SwiftUI"])
+        XCTAssertEqual(visible.map(\.name), ["Haptics", "SwiftUI"])
     }
 
     func testDecodeItemSummaryMatchesServerContract() throws {
@@ -83,7 +109,7 @@ final class LinkshelfCoreTests: XCTestCase {
           "error": null,
           "fetch_status": "done",
           "fetch_error": null,
-          "tags": ["Cloudflare", "D1"],
+          "tags": [{"id": "t1", "name": "Cloudflare"}, {"id": "t2", "name": "D1"}],
           "read": false,
           "favorite": true,
           "hook": "一番大事な結論",
@@ -97,8 +123,68 @@ final class LinkshelfCoreTests: XCTestCase {
         XCTAssertEqual(item.kind, .web)
         XCTAssertEqual(item.displayTitle, "テスト記事の要約タイトル")
         XCTAssertEqual(item.sourceSubtitle, "example.com")
+        XCTAssertEqual(item.tags.map(\.name), ["Cloudflare", "D1"])
         XCTAssertFalse(item.isAwaitingFirstSummary)
         XCTAssertTrue(item.favorite)
         XCTAssertFalse(item.read)
+    }
+
+    func testPKCESHA256MatchesRFC7636VectorAndCallbackParsing() throws {
+        // RFC 7636 Appendix B test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        let expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        XCTAssertEqual(PKCEAuthRequest.sha256Base64URL(verifier), expectedChallenge)
+        XCTAssertEqual(PKCEAuthRequest.base64URLEncode(PKCEAuthRequest.pureSwiftSHA256(Data(verifier.utf8))), expectedChallenge)
+
+        let auth = PKCEAuthRequest(codeVerifier: verifier, state: "state1234567890abcdef")
+        let authorizeURL = auth.authorizeURL(baseURL: LinkshelfConfig.productionBaseURL)
+        XCTAssertEqual(
+            authorizeURL.absoluteString,
+            "https://linkshelf.0030514.xyz/auth/mobile?code_challenge=\(expectedChallenge)&state=state1234567890abcdef"
+        )
+
+        let code = String(repeating: "a", count: 43)
+        let validCallback = URL(string: "linkshelf://auth/callback?code=\(code)&state=state1234567890abcdef")!
+        XCTAssertEqual(try auth.extractCallbackCode(from: validCallback), code)
+
+        let wrongState = URL(string: "linkshelf://auth/callback?code=\(code)&state=wrongstate")!
+        XCTAssertThrowsError(try auth.extractCallbackCode(from: wrongState)) { error in
+            XCTAssertEqual(error as? PKCEError, .stateMismatch)
+        }
+    }
+
+    func testAPIClientExchangesCodeAndFetchesItems() async throws {
+        let transport = StubTransport { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/auth/mobile/exchange" {
+                let json = #"{"token":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG","expires_at":1800000000000}"#
+                return (Data(json.utf8), 200)
+            }
+            if path == "/api/items" {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+                let json = #"{"items":[],"next_cursor":null}"#
+                return (Data(json.utf8), 200)
+            }
+            return (Data(#"{"error":"unauthorized"}"#.utf8), 401)
+        }
+
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let exchange = try await client.exchangeMobileCode(
+            code: String(repeating: "c", count: 43),
+            codeVerifier: String(repeating: "v", count: 64)
+        )
+        XCTAssertEqual(exchange.token.count, 43)
+
+        let page = try await client.fetchItems(token: "test-token", filter: .unread)
+        XCTAssertEqual(page.items, [])
+        XCTAssertNil(page.nextCursor)
+        XCTAssertTrue(transport.capturedRequests.last?.url?.query?.contains("filter=unread") == true)
+
+        do {
+            _ = try await client.checkSession(token: "expired")
+            XCTFail("Expected unauthorized")
+        } catch let error as LinkshelfAPIError {
+            XCTAssertEqual(error, .unauthorized)
+        }
     }
 }

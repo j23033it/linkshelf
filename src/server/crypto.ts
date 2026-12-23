@@ -20,6 +20,10 @@ export async function sha256(value: string): Promise<string> {
   return toBase64(new Uint8Array(bytes));
 }
 
+export async function sha256Base64Url(value: string): Promise<string> {
+  return (await sha256(value)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
 export async function secretEqual(value: string, expected: string): Promise<boolean> {
   const [a, b] = await Promise.all([
     crypto.subtle.digest('SHA-256', encoder.encode(value)),

@@ -43,13 +43,7 @@ final class AppPreferences {
             self.hapticsEnabled = defaults.bool(forKey: Keys.hapticsEnabled)
         }
 
-        if defaults.object(forKey: Keys.demoModeEnabled) == nil {
-            // Phase 0 defaults to demo data so real-device test play works immediately.
-            self.demoModeEnabled = true
-        } else {
-            self.demoModeEnabled = defaults.bool(forKey: Keys.demoModeEnabled)
-        }
-
+        self.demoModeEnabled = defaults.bool(forKey: Keys.demoModeEnabled)
         self.developerMenuUnlocked = defaults.bool(forKey: Keys.developerMenuUnlocked)
         self.useCustomServer = defaults.bool(forKey: Keys.useCustomServer)
         self.customServerURLString = defaults.string(forKey: Keys.customServerURL) ?? "http://localhost:5173"

@@ -6,7 +6,7 @@ beforeAll(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); })
 beforeEach(async () => {
   // Vitest 4's Workers pool uses explicit cleanup instead of isolated storage.
   await env.DB.batch([
-    ...['webauthn_challenges', 'sessions', 'passkeys', 'api_tokens', 'auth_failures', 'auth_options', 'items', 'tag_aliases', 'tags', 'lists', 'ai_usage', 'ai_model_prices']
+    ...['webauthn_challenges', 'mobile_auth_codes', 'sessions', 'passkeys', 'api_tokens', 'auth_failures', 'auth_options', 'items', 'tag_aliases', 'tags', 'lists', 'ai_usage', 'ai_model_prices']
       .map(table => env.DB.prepare(`DELETE FROM ${table}`)),
   ]);
   await env.DB.prepare(`UPDATE settings SET ai_provider=NULL,ai_model=NULL,ai_api_key_encrypted=NULL,ai_api_key_last4=NULL,
