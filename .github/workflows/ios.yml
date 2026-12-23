@@ -1,0 +1,229 @@
+name: iOS Build & Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish unsigned IPA and SideStore source.json to the ios-latest release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-screenshots:
+    name: Unit Tests & Simulator Screenshots
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Run LinkshelfCore unit tests
+        run: swift test --package-path ios/Packages/LinkshelfCore
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Select and boot iPhone simulator
+        id: sim
+        run: |
+          UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          runtimes = sorted(
+              [k for k in data.get("devices", {}) if "iOS" in k],
+              reverse=True,
+          )
+          for rt in runtimes:
+              devices = [
+                  d for d in data["devices"][rt]
+                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
+              ]
+              if devices:
+                  preferred = [d for d in devices if "Pro" in d["name"] and "Max" not in d["name"]]
+                  chosen = preferred[0] if preferred else devices[0]
+                  print(chosen["udid"])
+                  sys.exit(0)
+          sys.exit("No available iPhone simulator found")
+          PY
+          )
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build for simulator testing
+        working-directory: ios
+        run: |
+          xcodebuild build-for-testing \
+            -project Linkshelf.xcodeproj \
+            -scheme Linkshelf \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Capture light mode screenshots
+        working-directory: ios
+        run: |
+          xcrun simctl ui "${{ steps.sim.outputs.udid }}" appearance light
+          xcodebuild test-without-building \
+            -project Linkshelf.xcodeproj \
+            -scheme Linkshelf \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/light.xcresult
+          python3 scripts/extract_screenshots.py \
+            --xcresult build/light.xcresult \
+            --prefix light \
+            --output-dir build/screenshots
+
+      - name: Capture dark mode screenshots
+        working-directory: ios
+        run: |
+          xcrun simctl ui "${{ steps.sim.outputs.udid }}" appearance dark
+          xcodebuild test-without-building \
+            -project Linkshelf.xcodeproj \
+            -scheme Linkshelf \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/dark.xcresult
+          python3 scripts/extract_screenshots.py \
+            --xcresult build/dark.xcresult \
+            --prefix dark \
+            --output-dir build/screenshots
+
+      - name: Upload simulator screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots/*.png
+          retention-days: 14
+          if-no-files-found: warn
+
+  build-ipa:
+    name: Build Unsigned IPA & SideStore Source
+    needs: test-and-screenshots
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Read version metadata
+        id: meta
+        run: |
+          VERSION=$(tr -d '\r\n' < ios/version.txt)
+          BUILD="${{ github.run_number }}"
+          IPA_NAME="Linkshelf-b${BUILD}.ipa"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Archive unsigned iOS app
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project Linkshelf.xcodeproj \
+            -scheme Linkshelf \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/Linkshelf.xcarchive \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build }}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        working-directory: ios
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/Linkshelf.xcarchive/Products/Applications/Linkshelf.app build/ipa/Payload/
+          (cd build/ipa && zip -qry "../${{ steps.meta.outputs.ipa_name }}" Payload)
+          IPA_SIZE=$(stat -f%z "build/${{ steps.meta.outputs.ipa_name }}")
+          echo "ipa_size=$IPA_SIZE" >> "$GITHUB_OUTPUT"
+          ls -lh "build/${{ steps.meta.outputs.ipa_name }}"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Linkshelf-ipa-b${{ steps.meta.outputs.build }}
+          path: ios/build/${{ steps.meta.outputs.ipa_name }}
+          retention-days: 14
+
+      - name: Publish to GitHub Release (ios-latest) & update SideStore source.json
+        if: |
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ios-latest"
+          IPA_PATH="ios/build/${{ steps.meta.outputs.ipa_name }}"
+          PREV_SOURCE="ios/build/prev-source.json"
+          OUT_SOURCE="ios/build/source.json"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release download "$TAG" --pattern "source.json" --output "$PREV_SOURCE" || true
+          else
+            gh release create "$TAG" \
+              --title "linkshelf iOS (SideStore Latest)" \
+              --notes "SideStore カスタムソース用の最新ビルド配布リリースです。署名なし IPA のみを含み、署名は端末側の SideStore で行います。" \
+              --prerelease
+          fi
+
+          python3 ios/scripts/generate_source_json.py \
+            --repo "${{ github.repository }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-version "${{ steps.meta.outputs.build }}" \
+            --ipa-filename "${{ steps.meta.outputs.ipa_name }}" \
+            --ipa-size "${{ steps.package.outputs.ipa_size }}" \
+            --release-tag "$TAG" \
+            --description "Build #${{ steps.meta.outputs.build }}: ${COMMIT_MSG}" \
+            --previous "$PREV_SOURCE" \
+            --output "$OUT_SOURCE"
+
+          gh release upload "$TAG" "$IPA_PATH" "$OUT_SOURCE" --clobber
+
+          # Keep only the 5 most recent IPA assets on ios-latest to stay tidy.
+          OLD_ASSETS=$(gh release view "$TAG" --json assets --jq '
+            [.assets[] | select(.name | startswith("Linkshelf-b") and endswith(".ipa"))]
+            | sort_by(.createdAt) | reverse | .[5:] | .[].name
+          ')
+          for asset in $OLD_ASSETS; do
+            gh release delete-asset "$TAG" "$asset" --yes || true
+          done

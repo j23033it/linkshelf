@@ -9,3 +9,11 @@ dist/
 coverage/
 /extension/*.zip
 docs/design/screenshots/extra/
+ios/*.xcodeproj
+ios/build/
+ios/DerivedData/
+ios/.swiftpm/
+ios/Packages/LinkshelfCore/.build/
+ios/Packages/LinkshelfCore/.swiftpm/
+__pycache__/
+*.pyc
