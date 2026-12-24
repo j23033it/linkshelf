@@ -143,8 +143,10 @@ jobs:
       - name: Read version metadata
         id: meta
         run: |
-          VERSION=$(tr -d '\r\n' < ios/version.txt)
+          BASE_VERSION=$(tr -d '\r\n' < ios/version.txt)
+          MAJOR_MINOR=$(echo "$BASE_VERSION" | awk -F. '{print $1 "." ($2 == "" ? "0" : $2)}')
           BUILD="${{ github.run_number }}"
+          VERSION="${MAJOR_MINOR}.${BUILD}"
           IPA_NAME="Linkshelf-b${BUILD}.ipa"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
