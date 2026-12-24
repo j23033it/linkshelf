@@ -68,6 +68,7 @@ describe('bounded AI diagnostics and Gemini native gateway behavior', () => {
     expect(result.usage).toEqual({ input: 10, cached: 0, output: 7 });
     expect(result.diagnostics).toEqual({ http_status: 200, duration_ms: expect.any(Number) });
     expect(2 * AI_TIMEOUT_MS).toBeLessThan(AI_LEASE_MS);
+    expect(AI_TEST_TIMEOUT_MS).toBe(25_000);
     expect(AI_TEST_TIMEOUT_MS).toBeLessThan(30_000);
   });
   it.each([false, true])('times out before headers with safe timing and null HTTP status (test=%s)', async test => {

@@ -8,7 +8,7 @@ import { strings as s } from '../src/client/strings';
 
 export async function runAiDiagnosticsRegression(keep = false, width?: number) {
   const root = document.createElement('main'), originalFetch = window.fetch, originalConfirm = window.confirm;
-  root.className = 'page'; document.body.appendChild(root);
+  root.className = 'page settings-page'; document.body.appendChild(root);
   if (width) root.style.width = `${width}px`;
   const results: string[] = [], calls: string[] = [];
   let paused = true;
@@ -33,6 +33,7 @@ export async function runAiDiagnosticsRegression(keep = false, width?: number) {
       if (path === '/api/settings/ai' && (!init?.method || init.method === 'GET')) return Response.json(settings());
       if (path === '/api/settings/ai' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body));
+        check(Object.keys(body).join() === 'ai_thinking_level', 'mode update leaves limits unchanged');
         if (body.ai_thinking_level) thinkingLevel = body.ai_thinking_level;
         return Response.json({ ok: true });
       }
@@ -53,6 +54,7 @@ export async function runAiDiagnosticsRegression(keep = false, width?: number) {
     };
     render(h(AiSettings, { request: api }), root);
     await until(() => !!button(s.aiResume));
+    check(!root.querySelector('input[type="number"]') && root.querySelectorAll('progress').length === 3, 'limits are read-only meters');
     check(root.textContent?.includes(paths[1]), 'paused usage displays unknown field paths');
     button(s.aiModeMedium).click();
     await until(() => button(s.aiModeMedium).getAttribute('aria-pressed') === 'true');

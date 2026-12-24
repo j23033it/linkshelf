@@ -51,6 +51,10 @@ final class LinkshelfUITests: XCTestCase {
         aiSettings.tap()
         XCTAssertTrue(app.navigationBars["AI の設定"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["稼働中"].waitForExistence(timeout: 5))
+        let modes = app.segmentedControls.firstMatch
+        XCTAssertTrue(modes.buttons["標準"].isSelected)
+        modes.buttons["じっくり"].tap()
+        XCTAssertTrue(modes.buttons["じっくり"].isSelected)
         attachScreenshot(named: "06-ai-settings")
 
         homeTab.tap()

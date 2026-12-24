@@ -8,7 +8,7 @@ export const geminiGatewayPath = (model: string) => `google-ai-studio/v1beta/mod
 // Summaries run in Queues: <=2 calls (primary + image-free retry) * 45s stays below the 120s item lease.
 // Connection tests make one call, leaving time for settlement within 30s.
 export const AI_TIMEOUT_MS = 45_000;
-export const AI_TEST_TIMEOUT_MS = 20_000;
+export const AI_TEST_TIMEOUT_MS = 25_000;
 export const TEST_MAX_OUTPUT_TOKENS = 256;
 export const maxOutputTokensFor = (level: ThinkingLevel) => level === 'medium' ? 4096 : 2048;
 

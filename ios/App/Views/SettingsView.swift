@@ -22,8 +22,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("AI の設定", systemImage: "sparkles").font(.headline)
                             if let settings = session.aiSettings {
-                                Text(settings.aiApiKeyLast4 == nil ? "未設定" :
-                                     "\(settings.aiProvider?.displayName ?? "AI") · \(session.aiStatusLabel)")
+                                Text("Gemini（\(settings.aiThinkingLevel.displayName)）· \(session.aiStatusLabel)")
                                     .font(.caption).foregroundStyle(session.aiStatusLabel == "稼働中" ? Color.green : .orange)
                             } else {
                                 Text(settingsFailed ? "取得できませんでした" : "読み込み中…").font(.caption)

@@ -171,7 +171,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 | F-41 | AI は Gemini 有料 Tier（`gemini-helium`）に固定し、設定画面では要約モード（`標準`=`low` / `じっくり`=`medium` の 2 択、既定 `low`）を切り替えられる（2026-12-24 決定） |
 | F-42 | 保存済み Gemini API キーで接続テストを実行できる（`low`・上限 256 出力トークン）。共通の回数・費用制限を適用する |
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
-| F-44 | 1 日あたりの処理件数の上限（F-29、既定 100 件）を設定できる |
+| F-44 | Web・iOS ともに 1 日の処理件数上限（F-29、既定 100 件）と費用上限は表示のみ。単価・上限の編集欄は設けず、既存の設定 API と検証は維持する |
 | F-45 | iOS ショートカット・Chrome 拡張・MCP で使う API トークンを用途ごとに発行・再発行できる。トークンに有効期限は設けず、再発行するまで使い続けられる（一度設定すれば再認証を求めない） |
 | F-46 | 費用の上限と、直近の使用量（件数・トークン数・推定費用）を設定画面で確認できる。停止中は再開ボタンを表示する |
 
@@ -180,14 +180,14 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 - AI 呼び出しは **Gemini ネイティブ API（`generateContent`）** に一本化する（2026-12-24 刷新）。Cloudflare AI Gateway の Google AI Studio 経路（`.../{gateway}/google-ai-studio/v1beta/models/{model}:generateContent`）に `x-goog-api-key` ヘッダーで認証し、直接 API への迂回はしない。Gateway は Authenticated Gateway とし、ログに本文を残さない（`cf-aig-collect-log-payload: false`）、キャッシュは使わない（`cf-aig-skip-cache: true`）、自動再試行はしない（`cf-aig-max-attempts: 1`）。本文抽出の `toMarkdown()`（4.1）は Gateway を通せないため対象外
 - 使用モデルは `gemini-helium`（有料 Tier）固定。要約モードは設定画面から `標準`（`thinkingLevel: "low"`、既定）と `じっくり`（`thinkingLevel: "medium"`）の 2 択で切り替える。`generationConfig.thinkingConfig.thinkingLevel` に明示し、構造化出力は `responseMimeType: "application/json"` と `responseJsonSchema` を使う。接続テストは高速・低コストのため常に `low`・`maxOutputTokens: 256` とする。要約・タグ提案の `maxOutputTokens` は `low` で 2,048、`medium` で 4,096 とする（思考トークンが出力上限に含まれるため）。
 - `gemini-helium` の組み込み単価（2026-12-24 確認・有料 Tier 標準）は、入力 1.50・キャッシュ入力 0.075・キャッシュ書き込み 1.50・出力（思考トークン含む）7.50 USD / 100 万トークン。無料枠（0 円）扱いは廃止する。単価の上書きは `ai_model_prices` で可能とし、入力・出力・キャッシュ書き込みは 0.001〜1,000,000 USD / 100 万トークンの有限な正数、キャッシュ入力は 0 以上かつ入力以下を DB の CHECK・設定 API・呼び出し前検証で強制する。単価不明のモデルは自動処理しない（fail-closed）。費用上限 0・日次上限 0 は通常処理・接続テストを呼ばない（移行初回の例外を除く）。
-- タイムアウトは本文の読み取りを含め接続テスト 20 秒、キュー内の要約は 1 呼び出し 45 秒。最大 2 呼び出し（画像付き 400/413 時の画像なし再送を含む）で 90 秒とし、120 秒の処理権の期限内に収める。HTTP の waitUntil は応答後・切断後 30 秒、キューの wall time は 15 分。保存後の waitUntil では AI を呼ばない。タイムアウトでも予約費用は維持し、試行上限は増やさない。
+- タイムアウトは本文の読み取りを含め接続テスト 25 秒、キュー内の要約は 1 呼び出し 45 秒。最大 2 呼び出し（画像付き 400/413 時の画像なし再送を含む）で 90 秒とし、120 秒の処理権の期限内に収める。HTTP の waitUntil は応答後・切断後 30 秒、キューの wall time は 15 分。保存後の waitUntil では AI を呼ばない。タイムアウトでも予約費用は維持し、試行上限は増やさない。
 - 1 回のアイテム処理は通常 1 呼び出し（X 画像付きで 400 / 413 のときのみ画像なしで 1 回再送し最大 2 呼び出し）。初回または各手動再要約を起点に、自動試行最大 3 回を通算して **1 アイテム最大 4 呼び出し**とする（`src/server/ai/store.ts` の `MAX_AI_CALLS_PER_ITEM=4`）。上限で次の呼び出しを拒否した場合は `ai_item_call_limit` とする。手動再要約で累積回数を 0 に戻す。画像なし再送へ続ける途中の精算は `trackOutcome=false` とし、429 連続回数は処理の最終結果で 1 回だけ更新する。
 - 接続テストは利用者全体で直近 1 分 3 回・1 時間 20 回まで。費用予約の条件付き INSERT で試行枠も原子的に確保し、失敗・usage 不明でも枠を消さない。接続テスト API は成功・失敗とも `ok`、`reason`、`http_status`（応答なしは null）、`duration_ms`、`unknown_usage_paths` を返し、失敗時は `error` も返す。各 AI 呼び出しは `console.log` に `service`・`model`・`http_status`・`duration_ms`・`reason` の 5 項目だけを JSON で出し、本文・キー・usage の値は出さない。
 - `usageMetadata` の検証（fail-closed）：実測で確認済みのトークン項目（`promptTokenCount`・`candidatesTokenCount`・`thoughtsTokenCount`・`cachedContentTokenCount`・`totalTokenCount`）、モダリティ内訳配列（`promptTokensDetails`・`candidatesTokensDetails`・`cacheTokensDetails`、要素は `modality` と `tokenCount` のみ）、非トークンメタ情報 `serviceTier`（`IGNORED_USAGE_FIELDS`）のみを受け入れる。未知の項目（値が 0 のものを含む）がある場合、または既知の項目でも計算額が確保額を超える場合は、確保額全額を `uncertain` で記録して `usage_unrecognized` で AI 処理を停止する。未知の項目パスは `usageMetadata.<field>` 形式で最大 16 項目・各 128 文字・DB 2,200 文字まで記録し、値・本文・API キーは保存しない。出力トークン数は `max(candidatesTokenCount + thoughtsTokenCount, totalTokenCount - promptTokenCount)` として思考トークンを漏れなく計上する。
 - 制限は 2 段構えにする
   1. **AI Gateway の Spend limits（費用の上限）**：日単位（ローリング）で金額の上限を設定し、超えたら Gateway が呼び出しを止める。リクエスト数の上限（Rate limiting）は使わない
   2. **アプリ側の停止スイッチ**：AI の応答の `usageMetadata` を記録し、設定した単価から費用を推定する。「直近 1 時間で X ドル」「直近 24 時間で Y ドル」を超えたら AI 処理を停止状態にし、手動で再開するまで呼ばない
-- 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面から変更できる。429（または Google `RESOURCE_EXHAUSTED`）が連続 2 回続いた場合も `gateway_429` で停止し、手動再開まで保持する。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。
+- 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面で現在の上限を確認できる。429（または Google `RESOURCE_EXHAUSTED`）が連続 2 回続いた場合も `gateway_429` で停止し、手動再開まで保持する。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。
 - 費用の確保とアイテムの処理権は、条件付き INSERT と D1 のトランザクションで同時に記録する。入力はテキスト部分のリクエスト JSON の UTF-8 バイト数 + 1,024 トークンに、添付画像 1 枚あたり 1,500 トークン（`IMAGE_INPUT_TOKEN_ESTIMATE`）を加えて保守的に見積もり、入力全体に入力・キャッシュ書き込みの高い方の単価を掛け、モード別の最大出力トークン数（`low` 2,048 / `medium` 4,096 / テスト 256）の費用を加えて確保する。`usageMetadata` が欠ける・不正な数値・タイムアウト・中断の場合は確保額を維持する。精算額は確保額を超えない。
 - 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、同一実行内の画像なし再送や接続テストは件数に加えない。費用には全呼び出しを含める。移行の例外は `source='karakeep'` かつ実行回数 0 の最初の実行だけで、独立した総予算 **1 USD**（`MIGRATION_EXEMPT_BUDGET_USD=1`）を設ける。
 - タグ統合提案（`purpose='tag_suggest'`）は既存の費用予約・精算・費用上限・全体停止に従い、自動再試行なし（1 回のみ）。1 日の処理件数には加えない（日次上限 0 のときは 409 `daily_limit_reached`）。全体で 60 秒に 1 回のクールダウン（`settings.tag_suggested_at`）を適用し、タグが 500 件を超える場合は呼び出さない。

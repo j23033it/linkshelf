@@ -216,31 +216,25 @@ public struct LinkshelfAPIClient: Sendable {
                            body: JSONEncoder().encode(request))
     }
 
-    public func saveAIKey(token: String, slot: AIServiceSlot, key: String) async throws -> String {
+    public func saveAIKey(token: String, key: String) async throws -> String {
         let data = try await send(path: "/api/settings/ai/key", method: "PUT",
-                                  queryItems: [.init(name: "slot", value: slot.rawValue)], token: token,
+                                  token: token,
                                   body: JSONEncoder().encode(["key": key]))
         let result = try decode(AIKeySaveResponse.self, from: data)
         guard result.ok, result.last4.count == 4 else { throw LinkshelfAPIError.invalidResponse }
         return result.last4
     }
 
-    public func deleteAIKey(token: String, slot: AIServiceSlot) async throws {
+    public func deleteAIKey(token: String) async throws {
         _ = try await send(path: "/api/settings/ai/key", method: "DELETE",
-                           queryItems: [.init(name: "slot", value: slot.rawValue)], token: token)
+                           token: token)
     }
 
-    public func testAIConnection(token: String, slot: AIServiceSlot) async throws -> AITestResult {
+    public func testAIConnection(token: String) async throws -> AITestResult {
         let data = try await send(path: "/api/settings/ai/test", method: "POST",
-                                  queryItems: [.init(name: "slot", value: slot.rawValue)], token: token,
+                                  token: token,
                                   acceptTestDiagnostics: true)
         return try decode(AITestResult.self, from: data)
-    }
-
-    public func updateAIModelPrice(token: String, provider: AIProvider, model: String, price: AIModelPrice) async throws {
-        let body = AIPriceOverride(provider: provider, model: model, price: price)
-        _ = try await send(path: "/api/settings/ai/prices", method: "PUT", token: token,
-                           body: JSONEncoder().encode(body))
     }
 
     public func logoutAll(token: String) async throws {
@@ -283,7 +277,7 @@ public struct LinkshelfAPIClient: Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 15
+        request.timeoutInterval = acceptTestDiagnostics ? 30 : 15
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

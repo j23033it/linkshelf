@@ -450,75 +450,44 @@ final class SessionStore {
         if let count = usage.failedItems { failedItemsCount = count }
     }
 
-    func savePrimaryServiceAndKey(provider: AIProvider, model: String, apiKey: String) async throws {
-        try await saveService(.primary, provider: provider, model: model, apiKey: apiKey)
+    func updateThinkingLevel(_ level: AIThinkingLevel) async throws {
+        guard aiSettings?.aiThinkingLevel != level else { return }
+        if !isDemoMode {
+            try await authenticated { try await $0.updateAISettings(token: $1, request: .init(aiThinkingLevel: level)) }
+        }
+        aiSettings?.aiThinkingLevel = level
     }
 
-    func saveFallbackSettings(provider: AIProvider?, model: String, apiKey: String) async throws {
-        try await saveService(.fallback, provider: provider, model: model, apiKey: apiKey)
-    }
-
-    private func saveService(_ slot: AIServiceSlot, provider: AIProvider?, model: String, apiKey: String) async throws {
-        guard var settings = aiSettings else { throw LinkshelfAPIError.invalidResponse }
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard key.isEmpty || (provider != nil && (8...4096).contains(key.utf8.count)
-            && key.utf8.allSatisfy({ (33...126).contains($0) })) else {
+    func saveAIKey(_ rawKey: String) async throws {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (8...4096).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw LinkshelfAPIError.serverError(status: 400, code: "invalid_api_key")
         }
-        guard provider == nil || model.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}\z"#,
-                                              options: .regularExpression) != nil else {
-            throw LinkshelfAPIError.serverError(status: 400, code: "invalid_ai_settings")
-        }
-        let primary = slot == .primary
-        let oldProvider = primary ? settings.aiProvider : settings.aiFallbackProvider
-        let oldModel = primary ? settings.aiModel : settings.aiFallbackModel
-        let changed = provider != oldProvider || (provider != nil && model != oldModel)
+        let suffix: String
         if isDemoMode {
-            let suffix = key.isEmpty ? nil : String(key.suffix(4))
-            if primary {
-                settings.aiProvider = provider
-                settings.aiModel = model
-                settings.aiApiKeyLast4 = suffix ?? (provider == oldProvider ? settings.aiApiKeyLast4 : nil)
-            } else {
-                settings.aiFallbackProvider = provider
-                if provider != nil { settings.aiFallbackModel = model }
-                settings.aiFallbackApiKeyLast4 = suffix ?? (provider == oldProvider ? settings.aiFallbackApiKeyLast4 : nil)
-            }
-            aiSettings = settings
-            return
+            suffix = String(key.suffix(4))
+        } else {
+            suffix = try await authenticated { try await $0.saveAIKey(token: $1, key: key) }
         }
-        let request = primary ? AISettingsUpdateRequest(aiProvider: provider, aiModel: model)
-            : AISettingsUpdateRequest(aiFallbackProvider: .some(provider), aiFallbackModel: provider == nil ? nil : model)
-        do {
-            try await authenticated { client, token in
-                if changed { try await client.updateAISettings(token: token, request: request) }
-                if !key.isEmpty { _ = try await client.saveAIKey(token: token, slot: slot, key: key) }
-            }
-        } catch {
-            if isSignedIn { try? await loadAISettings() }
-            throw error
-        }
-        try await loadAISettings()
+        aiSettings?.aiApiKeyLast4 = suffix
+        lastAITest = nil
     }
 
-    func deleteAIKey(slot: AIServiceSlot) async throws {
-        if isDemoMode {
-            if slot == .primary { aiSettings?.aiApiKeyLast4 = nil }
-            else { aiSettings?.aiFallbackApiKeyLast4 = nil }
-            return
-        }
-        try await authenticated { try await $0.deleteAIKey(token: $1, slot: slot) }
-        try await loadAISettings()
+    func deleteAIKey() async throws {
+        if !isDemoMode { try await authenticated { try await $0.deleteAIKey(token: $1) } }
+        aiSettings?.aiApiKeyLast4 = nil
+        lastAITest = nil
     }
 
-    func testAIConnection(slot: AIServiceSlot) async throws -> AITestResult {
-        let suffix = slot == .primary ? aiSettings?.aiApiKeyLast4 : aiSettings?.aiFallbackApiKeyLast4
+    func testAIConnection() async throws -> AITestResult {
+        let suffix = aiSettings?.aiApiKeyLast4
         guard suffix != nil else { throw LinkshelfAPIError.serverError(status: 409, code: "ai_not_configured") }
+        lastAITest = nil
         let result: AITestResult
         if isDemoMode {
             result = .init(ok: true, reason: "demo", httpStatus: 200, durationMs: 124)
         } else {
-            result = try await authenticated { try await $0.testAIConnection(token: $1, slot: slot) }
+            result = try await authenticated { try await $0.testAIConnection(token: $1) }
             guard isSignedIn else { throw LinkshelfAPIError.unauthorized }
             try? await loadAISettings()
         }
@@ -526,41 +495,10 @@ final class SessionStore {
         return result
     }
 
-    func updateLimits(daily: Int, hour: Double, day: Double) async throws {
-        guard (0...1_000_000).contains(daily), [hour, day].allSatisfy({ $0.isFinite && (0...1_000_000).contains($0) }) else {
-            throw LinkshelfAPIError.serverError(status: 400, code: "invalid_ai_settings")
-        }
-        if isDemoMode {
-            aiSettings?.dailyLimit = daily
-            aiSettings?.costLimit1h = hour
-            aiSettings?.costLimit24h = day
-            usageStatus?.dailyLimit = daily
-            let reached = (usageStatus?.today ?? 0) >= daily
-            usageStatus?.dailyLimitReached = reached
-            return
-        }
-        let request = AISettingsUpdateRequest(dailyLimit: daily, costLimit1h: hour, costLimit24h: day)
-        try await authenticated { try await $0.updateAISettings(token: $1, request: request) }
-        try await loadAISettings()
-    }
-
-    func updateModelPrice(provider: AIProvider, model: String, price: AIModelPrice) async throws {
-        guard price.isValid else { throw LinkshelfAPIError.serverError(status: 400, code: "invalid_model_price") }
-        if isDemoMode {
-            aiSettings?.priceOverrides.removeAll { $0.provider == provider && $0.model == model }
-            aiSettings?.priceOverrides.append(.init(provider: provider, model: model, price: price))
-            return
-        }
-        try await authenticated { try await $0.updateAIModelPrice(token: $1, provider: provider, model: model, price: price) }
-        try await loadAISettings()
-    }
-
     func resumeAI() async throws {
         if isDemoMode {
             usageStatus?.aiPaused = false
             usageStatus?.pauseReason = nil
-            aiSettings?.aiPaused = false
-            aiSettings?.pauseReason = nil
             return
         }
         let status = try await authenticated { try await $0.resumeAI(token: $1) }

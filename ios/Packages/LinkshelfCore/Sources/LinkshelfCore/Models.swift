@@ -485,11 +485,11 @@ public enum ErrorStrings {
         case "not_found": return "アイテムまたはリストが見つかりませんでした。"
         case "invalid_url": return "URL の形式が正しくありません。http または https で始まる URL を入力してください。"
         case "ai_busy": return "現在要約中です。完了してから再度お試しください。"
-        case "invalid_ai_settings": return "AI 設定の入力内容に誤りがあります。サービス・モデル・上限の値を確認してください。"
-        case "invalid_model_price": return "単価の入力内容に誤りがあります。モデル名と単価を確認してください。"
+        case "invalid_ai_settings": return "AI 設定の入力内容に誤りがあります。要約モードを確認してください。"
+        case "invalid_model_price": return "単価の入力内容に誤りがあります。サーバーの単価設定を確認してください。"
         case "invalid_api_key": return "API キーの形式が正しくありません。入力内容を確認してください。"
-        case "ai_not_configured": return "AI の設定が完了していません。設定画面でサービスと API キーを登録してください。"
-        case "unknown_model_price": return "モデルの単価が設定されていません。設定画面で単価を登録してください。"
+        case "ai_not_configured": return "AI の設定が完了していません。設定画面でGemini API キーを登録してください。"
+        case "unknown_model_price": return "モデルの単価が設定されていません。サーバーの単価設定を確認してください。"
         case "ai_admission_deferred": return "AI 処理を受け付けられませんでした。費用の上限や停止状態を確認してください。"
         case "ai_item_call_limit": return "このアイテムの AI 呼び出し回数が上限に達しました。再開するには手動で再要約してください。"
         case "gateway_429": return "AI サービスが混み合っているか、利用制限に達しました。しばらく待ってからお試しください。"
@@ -497,7 +497,7 @@ public enum ErrorStrings {
         case "ai_http_401": return "AI サービスの認証に失敗しました。API キーを確認してください。"
         case "ai_http_402": return "AI サービスの残高や支払い設定を確認してください。"
         case "ai_http_403": return "AI サービスの利用が許可されていません。API キーの権限を確認してください。"
-        case "ai_payment_required": return "予備の engy が支払いエラーを返したため、AI 処理を停止しました。残高を確認してから再開してください。"
+        case "ai_payment_required": return "Gemini が支払いエラーを返したため、AI 処理を停止しました。残高を確認してから再開してください。"
         case "cost_limit": return "費用の上限に達したため、AI 処理を停止しました。設定画面で使用量を確認してください。"
         case "usage_unrecognized": return "使用量を確認できなかったため、安全のため AI 処理を停止しました。設定画面を確認してください。"
         case "api_key_unavailable": return "API キーを読み出せませんでした。設定画面でキーを再保存してください。"
@@ -676,50 +676,13 @@ public struct TagApplyResponse: Codable, Equatable, Sendable {
 }
 
 
-public enum AIProvider: String, Codable, CaseIterable, Sendable, Equatable {
-    case google, openai, deepseek, engy
+public enum AIThinkingLevel: String, Codable, CaseIterable, Sendable {
+    case low, medium
 
-    public var isRecommended: Bool { self == .google }
-
-    public var displayName: String {
-        switch self {
-        case .google: "Google Gemini"
-        case .openai: "OpenAI"
-        case .deepseek: "DeepSeek"
-        case .engy: "engy"
-        }
+    public var displayName: String { self == .low ? "標準" : "じっくり" }
+    public var explanation: String {
+        self == .low ? "普段使いにおすすめの高速な要約です。" : "時間と費用をかけて、じっくり考えて要約します。"
     }
-
-    public var tagline: String {
-        switch self {
-        case .google: "無料枠あり・おすすめ"
-        case .openai: "高精度な要約"
-        case .deepseek: "低コスト"
-        case .engy: "DeepSeek 予備向け"
-        }
-    }
-
-    public var defaultModel: String {
-        switch self {
-        case .google: "gemini-3.1-flash-lite"
-        case .openai: "gpt-6-luna"
-        case .deepseek: "deepseek-flash"
-        case .engy: "deepseek-v4.1-flash-1017"
-        }
-    }
-
-    public var keyGuideURL: URL {
-        switch self {
-        case .google: URL(string: "https://aistudio.google.com/apikey")!
-        case .openai: URL(string: "https://platform.openai.com/api-keys")!
-        case .deepseek: URL(string: "https://platform.deepseek.com/api_keys")!
-        case .engy: URL(string: "https://engy.ai/dashboard")!
-        }
-    }
-}
-
-public enum AIServiceSlot: String, Codable, Sendable, Equatable {
-    case primary, fallback
 }
 
 public struct AIWindowUsage: Codable, Equatable, Sendable {
@@ -730,7 +693,6 @@ public struct AIWindowUsage: Codable, Equatable, Sendable {
     public var cachedInputTokens: Int
     public var cacheWriteTokens: Int
     public var unknownTokens: Int
-    public var fallbackOperations: Int
 
     public init(
         calls: Int,
@@ -739,8 +701,7 @@ public struct AIWindowUsage: Codable, Equatable, Sendable {
         outputTokens: Int,
         cachedInputTokens: Int,
         cacheWriteTokens: Int,
-        unknownTokens: Int,
-        fallbackOperations: Int
+        unknownTokens: Int
     ) {
         self.calls = calls
         self.estimatedCost = estimatedCost
@@ -749,7 +710,6 @@ public struct AIWindowUsage: Codable, Equatable, Sendable {
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteTokens = cacheWriteTokens
         self.unknownTokens = unknownTokens
-        self.fallbackOperations = fallbackOperations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -760,59 +720,6 @@ public struct AIWindowUsage: Codable, Equatable, Sendable {
         case cachedInputTokens = "cached_input_tokens"
         case cacheWriteTokens = "cache_write_tokens"
         case unknownTokens = "unknown_tokens"
-        case fallbackOperations = "fallback_operations"
-    }
-}
-
-public struct GoogleRateLimits: Codable, Equatable, Sendable {
-    public var rpm: Int
-    public var tpm: Int
-    public var rpd: Int
-
-    public init(
-        rpm: Int,
-        tpm: Int,
-        rpd: Int
-    ) {
-        self.rpm = rpm
-        self.tpm = tpm
-        self.rpd = rpd
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case rpm
-        case tpm
-        case rpd
-    }
-}
-
-public struct GoogleRateEntry: Codable, Equatable, Sendable {
-    public var model: String
-    public var minuteRequests: Int
-    public var minuteInputTokens: Int
-    public var dayRequests: Int
-    public var limits: GoogleRateLimits?
-
-    public init(
-        model: String,
-        minuteRequests: Int,
-        minuteInputTokens: Int,
-        dayRequests: Int,
-        limits: GoogleRateLimits? = nil
-    ) {
-        self.model = model
-        self.minuteRequests = minuteRequests
-        self.minuteInputTokens = minuteInputTokens
-        self.dayRequests = dayRequests
-        self.limits = limits
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case model
-        case minuteRequests = "minute_requests"
-        case minuteInputTokens = "minute_input_tokens"
-        case dayRequests = "day_requests"
-        case limits
     }
 }
 
@@ -826,7 +733,6 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
     public var hour: AIWindowUsage?
     public var day: AIWindowUsage?
     public var unknownUsagePaths: [String]
-    public var googleRate: [GoogleRateEntry]
 
     public init(
         aiPaused: Bool,
@@ -837,8 +743,7 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         failedItems: Int? = nil,
         hour: AIWindowUsage? = nil,
         day: AIWindowUsage? = nil,
-        unknownUsagePaths: [String] = [],
-        googleRate: [GoogleRateEntry] = []
+        unknownUsagePaths: [String] = []
     ) {
         self.aiPaused = aiPaused
         self.dailyLimitReached = dailyLimitReached
@@ -849,7 +754,6 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         self.hour = hour
         self.day = day
         self.unknownUsagePaths = unknownUsagePaths
-        self.googleRate = googleRate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -862,7 +766,6 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         case hour
         case day
         case unknownUsagePaths = "unknown_usage_paths"
-        case googleRate = "google_rate"
     }
 
     public init(from decoder: Decoder) throws {
@@ -877,221 +780,43 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         hour = try? box.decode(AIWindowUsage.self, forKey: .hour)
         day = try? box.decode(AIWindowUsage.self, forKey: .day)
         unknownUsagePaths = try box.decodeIfPresent([String].self, forKey: .unknownUsagePaths) ?? []
-        googleRate = try box.decodeIfPresent([GoogleRateEntry].self, forKey: .googleRate) ?? []
-    }
-}
-
-public struct AIModelPrice: Codable, Equatable, Sendable {
-    public var inputPerMtok: Double
-    public var cachedInputPerMtok: Double
-    public var cacheWritePerMtok: Double
-    public var outputPerMtok: Double
-    public var accounting: String?
-
-    public init(
-        inputPerMtok: Double,
-        cachedInputPerMtok: Double,
-        cacheWritePerMtok: Double,
-        outputPerMtok: Double,
-        accounting: String? = nil
-    ) {
-        self.inputPerMtok = inputPerMtok
-        self.cachedInputPerMtok = cachedInputPerMtok
-        self.cacheWritePerMtok = cacheWritePerMtok
-        self.outputPerMtok = outputPerMtok
-        self.accounting = accounting
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case inputPerMtok = "input_per_mtok"
-        case cachedInputPerMtok = "cached_input_per_mtok"
-        case cacheWritePerMtok = "cache_write_per_mtok"
-        case outputPerMtok = "output_per_mtok"
-        case accounting
-    }
-
-    public var isValid: Bool {
-        [inputPerMtok, cacheWritePerMtok, outputPerMtok].allSatisfy {
-            $0.isFinite && (0.001...1_000_000).contains($0)
-        } && cachedInputPerMtok.isFinite && cachedInputPerMtok >= 0 && cachedInputPerMtok <= inputPerMtok
-    }
-}
-
-public struct AIPriceOverride: Codable, Equatable, Sendable {
-    public var provider: AIProvider
-    public var model: String
-    public var inputPerMtok: Double
-    public var cachedInputPerMtok: Double
-    public var cacheWritePerMtok: Double
-    public var outputPerMtok: Double
-
-    public init(
-        provider: AIProvider,
-        model: String,
-        inputPerMtok: Double,
-        cachedInputPerMtok: Double,
-        cacheWritePerMtok: Double,
-        outputPerMtok: Double
-    ) {
-        self.provider = provider
-        self.model = model
-        self.inputPerMtok = inputPerMtok
-        self.cachedInputPerMtok = cachedInputPerMtok
-        self.cacheWritePerMtok = cacheWritePerMtok
-        self.outputPerMtok = outputPerMtok
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case provider
-        case model
-        case inputPerMtok = "input_per_mtok"
-        case cachedInputPerMtok = "cached_input_per_mtok"
-        case cacheWritePerMtok = "cache_write_per_mtok"
-        case outputPerMtok = "output_per_mtok"
-    }
-
-    public init(provider: AIProvider, model: String, price: AIModelPrice) {
-        self.init(provider: provider, model: model, inputPerMtok: price.inputPerMtok,
-                  cachedInputPerMtok: price.cachedInputPerMtok, cacheWritePerMtok: price.cacheWritePerMtok,
-                  outputPerMtok: price.outputPerMtok)
-    }
-
-    public var price: AIModelPrice {
-        .init(inputPerMtok: inputPerMtok, cachedInputPerMtok: cachedInputPerMtok,
-              cacheWritePerMtok: cacheWritePerMtok, outputPerMtok: outputPerMtok)
     }
 }
 
 public struct AISettingsResponse: Codable, Equatable, Sendable {
-    public var aiProvider: AIProvider?
-    public var aiModel: String?
+    public var aiThinkingLevel: AIThinkingLevel
     public var aiApiKeyLast4: String?
-    public var aiFallbackProvider: AIProvider?
-    public var aiFallbackModel: String?
-    public var aiFallbackApiKeyLast4: String?
-    public var aiPrimaryCooldownUntil: Int64?
-    public var dailyLimit: Int
-    public var costLimit1h: Double
-    public var costLimit24h: Double
-    public var aiPaused: Bool
-    public var pauseReason: String?
-    public var builtinPrices: [String:[String:AIModelPrice]]
-    public var priceOverrides: [AIPriceOverride]
-
-    public init(
-        aiProvider: AIProvider? = nil,
-        aiModel: String? = nil,
-        aiApiKeyLast4: String? = nil,
-        aiFallbackProvider: AIProvider? = nil,
-        aiFallbackModel: String? = nil,
-        aiFallbackApiKeyLast4: String? = nil,
-        aiPrimaryCooldownUntil: Int64? = nil,
-        dailyLimit: Int,
-        costLimit1h: Double,
-        costLimit24h: Double,
-        aiPaused: Bool,
-        pauseReason: String? = nil,
-        builtinPrices: [String:[String:AIModelPrice]],
-        priceOverrides: [AIPriceOverride] = []
-    ) {
-        self.aiProvider = aiProvider
-        self.aiModel = aiModel
-        self.aiApiKeyLast4 = aiApiKeyLast4
-        self.aiFallbackProvider = aiFallbackProvider
-        self.aiFallbackModel = aiFallbackModel
-        self.aiFallbackApiKeyLast4 = aiFallbackApiKeyLast4
-        self.aiPrimaryCooldownUntil = aiPrimaryCooldownUntil
-        self.dailyLimit = dailyLimit
-        self.costLimit1h = costLimit1h
-        self.costLimit24h = costLimit24h
-        self.aiPaused = aiPaused
-        self.pauseReason = pauseReason
-        self.builtinPrices = builtinPrices
-        self.priceOverrides = priceOverrides
-    }
+    public let costLimit1h: Double
+    public let costLimit24h: Double
 
     private enum CodingKeys: String, CodingKey {
-        case aiProvider = "ai_provider"
-        case aiModel = "ai_model"
+        case aiThinkingLevel = "ai_thinking_level"
         case aiApiKeyLast4 = "ai_api_key_last4"
-        case aiFallbackProvider = "ai_fallback_provider"
-        case aiFallbackModel = "ai_fallback_model"
-        case aiFallbackApiKeyLast4 = "ai_fallback_api_key_last4"
-        case aiPrimaryCooldownUntil = "ai_primary_cooldown_until"
-        case dailyLimit = "daily_limit"
         case costLimit1h = "cost_limit_1h"
         case costLimit24h = "cost_limit_24h"
-        case aiPaused = "ai_paused"
-        case pauseReason = "pause_reason"
-        case builtinPrices = "builtin_prices"
-        case priceOverrides = "price_overrides"
     }
 
-    public func price(provider: AIProvider, model: String) -> AIModelPrice? {
-        if let override = priceOverrides.first(where: { $0.provider == provider && $0.model == model }) {
-            return override.price
-        }
-        if provider == .google {
-            return .init(inputPerMtok: 0, cachedInputPerMtok: 0, cacheWritePerMtok: 0,
-                         outputPerMtok: 0, accounting: "google_free_tier")
-        }
-        return builtinPrices[provider.rawValue]?[model]
+    public init(aiThinkingLevel: AIThinkingLevel, aiApiKeyLast4: String?, costLimit1h: Double, costLimit24h: Double) {
+        self.aiThinkingLevel = aiThinkingLevel
+        self.aiApiKeyLast4 = aiApiKeyLast4
+        self.costLimit1h = costLimit1h
+        self.costLimit24h = costLimit24h
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        aiThinkingLevel = try box.decodeIfPresent(AIThinkingLevel.self, forKey: .aiThinkingLevel) ?? .low
+        aiApiKeyLast4 = try box.decodeIfPresent(String.self, forKey: .aiApiKeyLast4)
+        costLimit1h = try box.decode(Double.self, forKey: .costLimit1h)
+        costLimit24h = try box.decode(Double.self, forKey: .costLimit24h)
     }
 }
 
 public struct AISettingsUpdateRequest: Encodable, Equatable, Sendable {
-    public var aiProvider: AIProvider?
-    public var aiModel: String?
-    // nil omits the field, .some(nil) explicitly disables fallback.
-    public var aiFallbackProvider: AIProvider??
-    public var aiFallbackModel: String?
-    public var dailyLimit: Int?
-    public var costLimit1h: Double?
-    public var costLimit24h: Double?
-
-    public init(
-        aiProvider: AIProvider? = nil,
-        aiModel: String? = nil,
-        aiFallbackProvider: AIProvider?? = nil,
-        aiFallbackModel: String? = nil,
-        dailyLimit: Int? = nil,
-        costLimit1h: Double? = nil,
-        costLimit24h: Double? = nil
-    ) {
-        self.aiProvider = aiProvider
-        self.aiModel = aiModel
-        self.aiFallbackProvider = aiFallbackProvider
-        self.aiFallbackModel = aiFallbackModel
-        self.dailyLimit = dailyLimit
-        self.costLimit1h = costLimit1h
-        self.costLimit24h = costLimit24h
-    }
-
+    public let aiThinkingLevel: AIThinkingLevel
+    public init(aiThinkingLevel: AIThinkingLevel) { self.aiThinkingLevel = aiThinkingLevel }
     private enum CodingKeys: String, CodingKey {
-        case aiProvider = "ai_provider"
-        case aiModel = "ai_model"
-        case aiFallbackProvider = "ai_fallback_provider"
-        case aiFallbackModel = "ai_fallback_model"
-        case dailyLimit = "daily_limit"
-        case costLimit1h = "cost_limit_1h"
-        case costLimit24h = "cost_limit_24h"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(aiProvider, forKey: .aiProvider)
-        try container.encodeIfPresent(aiModel, forKey: .aiModel)
-        if let fallback = aiFallbackProvider {
-            if let value = fallback {
-                try container.encode(value, forKey: .aiFallbackProvider)
-            } else {
-                try container.encodeNil(forKey: .aiFallbackProvider)
-            }
-        }
-        try container.encodeIfPresent(aiFallbackModel, forKey: .aiFallbackModel)
-        try container.encodeIfPresent(dailyLimit, forKey: .dailyLimit)
-        try container.encodeIfPresent(costLimit1h, forKey: .costLimit1h)
-        try container.encodeIfPresent(costLimit24h, forKey: .costLimit24h)
+        case aiThinkingLevel = "ai_thinking_level"
     }
 }
 

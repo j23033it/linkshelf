@@ -59,14 +59,14 @@ export function Settings({ refresh }: { refresh: () => Promise<void> }) {
   async function load() { const [keys, tokens] = await Promise.all([api<Passkey[]>('/api/passkeys'), api<Token[]>('/api/tokens')]); setKeys(keys); setTokens(tokens); setLoaded(true); }
   useEffect(() => { void action.run(load); }, []);
   return <section class="settings-page page"><h1>{s.settings}</h1><AiSettings request={api} />
-    <h2 class="group-title">{s.tokens}</h2><section class="group"><ul class="plain-list">{(['ios', 'extension', 'mcp'] as const).map(purpose => {
+    <h2 class="group-title">{s.tokens}</h2><section class="group" aria-label={s.tokens}><ul class="plain-list">{(['ios', 'extension', 'mcp'] as const).map(purpose => {
       const exists = tokens.some(token => token.purpose === purpose);
-      return <li class="settings-row" key={purpose}><div>{s[purpose]}<small>{exists ? s.issued : s.notIssued}</small></div><button class="text-button" disabled={action.busy || !loaded} onClick={() => { if (!exists || confirm(s.confirmReissue)) void action.run(async () => { setIssued(null); setIssued(await api('/api/tokens/' + purpose, 'POST')); await load(); }); }}>{exists ? s.reissue : s.issue}</button></li>;
+      return <li class="settings-row" key={purpose}><div>{s[purpose]}<small>{exists ? s.issued : s.notIssued}</small></div><button class="text-button" aria-label={s[purpose] + " " + (exists ? s.reissue : s.issue)} disabled={action.busy || !loaded} onClick={() => { if (!exists || confirm(s.confirmReissue)) void action.run(async () => { setIssued(null); setIssued(await api('/api/tokens/' + purpose, 'POST')); await load(); }); }}>{exists ? s.reissue : s.issue}</button></li>;
     })}</ul>
       {issued && <div class="token-result"><p>{s.tokenOnce}</p><label for="issued-token">{s.tokenValue}</label><textarea id="issued-token" readOnly spellcheck={false} value={issued.token} /><button onClick={() => setIssued(null)}>{s.closeToken}</button></div>}
       <div class="guide-links"><a href="/guides/ios.html" target="_blank" rel="noopener noreferrer">{s.iosGuide} ↗</a><a href="/guides/mcp.html" target="_blank" rel="noopener noreferrer">{s.mcpGuide} ↗</a><p class="muted">{s.guidesPending}</p></div>
     </section>
-    <h2 class="group-title">{s.passkeys}</h2><section class="group"><ul class="plain-list">{keys.map(key => <li class="settings-row" key={key.id}><div>{key.name}<small>{s.lastUsed}: {key.last_used_at ? date(key.last_used_at, true) : s.never}</small></div><button class="text-button danger" disabled={action.busy || keys.length <= 1} onClick={() => { if (confirm(s.confirmRemove)) void action.run(async () => { await api('/api/passkeys/' + key.id, 'DELETE'); await load(); }); }}>{s.remove}</button></li>)}</ul>
+    <h2 class="group-title">{s.passkeys}</h2><section class="group" aria-label={s.passkeys}><ul class="plain-list">{keys.map(key => <li class="settings-row" key={key.id}><div>{key.name}<small>{s.lastUsed}: {key.last_used_at ? date(key.last_used_at, true) : s.never}</small></div><button class="text-button danger" aria-label={key.name + " " + s.remove} disabled={action.busy || keys.length <= 1} onClick={() => { if (confirm(s.confirmRemove)) void action.run(async () => { await api('/api/passkeys/' + key.id, 'DELETE'); await load(); }); }}>{s.remove}</button></li>)}</ul>
       {keys.length === 1 && <p class="muted">{s.lastKey}</p>}
       <details><summary>{s.addPasskey}</summary><form onSubmit={event => { event.preventDefault(); void action.run(async () => {
         const options = await api<PublicKeyCredentialCreationOptionsJSON>('/api/passkeys/options', 'POST', {}); const response = await startRegistration({ optionsJSON: options });
@@ -74,7 +74,7 @@ export function Settings({ refresh }: { refresh: () => Promise<void> }) {
       }); }}><label for="passkey-name">{s.passkeyName}</label><input id="passkey-name" value={name} maxLength={100} disabled={action.busy} onInput={e => setName(e.currentTarget.value)} /><button disabled={action.busy || !browserSupportsWebAuthn()}>{s.addPasskey}</button></form></details>
       <button class="text-button danger" disabled={action.busy} onClick={() => { if (confirm(s.confirmLogoutAll)) void action.run(async () => { await api('/api/auth/logout-all', 'POST'); await refresh(); }); }}>{s.logoutAll}</button>
     </section>
-    <h2 class="group-title">{s.export}</h2><section class="group"><button class="settings-row export-link" disabled={action.busy} onClick={() => void action.run(() => downloadExport(api))}>{action.busy ? s.working : s.exportJson} ↗</button><p class="muted">{s.exportHint}</p></section>
+    <h2 class="group-title">{s.export}</h2><section class="group" aria-label={s.export}><button class="settings-row export-link" disabled={action.busy} onClick={() => void action.run(() => downloadExport(api))}>{action.busy ? s.working : s.exportJson} ↗</button><p class="muted">{s.exportHint}</p></section>
     <ErrorMessage error={action.error} />{!loaded && <button disabled={action.busy} onClick={() => void action.run(load)}>{action.busy ? s.loading : s.retry}</button>}
   </section>;
 }

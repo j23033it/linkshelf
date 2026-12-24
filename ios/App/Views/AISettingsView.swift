@@ -5,7 +5,7 @@ import UIKit
 
 extension SessionStore {
     var aiStatusLabel: String {
-        if usageStatus?.aiPaused ?? aiSettings?.aiPaused ?? false { return "一時停止中" }
+        if usageStatus?.aiPaused ?? false { return "一時停止中" }
         if aiSettings?.aiApiKeyLast4 == nil { return "API キー未設定" }
         if usageStatus?.dailyLimitReached == true { return "本日の上限に到達" }
         return "稼働中"
@@ -15,7 +15,11 @@ extension SessionStore {
 @MainActor
 struct AISettingsView: View {
     @Bindable var session: SessionStore
-    @State private var selection: AIProvider?
+    @State private var key = ""
+    @State private var confirmDelete = false
+    @State private var confirmTest = false
+    @State private var keyFeedback = AIFeedback()
+    @State private var modeFeedback = AIFeedback()
     @State private var confirmResume = false
     @State private var loadFailed = false
     @State private var feedback = AIFeedback()
@@ -23,14 +27,12 @@ struct AISettingsView: View {
     var body: some View {
         Form {
             if let settings = session.aiSettings {
-                let provider = selection ?? settings.aiProvider ?? .google
-                let model = provider == settings.aiProvider ? settings.aiModel ?? provider.defaultModel : provider.defaultModel
                 Section {
                     let running = session.aiStatusLabel == "稼働中"
                     Label(session.aiStatusLabel, systemImage: running ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                         .font(.headline).foregroundStyle(running ? Color.green : .orange)
-                    if session.usageStatus?.aiPaused ?? settings.aiPaused {
-                        Text(ErrorStrings.japaneseAIError(session.usageStatus?.pauseReason ?? settings.pauseReason))
+                    if session.usageStatus?.aiPaused ?? false {
+                        Text(ErrorStrings.japaneseAIError(session.usageStatus?.pauseReason ?? "ai_paused"))
                         Button("再開する") { confirmResume = true }
                             .confirmationDialog("待機中の処理を再開すると API 料金が発生する場合があります。", isPresented: $confirmResume, titleVisibility: .visible) {
                                 Button("再開する") {
@@ -44,37 +46,48 @@ struct AISettingsView: View {
                     feedback.banner
                     if let usage = session.usageStatus { meters(settings, usage) }
                 }
-                Section("優先するサービス") {
-                    ForEach(AIProvider.allCases, id: \.self) { option in
-                        Button {
-                            selection = option
-                            HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: option.symbol).font(.title2).frame(width: 30)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(option.displayName).font(.headline).foregroundStyle(.primary)
-                                    Text(option.tagline).font(.caption)
-                                        .foregroundStyle(option.isRecommended ? Color.green : .secondary)
-                                }
-                                Spacer()
-                                Image(systemName: provider == option ? "checkmark.circle.fill" : "circle")
+                Section("要約モード") {
+                    Picker("要約モード", selection: Binding(
+                        get: { settings.aiThinkingLevel },
+                        set: { level in
+                            modeFeedback.run(session) {
+                                try await session.updateThinkingLevel(level)
+                                return "「\(level.displayName)」に変更しました。"
                             }
-                            .padding(12)
-                            .background(Color.accentColor.opacity(provider == option ? 0.1 : 0.025),
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(provider == option ? Color.accentColor : .clear))
                         }
-                        .listRowSeparator(.hidden)
-                        .accessibilityAddTraits(provider == option ? .isSelected : [])
+                    )) {
+                        ForEach(AIThinkingLevel.allCases, id: \.self) { level in
+                            Text(level.displayName).tag(level)
+                        }
+                    }.pickerStyle(.segmented)
+                    Text(settings.aiThinkingLevel.explanation).font(.footnote).foregroundStyle(.secondary)
+                    modeFeedback.banner
+                }
+                keySection(settings.aiApiKeyLast4)
+                Section("詳細") {
+                    if let usage = session.usageStatus {
+                        DisclosureGroup("トークン内訳") {
+                            if let hour = usage.hour { tokens("直近 1 時間", hour) }
+                            if let day = usage.day { tokens("直近 24 時間", day) }
+                        }
+                        if !usage.unknownUsagePaths.isEmpty {
+                            DisclosureGroup("未確認の使用量項目") {
+                                Text(usage.unknownUsagePaths.joined(separator: "\n"))
+                            }
+                        }
                     }
-                }
-                AIKeySection(session: session, settings: settings, slot: .primary, provider: provider, model: model)
-                    .id(provider)
-                NavigationLink("詳細設定（予備サービス・モデル・上限・診断）") {
-                    AIAdvancedSettingsView(session: session, settings: settings)
-                }
-                .disabled(settings.aiProvider != nil && provider != settings.aiProvider)
+                    if let test = session.lastAITest {
+                        DisclosureGroup("最後の接続診断") {
+                            LabeledContent("結果", value: test.ok ? "成功" : "失敗")
+                            LabeledContent("理由", value: test.reason)
+                            LabeledContent("HTTP", value: test.httpStatus.map { String($0) } ?? "応答なし")
+                            LabeledContent("所要時間", value: "\(test.durationMs) ms")
+                            if !test.unknownUsagePaths.isEmpty {
+                                Text("未確認の使用量項目\n" + test.unknownUsagePaths.joined(separator: "\n"))
+                            }
+                        }
+                    }
+                }.font(.subheadline)
             } else if !loadFailed {
                 ProgressView()
             }
@@ -95,39 +108,90 @@ struct AISettingsView: View {
     }
 
     @ViewBuilder private func meters(_ settings: AISettingsResponse, _ usage: AIUsageStatus) -> some View {
-        meter("今日の処理件数", usage.today, usage.dailyLimit)
-        if settings.aiProvider == .google, let model = settings.aiModel,
-           settings.price(provider: .google, model: model)?.accounting == "google_free_tier" {
-            if let rate = usage.googleRate.first(where: { $0.model == model }) {
-                meter("1分間の利用枠", rate.minuteRequests, rate.limits?.rpm)
-                meter("今日の利用回数", rate.dayRequests, rate.limits?.rpd)
-            } else {
-                Text("無料枠の使用量を取得できません。").font(.caption)
+        costMeter("直近 1 時間", usage.hour, settings.costLimit1h)
+        costMeter("直近 24 時間", usage.day, settings.costLimit24h)
+        meter("今日の処理件数", Double(usage.today), Double(usage.dailyLimit), "\(usage.today) / \(usage.dailyLimit)")
+    }
+
+    @ViewBuilder private func costMeter(_ name: String, _ window: AIWindowUsage?, _ limit: Double) -> some View {
+        if let window {
+            meter(name + "の推定費用", window.estimatedCost, limit,
+                  String(format: "$%.4f / $%.2f", window.estimatedCost, limit))
+        } else {
+            LabeledContent(name, value: "費用を取得できません")
+        }
+    }
+
+    private func meter(_ name: String, _ value: Double, _ limit: Double, _ display: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(name, value: display)
+            ProgressView(value: limit > 0 ? min(value / limit, 1) : 1).accessibilityHidden(true)
+        }.font(.subheadline).monospacedDigit().accessibilityElement(children: .combine)
+    }
+
+    private func tokens(_ name: String, _ window: AIWindowUsage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(name) · \(window.calls) 回").bold()
+            LabeledContent("入力", value: "\(window.inputTokens)")
+            LabeledContent("うちキャッシュ入力", value: "\(window.cachedInputTokens)")
+            LabeledContent("うち書き込み", value: "\(window.cacheWriteTokens)")
+            LabeledContent("出力", value: "\(window.outputTokens)")
+            LabeledContent("未知の追加分", value: "\(window.unknownTokens)")
+        }.monospacedDigit()
+    }
+
+    private func keySection(_ suffix: String?) -> some View {
+        Section("Gemini API キー") {
+            LabeledContent("登録状況", value: suffix.map { "登録済み · ••••\($0)" } ?? "未登録")
+            HStack {
+                SecureField("API キーを入力", text: $key)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                PasteButton(payloadType: String.self) { values in
+                    key = values.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }.labelStyle(.iconOnly).accessibilityLabel("貼り付け")
             }
-        } else if let day = usage.day {
-            VStack {
-                LabeledContent("24時間の推定費用", value: String(format: "$%.4f / $%.2f", day.estimatedCost, settings.costLimit24h))
-                ProgressView(value: settings.costLimit24h > 0 ? min(day.estimatedCost / settings.costLimit24h, 1) : 1)
-            }.font(.subheadline)
+            Link("Google AI Studio でキーを取得", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                .font(.subheadline)
+            Button("キーを保存") {
+                keyFeedback.run(session) {
+                    defer { key = "" }
+                    try await session.saveAIKey(key)
+                    return "キーを保存しました。"
+                }
+            }.disabled(key.isEmpty)
+            if suffix != nil {
+                Button("登録済みキーを削除", role: .destructive) { confirmDelete = true }
+                    .disabled(!key.isEmpty)
+                    .confirmationDialog("登録済みのキーを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("削除", role: .destructive) {
+                            keyFeedback.run(session) {
+                                try await session.deleteAIKey()
+                                return "キーを削除しました。"
+                            }
+                        }
+                    }
+            }
+            Button("接続テスト") { confirmTest = true }
+                .disabled(suffix == nil || !key.isEmpty)
+                .confirmationDialog("保存済みのキーで接続しますか？", isPresented: $confirmTest, titleVisibility: .visible) {
+                    Button("接続テスト") {
+                        keyFeedback.run(session) {
+                            let result = try await session.testAIConnection()
+                            guard result.ok else { throw TestFailure(reason: result.error ?? result.reason) }
+                            return session.isDemoMode ? "デモの接続確認が完了しました。" : "接続できました。"
+                        }
+                    }
+                } message: {
+                    Text(session.isDemoMode ? "デモでは通信しません。" : "テスト回数を消費し、API の利用料金が発生します。")
+                }
+            if session.aiBusy { ProgressView("処理中…") }
+            keyFeedback.banner
         }
     }
 
-    private func meter(_ title: String, _ value: Int, _ limit: Int?) -> some View {
-        VStack {
-            LabeledContent(title, value: "\(value) / \(limit.map { String($0) } ?? "上限不明")")
-            if let limit { ProgressView(value: limit > 0 ? min(Double(value) / Double(limit), 1) : 1) }
-        }.font(.subheadline).monospacedDigit()
-    }
-}
-
-private extension AIProvider {
-    var symbol: String {
-        switch self {
-        case .google: "sparkles"
-        case .openai: "brain"
-        case .deepseek: "water.waves"
-        case .engy: "bolt.fill"
-        }
+    private struct TestFailure: LocalizedError {
+        let reason: String
+        var errorDescription: String? { "接続できませんでした。" + ErrorStrings.japaneseAIError(reason) }
     }
 }
 
@@ -159,90 +223,5 @@ final class AIFeedback {
                 HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
             }
         }
-    }
-}
-
-@MainActor
-struct AIKeySection: View {
-    @Bindable var session: SessionStore
-    let settings: AISettingsResponse
-    let slot: AIServiceSlot
-    let provider: AIProvider
-    let model: String
-    @State private var key = ""
-    @State private var confirmTest = false
-    @State private var confirmDelete = false
-    @State private var feedback = AIFeedback()
-
-    private var primary: Bool { slot == .primary }
-    private var switched: Bool { provider != (primary ? settings.aiProvider : settings.aiFallbackProvider) }
-    private var changed: Bool { switched || model != (primary ? settings.aiModel : settings.aiFallbackModel) }
-    private var suffix: String? { primary ? settings.aiApiKeyLast4 : settings.aiFallbackApiKeyLast4 }
-    private var free: Bool { provider == .google && settings.price(provider: provider, model: model)?.accounting == "google_free_tier" }
-
-    var body: some View {
-        Section(primary ? "API キー" : "予備の API キー") {
-            if let suffix, !switched {
-                Label("登録済み · 末尾 ••••\(suffix)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
-                Text("未登録").foregroundStyle(.secondary)
-                if suffix != nil { Text("サービスを変更して保存すると、変更前のキーは削除されます。").foregroundStyle(.orange) }
-            }
-            HStack {
-                SecureField("API キーを入力", text: $key)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-                Button("貼り付け") { if let text = UIPasteboard.general.string { key = text } }
-                    .buttonStyle(.borderless)
-            }
-            DisclosureGroup("API キーの取得方法") {
-                Text("管理画面にログインし、API キーを作成します。表示されたキーをコピーして上の欄に貼り付けてください。保存後は末尾4文字のみ表示します。")
-                Link("\(provider.displayName) の管理画面を開く", destination: provider.keyGuideURL)
-            }.font(.subheadline)
-            Button(key.isEmpty ? "サービス設定を保存" : "設定とキーを保存") {
-                feedback.run(session) {
-                    if primary {
-                        try await session.savePrimaryServiceAndKey(provider: provider, model: model, apiKey: key)
-                    } else {
-                        try await session.saveFallbackSettings(provider: provider, model: model, apiKey: key)
-                    }
-                    key = ""
-                    return "保存しました。"
-                }
-            }
-            .buttonStyle(.borderedProminent).disabled(!changed && key.isEmpty)
-            feedback.banner
-            Button("接続を確認") { confirmTest = true }
-                .disabled(changed || suffix == nil || !key.isEmpty)
-                .confirmationDialog("保存済みの \(provider.displayName) に接続しますか？", isPresented: $confirmTest, titleVisibility: .visible) {
-                    Button("接続を確認") {
-                        feedback.run(session) {
-                            let result = try await session.testAIConnection(slot: slot)
-                            guard result.ok else { throw TestFailure(reason: result.reason) }
-                            return session.isDemoMode ? "デモの接続確認が完了しました。" : "接続できました。"
-                        }
-                    }
-                } message: {
-                    Text(session.isDemoMode ? "デモでは通信しません。" : free
-                         ? "Google 無料枠として0円で計上します。テスト回数を消費します。"
-                         : "テスト回数を消費し、API の利用料金が発生する場合があります。")
-                }
-            if suffix != nil && !switched {
-                Button("登録済みキーを削除", role: .destructive) { confirmDelete = true }
-                    .disabled(changed || !key.isEmpty)
-                    .confirmationDialog("登録済みのキーを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                        Button("削除", role: .destructive) {
-                            feedback.run(session) {
-                                try await session.deleteAIKey(slot: slot)
-                                return "キーを削除しました。"
-                            }
-                        }
-                    }
-            }
-        }
-    }
-
-    private struct TestFailure: LocalizedError {
-        let reason: String
-        var errorDescription: String? { "接続できませんでした。" + ErrorStrings.japaneseAIError(reason) }
     }
 }
