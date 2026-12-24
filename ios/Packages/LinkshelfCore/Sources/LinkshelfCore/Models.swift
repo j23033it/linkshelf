@@ -528,6 +528,7 @@ public enum ErrorStrings {
         case "invalid_tag_suggestions": return "統合の指定に誤りがあります。候補を作り直してください。"
         case "daily_limit_reached": return "今日の処理件数が上限に達しました。続きは明日処理します。"
         case "ai_paused": return "AI 処理を停止しています。設定画面で使用量を確認してください。"
+        case "token_scope_forbidden": return "共有シート用のキーの種類が正しくありません。再度設定してください。"
         default: return "要約できませんでした。"
         }
     }
@@ -551,6 +552,40 @@ public struct SaveItemResponse: Codable, Equatable, Sendable {
         self.id = id
         self.duplicate = duplicate
         self.canonicalURL = canonicalURL
+    }
+}
+
+public struct APITokenSummary: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let purpose: String
+    public let createdAtMs: Int64
+    public let lastUsedAtMs: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case purpose
+        case createdAtMs = "created_at"
+        case lastUsedAtMs = "last_used_at"
+    }
+
+    public init(id: String, name: String, purpose: String, createdAtMs: Int64, lastUsedAtMs: Int64? = nil) {
+        self.id = id
+        self.name = name
+        self.purpose = purpose
+        self.createdAtMs = createdAtMs
+        self.lastUsedAtMs = lastUsedAtMs
+    }
+}
+
+public struct IssuedAPITokenResponse: Codable, Equatable, Sendable {
+    public let purpose: String
+    public let token: String
+
+    public init(purpose: String, token: String) {
+        self.purpose = purpose
+        self.token = token
     }
 }
 

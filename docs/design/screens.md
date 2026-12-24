@@ -155,7 +155,7 @@
 - ログイン画面：アプリ名と「パスキーでログイン」ボタンだけ。押すと Face ID などの確認が出て、ホームへ
 - 初期設定（パスキー未登録のときだけ表示）：初期設定用の合言葉の入力欄 →「パスキーを登録」
 - iOS アプリ連携認証（`/auth/mobile`）：iOS アプリの `ASWebAuthenticationSession` から開く専用画面。未ログインなら通常のパスキーログインを表示し、ログイン済みなら「iOS アプリへ戻る」の確認ボタンで PKCE 認可コードを発行して `linkshelf://auth/callback` へ戻る
-- iOS ネイティブ Share Extension（`LinkshelfShareExtension`）：Safari や X などの共有シートから直接「linkshelf」として保存できる。App Group（SideStore の `ALTAppGroups` 含む）経由で共有セッションを読み取り、そのまま `POST /api/items` で保存して結果（保存完了・自動閉じる / 保存済み・アプリで開く / 再試行）を表示する。未ログインまたは App Group 利用不可時は `linkshelf://save` で本体アプリへ遷移して保存画面を開く
+- iOS ネイティブ Share Extension（`LinkshelfShareExtension`）：Safari や X などの共有シートから直接「linkshelf」として保存できる。App Group 等で自動連携できる場合は `POST /api/items` でそのまま保存し、無料 Apple ID で共有コンテナが使えない環境では、本体設定の「共有シートを有効にする（キーをコピー）」から `ios` 用トークン（`POST /api/tokens/ios`）を初回 1 回だけ Share Extension 自身の Keychain に貼り付けることで、以後はアプリを切り替えず共有シート内だけで `POST /api/ingest` による保存・自動終了（1.1 秒）まで完結する。未設定時でも `linkshelf://save` で本体アプリを開いて自動保存できる
 - 一度ログインしたら、普段は二度と表示されない想定（セッションは使うたびに延長、最長 400 日）
 
 ## 実装メモ（段階 4）

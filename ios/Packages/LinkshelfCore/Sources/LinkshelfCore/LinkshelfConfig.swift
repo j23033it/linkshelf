@@ -90,6 +90,54 @@ public enum LinkshelfConfig {
         }
         return components.url
     }
+
+    public static func isValidBearerToken(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 43 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            (65...90).contains(scalar.value)
+                || (97...122).contains(scalar.value)
+                || (48...57).contains(scalar.value)
+                || scalar.value == 95
+                || scalar.value == 45
+        }
+    }
+
+    public static func encodeShareSetupKey(token: String, baseURL: URL) -> String {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if baseURL == productionBaseURL {
+            return trimmed
+        }
+        var components = URLComponents()
+        components.scheme = "linkshelf-key"
+        components.host = "v1"
+        components.queryItems = [
+            URLQueryItem(name: "token", value: trimmed),
+            URLQueryItem(name: "base", value: baseURL.absoluteString),
+        ]
+        return components.string ?? trimmed
+    }
+
+    public static func parseShareSetupKey(_ raw: String) -> (token: String, baseURL: URL)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if isValidBearerToken(trimmed) {
+            return (trimmed, productionBaseURL)
+        }
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "linkshelf-key",
+              let items = components.queryItems,
+              let token = items.first(where: { $0.name == "token" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              isValidBearerToken(token) else {
+            return nil
+        }
+        if let rawBase = items.first(where: { $0.name == "base" })?.value {
+            guard let base = validateBaseURL(rawBase) else { return nil }
+            return (token, base)
+        }
+        return (token, productionBaseURL)
+    }
 }
 
 public enum ServerEnvironment: Equatable, Sendable {

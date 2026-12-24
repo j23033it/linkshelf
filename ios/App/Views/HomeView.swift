@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var filter: HomeFilter = .all
     @State private var saving = false
     @State private var prefillSaveURL = ""
+    @State private var autoSavePrefilled = false
     @State private var pendingID: String?
     @State private var destinationID: String?
     @State private var confirmResume = false
@@ -129,17 +130,23 @@ struct HomeView: View {
             .toolbar {
                 Button("URL を保存", systemImage: "plus") {
                     prefillSaveURL = ""
+                    autoSavePrefilled = false
                     saving = true
                 }
                     .accessibilityIdentifier("save-url-button")
             }
             .sheet(isPresented: $saving, onDismiss: {
                 prefillSaveURL = ""
+                autoSavePrefilled = false
                 destinationID = pendingID
                 pendingID = nil
             }) {
-                SaveURLSheetView(session: session, initialURL: prefillSaveURL) { pendingID = $0 }
-                    .id(prefillSaveURL)
+                SaveURLSheetView(
+                    session: session,
+                    initialURL: prefillSaveURL,
+                    autoSave: autoSavePrefilled
+                ) { pendingID = $0 }
+                    .id("\(prefillSaveURL)|\(autoSavePrefilled)")
             }
             .navigationDestination(item: $destinationID) { id in
                 ItemDetailView(session: session, itemID: id)
@@ -147,6 +154,7 @@ struct HomeView: View {
             .onChange(of: session.pendingSharedInput, initial: true) { _, input in
                 guard let input, !input.isEmpty else { return }
                 prefillSaveURL = input
+                autoSavePrefilled = true
                 session.pendingSharedInput = nil
                 saving = true
             }

@@ -627,6 +627,20 @@ final class SessionStore {
         )
     }
 
+    func hasExistingIOSToken() async throws -> Bool {
+        guard !isDemoMode else { return false }
+        let tokens = try await authenticated { try await $0.fetchAPITokens(token: $1) }
+        return tokens.contains { $0.purpose == "ios" }
+    }
+
+    func issueShareSetupKey() async throws -> String {
+        let issued = try await authenticated { try await $0.issueAPIToken(token: $1, purpose: "ios") }
+        return LinkshelfConfig.encodeShareSetupKey(
+            token: issued.token,
+            baseURL: preferences.serverEnvironment.baseURL
+        )
+    }
+
     @discardableResult
     func handleDeepLink(_ url: URL) -> Bool {
         guard let action = LinkshelfConfig.parseDeepLink(url) else { return false }

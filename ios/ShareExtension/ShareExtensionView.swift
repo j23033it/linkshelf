@@ -1,6 +1,7 @@
 import LinkshelfCore
 import Observation
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -11,12 +12,19 @@ final class ShareExtensionViewModel {
         case saving
         case saved(id: String, canonicalURL: String)
         case duplicate(id: String, canonicalURL: String)
-        case needsLogin(hasAppGroup: Bool, expired: Bool)
+        case needsSetup(expired: Bool, hasAppGroup: Bool)
         case failed(message: String)
+    }
+
+    private enum AuthMethod {
+        case session(token: String, baseURL: URL, hapticsEnabled: Bool, fromAppGroup: Bool)
+        case ingest(token: String, baseURL: URL)
     }
 
     var phase: Phase = .loadingInput
     var payload: SharePayload?
+    var manualSetupKey = ""
+    var setupError: String?
     var openAppUnavailable = false
     private var isSaving = false
 
@@ -26,7 +34,7 @@ final class ShareExtensionViewModel {
             phase = .noURL
             return
         }
-        await save(payload)
+        await attemptSave(payload)
     }
 
     func retry() async {
@@ -34,42 +42,106 @@ final class ShareExtensionViewModel {
             phase = .noURL
             return
         }
-        await save(payload)
+        await attemptSave(payload)
     }
 
-    private func save(_ payload: SharePayload) async {
-        guard !isSaving else { return }
-        guard let credentials = SharedSessionStore.load() else {
-            phase = .needsLogin(hasAppGroup: SharedSessionStore.isContainerAvailable, expired: false)
+    func activateFromClipboardAndSave() async {
+        setupError = nil
+        let raw = UIPasteboard.general.string ?? ""
+        await activateAndSave(withRawKey: raw, fromPasteboard: true)
+    }
+
+    func activateFromManualInputAndSave() async {
+        setupError = nil
+        await activateAndSave(withRawKey: manualSetupKey, fromPasteboard: false)
+    }
+
+    private func activateAndSave(withRawKey raw: String, fromPasteboard: Bool) async {
+        guard let parsed = LinkshelfConfig.parseShareSetupKey(raw) else {
+            HapticEngine.shared.warning(enabled: true)
+            setupError = fromPasteboard
+                ? "クリップボードに有効な共有キーがありません。linkshelf アプリの「設定」→「共有シートを有効にする」からコピーしてください。"
+                : "共有キーの形式が正しくありません。linkshelf アプリの「設定」からコピーしたキーを貼り付けてください。"
             return
         }
+        guard ShareExtensionKeychain.saveIngestCredentials(token: parsed.token, baseURL: parsed.baseURL) else {
+            HapticEngine.shared.error(enabled: true)
+            setupError = "共有キーを端末に保存できませんでした。"
+            return
+        }
+        manualSetupKey = ""
+        guard let payload, payload.hasShareableURL else {
+            phase = .noURL
+            return
+        }
+        await save(payload, using: .ingest(token: parsed.token, baseURL: parsed.baseURL))
+    }
 
+    private func resolveAuthMethod() -> AuthMethod? {
+        if let creds = SharedSessionStore.load() {
+            let baseURL = LinkshelfConfig.validateBaseURL(creds.baseURL) ?? LinkshelfConfig.productionBaseURL
+            return .session(token: creds.token, baseURL: baseURL, hapticsEnabled: creds.hapticsEnabled, fromAppGroup: true)
+        }
+        if let sharedToken = ShareExtensionKeychain.loadSharedMainSessionToken() {
+            return .session(token: sharedToken, baseURL: LinkshelfConfig.productionBaseURL, hapticsEnabled: true, fromAppGroup: false)
+        }
+        if let ingest = ShareExtensionKeychain.loadIngestCredentials() {
+            return .ingest(token: ingest.token, baseURL: ingest.baseURL)
+        }
+        return nil
+    }
+
+    private func attemptSave(_ payload: SharePayload) async {
+        guard let auth = resolveAuthMethod() else {
+            phase = .needsSetup(expired: false, hasAppGroup: SharedSessionStore.isContainerAvailable)
+            return
+        }
+        await save(payload, using: auth)
+    }
+
+    private func save(_ payload: SharePayload, using auth: AuthMethod) async {
+        guard !isSaving else { return }
         isSaving = true
         phase = .saving
         defer { isSaving = false }
 
-        let baseURL = LinkshelfConfig.validateBaseURL(credentials.baseURL) ?? LinkshelfConfig.productionBaseURL
-        let client = LinkshelfAPIClient(baseURL: baseURL)
+        let hapticsEnabled: Bool
+        switch auth {
+        case let .session(_, _, enabled, _): hapticsEnabled = enabled
+        case .ingest: hapticsEnabled = true
+        }
 
         do {
-            let response = try await client.saveSharedItem(token: credentials.token, payload: payload)
+            let response: SaveItemResponse
+            switch auth {
+            case let .session(token, baseURL, _, _):
+                response = try await LinkshelfAPIClient(baseURL: baseURL).saveSharedItem(token: token, payload: payload)
+            case let .ingest(token, baseURL):
+                response = try await LinkshelfAPIClient(baseURL: baseURL).ingestSharedItem(token: token, payload: payload)
+            }
+
             if response.duplicate {
-                HapticEngine.shared.warning(enabled: credentials.hapticsEnabled)
+                HapticEngine.shared.warning(enabled: hapticsEnabled)
                 phase = .duplicate(id: response.id, canonicalURL: response.canonicalURL)
             } else {
                 SharedSessionStore.markShareSaved()
-                HapticEngine.shared.success(enabled: credentials.hapticsEnabled)
+                HapticEngine.shared.success(enabled: hapticsEnabled)
                 phase = .saved(id: response.id, canonicalURL: response.canonicalURL)
             }
         } catch LinkshelfAPIError.unauthorized {
-            SharedSessionStore.clear()
-            HapticEngine.shared.error(enabled: credentials.hapticsEnabled)
-            phase = .needsLogin(hasAppGroup: true, expired: true)
+            switch auth {
+            case let .session(_, _, _, fromAppGroup):
+                if fromAppGroup { SharedSessionStore.clear() }
+            case .ingest:
+                ShareExtensionKeychain.deleteIngestCredentials()
+            }
+            HapticEngine.shared.error(enabled: hapticsEnabled)
+            phase = .needsSetup(expired: true, hasAppGroup: SharedSessionStore.isContainerAvailable)
         } catch let error as LinkshelfAPIError {
-            HapticEngine.shared.error(enabled: credentials.hapticsEnabled)
+            HapticEngine.shared.error(enabled: hapticsEnabled)
             phase = .failed(message: error.localizedMessage)
         } catch {
-            HapticEngine.shared.error(enabled: credentials.hapticsEnabled)
+            HapticEngine.shared.error(enabled: hapticsEnabled)
             phase = .failed(message: "保存に失敗しました。もう一度お試しください。")
         }
     }
@@ -81,6 +153,7 @@ struct ShareExtensionView: View {
     let onDismiss: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var autoDismissTask: Task<Void, Never>?
+    @State private var showManualInput = false
 
     var body: some View {
         NavigationStack {
@@ -211,28 +284,65 @@ struct ShareExtensionView: View {
                 }
             }
 
-        case let .needsLogin(hasAppGroup, expired):
+        case let .needsSetup(expired, hasAppGroup):
             cardContainer {
-                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                Image(systemName: "square.and.arrow.up.circle.fill")
                     .font(.system(size: 40))
-                    .foregroundStyle(.orange)
-                Text(expired ? "ログインの有効期限が切れました" : hasAppGroup ? "ログインが必要です" : "アプリで保存します")
+                    .foregroundStyle(Color.accentColor)
+                Text(expired ? "共有シートの再連携が必要です" : "共有シートの初期設定（最初だけ）")
                     .font(.headline)
+                    .multilineTextAlignment(.center)
                 Text(
                     hasAppGroup
-                        ? "linkshelf アプリでログインすると、共有シートからそのまま保存できます。"
-                        : "共有コンテナを利用できないため、linkshelf アプリを開いて保存します。"
+                        ? "linkshelf アプリでログインすると共有シートから保存できます。または「設定」から共有キーをコピーして貼り付けてください。"
+                        : "linkshelf アプリの「設定」→「共有シートを有効にする」でキーをコピーし、下のボタンを押してください。次回からはこの画面でそのまま保存できます。"
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
+                Button {
+                    Task { await viewModel.activateFromClipboardAndSave() }
+                } label: {
+                    Label("コピーしたキーを貼り付けて保存", systemImage: "doc.on.clipboard")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                if let setupError = viewModel.setupError {
+                    Text(setupError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+
+                if showManualInput {
+                    HStack(spacing: 8) {
+                        SecureField("共有キーを入力", text: $viewModel.manualSetupKey)
+                            .textFieldStyle(.roundedBorder)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("保存") {
+                            Task { await viewModel.activateFromManualInputAndSave() }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.manualSetupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } else {
+                    Button("キーを手動で入力する") {
+                        showManualInput = true
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
                 if let input = viewModel.payload?.bestInput,
                    let deepLink = LinkshelfConfig.makeSaveDeepLink(input: input) {
-                    Button(hasAppGroup ? "linkshelf を開いて保存" : "linkshelf で保存") {
+                    Divider()
+                    Button("今回はアプリを開いて保存") {
                         openDeepLink(deepLink)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .font(.footnote)
                 }
 
                 if viewModel.openAppUnavailable {

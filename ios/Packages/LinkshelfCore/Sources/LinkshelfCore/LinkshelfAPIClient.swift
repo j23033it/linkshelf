@@ -170,6 +170,29 @@ public struct LinkshelfAPIClient: Sendable {
     }
 
     public func saveSharedItem(token: String, payload: SharePayload) async throws -> SaveItemResponse {
+        try await submitSharedItem(path: "/api/items", token: token, payload: payload)
+    }
+
+    public func ingestSharedItem(token: String, payload: SharePayload) async throws -> SaveItemResponse {
+        try await submitSharedItem(path: "/api/ingest", token: token, payload: payload)
+    }
+
+    public func fetchAPITokens(token: String) async throws -> [APITokenSummary] {
+        let data = try await send(path: "/api/tokens", method: "GET", token: token)
+        return try decode([APITokenSummary].self, from: data)
+    }
+
+    public func issueAPIToken(token: String, purpose: String = "ios") async throws -> IssuedAPITokenResponse {
+        let data = try await send(
+            path: "/api/tokens/\(encodePathSegment(purpose))",
+            method: "POST",
+            token: token,
+            accepted: [200, 201]
+        )
+        return try decode(IssuedAPITokenResponse.self, from: data)
+    }
+
+    private func submitSharedItem(path: String, token: String, payload: SharePayload) async throws -> SaveItemResponse {
         let bodyPayload: [String: String]
         if let url = payload.url {
             bodyPayload = ["url": url]
@@ -179,7 +202,7 @@ public struct LinkshelfAPIClient: Sendable {
             throw LinkshelfAPIError.serverError(status: 400, code: "invalid_url")
         }
         let body = try JSONEncoder().encode(bodyPayload)
-        let data = try await send(path: "/api/items", method: "POST", token: token, body: body, accepted: [200, 201])
+        let data = try await send(path: path, method: "POST", token: token, body: body, accepted: [200, 201])
         return try decode(SaveItemResponse.self, from: data)
     }
 

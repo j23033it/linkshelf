@@ -1,5 +1,6 @@
 import LinkshelfCore
 import SwiftUI
+import UIKit
 
 @MainActor
 struct SettingsView: View {
@@ -7,6 +8,10 @@ struct SettingsView: View {
 
     @State private var confirmAll = false
     @State private var logoutFeedback = AIFeedback()
+    @State private var shareKeyBusy = false
+    @State private var shareKeyMessage: String?
+    @State private var shareKeyFailed = false
+    @State private var confirmShareKeyReissue = false
     @State private var settingsFailed = false
     @State private var versionTapCount = 0
     @State private var showLogoutConfirm = false
@@ -65,6 +70,55 @@ struct SettingsView: View {
                             showLogoutConfirm = true
                         }
                     }
+                }
+
+                Section {
+                    if SharedSessionStore.isContainerAvailable {
+                        Label("共有シートと自動連携中", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                    if session.isDemoMode {
+                        Text("デモモードでは共有シート連携キーを発行できません。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button {
+                            prepareShareKeyCopy()
+                        } label: {
+                            HStack {
+                                Label("共有シートを有効にする（キーをコピー）", systemImage: "square.and.arrow.up")
+                                if shareKeyBusy {
+                                    Spacer()
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(shareKeyBusy)
+                        .confirmationDialog(
+                            "共有シート用の新しいキーを発行してコピーしますか？",
+                            isPresented: $confirmShareKeyReissue,
+                            titleVisibility: .visible
+                        ) {
+                            Button("発行してコピー") {
+                                issueAndCopyShareKey()
+                            }
+                            Button("キャンセル", role: .cancel) {}
+                        } message: {
+                            Text("以前に発行した iOS ショートカット用のキーは使えなくなります。")
+                        }
+                        if let shareKeyMessage {
+                            Label(
+                                shareKeyMessage,
+                                systemImage: shareKeyFailed ? "exclamationmark.triangle" : "checkmark.circle"
+                            )
+                            .foregroundStyle(shareKeyFailed ? Color.orange : .green)
+                            .font(.subheadline)
+                        }
+                    }
+                } header: {
+                    Text("共有シート")
+                } footer: {
+                    Text("Safari や X の共有シートから linkshelf を開いたときに「コピーしたキーを貼り付けて保存」を 1 回押すと、次回からは共有シート内だけで保存できます。")
                 }
 
                 Section {
@@ -216,5 +270,54 @@ struct SettingsView: View {
             session.preferences.developerMenuUnlocked = true
             HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
         }
+    }
+
+    private func prepareShareKeyCopy() {
+        guard !shareKeyBusy else { return }
+        shareKeyBusy = true
+        shareKeyMessage = nil
+        shareKeyFailed = false
+        Task {
+            defer { shareKeyBusy = false }
+            do {
+                if try await session.hasExistingIOSToken() {
+                    HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
+                    confirmShareKeyReissue = true
+                } else {
+                    try await performShareKeyCopy()
+                }
+            } catch {
+                showShareKeyError(error)
+            }
+        }
+    }
+
+    private func issueAndCopyShareKey() {
+        guard !shareKeyBusy else { return }
+        shareKeyBusy = true
+        shareKeyMessage = nil
+        shareKeyFailed = false
+        Task {
+            defer { shareKeyBusy = false }
+            do {
+                try await performShareKeyCopy()
+            } catch {
+                showShareKeyError(error)
+            }
+        }
+    }
+
+    private func performShareKeyCopy() async throws {
+        let key = try await session.issueShareSetupKey()
+        UIPasteboard.general.string = key
+        shareKeyFailed = false
+        shareKeyMessage = "キーをコピーしました。Safari や X の共有シートで linkshelf を選び「コピーしたキーを貼り付けて保存」を押してください。"
+        HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
+    }
+
+    private func showShareKeyError(_ error: Error) {
+        shareKeyFailed = true
+        shareKeyMessage = (error as? LinkshelfAPIError)?.localizedMessage ?? error.localizedDescription
+        HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
     }
 }

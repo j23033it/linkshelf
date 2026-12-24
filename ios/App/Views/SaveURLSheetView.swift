@@ -27,14 +27,22 @@ final class SheetAction {
 @MainActor
 struct SaveURLSheetView: View {
     let session: SessionStore
+    let autoSave: Bool
     let openExisting: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var url: String
     @State private var duplicateID: String?
     @State private var action = SheetAction()
+    @State private var didAutoSubmit = false
 
-    init(session: SessionStore, initialURL: String = "", openExisting: @escaping (String) -> Void) {
+    init(
+        session: SessionStore,
+        initialURL: String = "",
+        autoSave: Bool = false,
+        openExisting: @escaping (String) -> Void
+    ) {
         self.session = session
+        self.autoSave = autoSave
         self.openExisting = openExisting
         self._url = State(initialValue: initialURL)
     }
@@ -67,21 +75,34 @@ struct SaveURLSheetView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        action.run(session) {
-                            let result = try await session.saveURL(url.trimmingCharacters(in: .whitespacesAndNewlines))
-                            if result.duplicate {
-                                duplicateID = result.id
-                                HapticEngine.shared.warning(enabled: session.preferences.hapticsEnabled)
-                            } else {
-                                HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
-                                dismiss()
-                            }
-                        }
+                        submitSave()
                     }.disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || duplicateID != nil)
                 }
             }
             .disabled(action.busy)
+            .task {
+                guard autoSave,
+                      !didAutoSubmit,
+                      !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return
+                }
+                didAutoSubmit = true
+                submitSave()
+            }
         }
         .interactiveDismissDisabled(action.busy)
+    }
+
+    private func submitSave() {
+        action.run(session) {
+            let result = try await session.saveURL(url.trimmingCharacters(in: .whitespacesAndNewlines))
+            if result.duplicate {
+                duplicateID = result.id
+                HapticEngine.shared.warning(enabled: session.preferences.hapticsEnabled)
+            } else {
+                HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
+                dismiss()
+            }
+        }
     }
 }

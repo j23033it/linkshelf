@@ -604,4 +604,54 @@ extension LinkshelfCoreTests {
         XCTAssertEqual(r2.id, "id-2")
         XCTAssertTrue(r2.duplicate)
     }
+
+    func testShareSetupKeyAndIngestAPIs() async throws {
+        let rawToken = String(repeating: "a", count: 43)
+        XCTAssertTrue(LinkshelfConfig.isValidBearerToken(rawToken))
+        XCTAssertFalse(LinkshelfConfig.isValidBearerToken("short"))
+        XCTAssertFalse(LinkshelfConfig.isValidBearerToken(String(repeating: "!", count: 43)))
+
+        let prodEncoded = LinkshelfConfig.encodeShareSetupKey(token: rawToken, baseURL: LinkshelfConfig.productionBaseURL)
+        XCTAssertEqual(prodEncoded, rawToken)
+        let parsedProd = LinkshelfConfig.parseShareSetupKey("  \(prodEncoded)\n")
+        XCTAssertEqual(parsedProd?.token, rawToken)
+        XCTAssertEqual(parsedProd?.baseURL, LinkshelfConfig.productionBaseURL)
+
+        let devURL = URL(string: "http://localhost:5173")!
+        let devEncoded = LinkshelfConfig.encodeShareSetupKey(token: rawToken, baseURL: devURL)
+        let parsedDev = LinkshelfConfig.parseShareSetupKey(devEncoded)
+        XCTAssertEqual(parsedDev?.token, rawToken)
+        XCTAssertEqual(parsedDev?.baseURL, devURL)
+
+        let transport = StubTransport { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/api/tokens"):
+                return (Data(#"[{"id":"t1","name":"ios","purpose":"ios","created_at":1000,"last_used_at":null}]"#.utf8), 200)
+            case ("POST", "/api/tokens/ios"):
+                return (Data(#"{"purpose":"ios","token":"\#(rawToken)"}"#.utf8), 201)
+            case ("POST", "/api/ingest"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(rawToken)")
+                let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body["url"], "https://example.com/ingest")
+                return (Data(#"{"ok":true,"id":"ing-1","duplicate":false,"canonical_url":"https://example.com/ingest"}"#.utf8), 201)
+            default:
+                XCTFail("Unexpected route \(request.httpMethod ?? "") \(request.url?.path ?? "")")
+                return (Data(), 500)
+            }
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let tokens = try await client.fetchAPITokens(token: "session-tok")
+        XCTAssertEqual(tokens.count, 1)
+        XCTAssertEqual(tokens.first?.purpose, "ios")
+
+        let issued = try await client.issueAPIToken(token: "session-tok", purpose: "ios")
+        XCTAssertEqual(issued.token, rawToken)
+
+        let ingested = try await client.ingestSharedItem(
+            token: issued.token,
+            payload: SharePayload(url: "https://example.com/ingest", text: nil, displayURL: "https://example.com/ingest")
+        )
+        XCTAssertEqual(ingested.id, "ing-1")
+        XCTAssertFalse(ingested.duplicate)
+    }
 }
