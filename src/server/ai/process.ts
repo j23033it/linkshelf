@@ -16,7 +16,7 @@ export const MAX_ADDENDA_PER_ITEM = 100;
 export type AiItem = {
   id: string; canonical_url: string; kind: string; source_title: string | null; site_name: string | null;
   author: string | null; content_text: string | null; quoted_content: string | null; linked_content?: string | null; image_urls?: string | null; fetch_status: string;
-  quote_target_id: string | null; quote_pending: number; source: string; status: string; retry_count: number; ai_runs: number; ai_call_count: number; ai_claim_id: string | null; ai_retryable: number;
+  quote_target_id: string | null; quote_pending: number; status: string; retry_count: number; ai_call_count: number; ai_claim_id: string | null; ai_retryable: number;
 };
 
 export function summaryMessages(item: AiItem, tags: Tag[], lists: List[]): Message[] {
@@ -71,8 +71,7 @@ export async function processItem(env: Bindings, itemId: string, fetcher: Fetche
     // Keep the original pending state until AI is configured; this is not an API failure.
     return 'deferred';
   }
-  const exempt = !item.quote_target_id && item.source === 'karakeep' && item.ai_runs === 0;
-  if (settings.ai_paused && !(exempt && settings.ai_pause_reason === 'cost_limit')) return 'deferred';
+  if (settings.ai_paused) return 'deferred';
   const [tagRows, aliasRows, listRows] = await Promise.all([
     db.prepare('SELECT id,name FROM tags ORDER BY name LIMIT 501').all<Tag>(),
     db.prepare('SELECT alias_key,tag_id FROM tag_aliases LIMIT 4001').all<{ alias_key: string; tag_id: string }>(),
@@ -232,10 +231,7 @@ export async function saveSummary(db: D1Database, itemId: string, claim: string,
   if (!await db.prepare(`SELECT 1 FROM items WHERE id=? AND ai_claim_id=? AND status='processing'`).bind(itemId, claim).first()) return;
   const intents = tagIntents(summary.tags), tags = JSON.stringify(intents), listIds = JSON.stringify(summary.list_ids);
   await db.batch([
-    // Preserve imported assignments until the first successful summary, including
-    // paid automatic retries. Manual classifications remain authoritative.
-    db.prepare(`DELETE FROM item_tags WHERE item_id=? AND ${guard} AND (SELECT tags_manual FROM items WHERE id=item_id)=0
-      AND NOT EXISTS(SELECT 1 FROM items WHERE id=item_id AND source='karakeep' AND processed_at IS NULL)`)
+    db.prepare(`DELETE FROM item_tags WHERE item_id=? AND ${guard} AND (SELECT tags_manual FROM items WHERE id=item_id)=0`)
       .bind(itemId, itemId, claim),
     // Creating tags and assigning them in one transaction means a concurrent
     // merge can only turn a key into an alias, never leave a broken tag ID.

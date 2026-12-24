@@ -1,4 +1,3 @@
-// Pure URL rules shared by ingestion and the later karakeep importer.
 export const TRACKING_PARAMS = new Set([
   'fbclid', 'gclid', 'dclid', 'gbraid', 'wbraid', 'msclkid', 'twclid',
   'mc_cid', 'mc_eid', 'ref_src', 'ref_url', 'igshid', 'igsh', '_ga', '_gl',

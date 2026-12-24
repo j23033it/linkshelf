@@ -94,23 +94,6 @@ aiRoutes.put('/prices', async c => {
 
 aiRoutes.get('/usage', async c => c.json(await usageStatus(c.env.DB)));
 
-aiRoutes.post('/migration/requeue', async c => {
-  const body: unknown = await c.req.json();
-  if (!object(body) || Object.keys(body).join(',') !== 'limit' || typeof body.limit !== 'number'
-    || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > 25) return c.json({ error: 'invalid_requeue_limit' }, 400);
-  const now = Date.now();
-  const admitted = await c.env.DB.prepare(`UPDATE settings SET migration_requeued_at=? WHERE id=1
-    AND (migration_requeued_at IS NULL OR migration_requeued_at<=?)`).bind(now, now - 60_000).run();
-  if (!admitted.meta.changes) {
-    c.header('Retry-After', '60');
-    return c.json({ error: 'rate_limited' }, 429);
-  }
-  // Session + exact Origin are enforced by the app middleware. Unlike /resume,
-  // this endpoint never clears a pause or resets any attempt/usage counter.
-  const enqueued = await requeuePending(c.env, body.limit, now, 'karakeep');
-  return c.json({ ok: true, enqueued, limit: body.limit, retry_after_seconds: 60 }, 202);
-});
-
 aiRoutes.post('/resume', async c => {
   await c.env.DB.prepare(`UPDATE settings SET ai_paused=0,ai_pause_reason=NULL,ai_429_streak=0,ai_config_version=ai_config_version+1 WHERE id=1`).run();
   c.executionCtx.waitUntil(requeuePending(c.env));

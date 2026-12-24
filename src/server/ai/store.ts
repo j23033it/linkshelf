@@ -2,7 +2,6 @@ import { BUILTIN_PRICES, DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_THINKING_LEVEL
 import { AI_BLOCKED_BY_DEDUPE } from '../dedupe';
 
 export const MAX_AI_CALLS_PER_ITEM = 4;
-export const MIGRATION_EXEMPT_BUDGET_USD = 1;
 
 export type Settings = {
   ai_provider: Provider | null;
@@ -17,7 +16,6 @@ export type Settings = {
   ai_pause_reason: string | null;
   ai_config_version: number;
   ai_429_streak: number;
-  migration_exempt_reserved_cost: number;
   tag_suggested_at: number;
 };
 
@@ -58,12 +56,7 @@ export type Reservation = {
 // Each statement is conditional, and batch executes in one SQLite transaction.
 // No read-then-write budget decisions in JS; concurrent admissions serialize in D1.
 const candidate = `WITH candidate AS (
-  SELECT s.*, CASE WHEN ?12='summary'
-    AND migration_exempt_reserved_cost+?8<=${MIGRATION_EXEMPT_BUDGET_USD} AND (
-    (?13=0 AND ?14 IS NULL AND EXISTS(SELECT 1 FROM items WHERE id=?2 AND source='karakeep' AND ai_runs=0)) OR
-    (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=1))
-  ) THEN 1 ELSE 0 END AS exempt
-  FROM settings s WHERE id=1 AND ai_config_version=?11 AND (
+  SELECT * FROM settings WHERE id=1 AND ai_config_version=?11 AND (
     ?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items i WHERE i.id=?2 AND fetch_status='done' AND length(trim(content_text))>0
       AND NOT ${AI_BLOCKED_BY_DEDUPE('i')}
       AND ((?14 IS NULL AND i.quote_pending=0 AND i.quote_judged=0) OR (?14 IS NOT NULL AND i.quote_pending=1))
@@ -76,7 +69,7 @@ const candidate = `WITH candidate AS (
     COALESCE(SUM(estimated_cost),0) AS day FROM ai_usage WHERE created_at>?9-86400000 OR state='reserved'
 ), daily AS (
   SELECT COUNT(DISTINCT operation_id) AS n FROM ai_usage
-  WHERE created_at>=?10 AND purpose='summary' AND exempt_limits=0
+  WHERE created_at>=?10 AND purpose='summary'
 )`;
 
 // Count active reservations even when a rolling window passes during a request.
@@ -85,14 +78,13 @@ const costsFit = `(candidate.cost_limit_1h>0 AND candidate.cost_limit_24h>0
 
 // Successful admissions (including uncertain/failed calls) are the test slots.
 // This predicate runs inside the same INSERT as the budget reservation.
-const testsFit = `(?12!='test' OR (daily_limit>0
-  AND (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-60000)<3
+const testsFit = `(?12!='test' OR (
+  (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-60000)<3
   AND (SELECT COUNT(*) FROM ai_usage WHERE purpose='test' AND created_at>?9-3600000)<20))`;
 
-// An operation that first used an exemption must acquire a daily slot before
-// its first ordinary call; an already counted operation keeps that slot.
-const dailyFits = `(candidate.exempt=1 OR ?12<>'summary' OR daily.n<daily_limit
-  OR EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND exempt_limits=0))`;
+// A repair shares the daily slot of its original summary.
+const dailyFits = `(?12<>'summary' OR daily.n<daily_limit
+  OR (?13=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE operation_id=?3 AND purpose='summary' AND created_at>=?10)))`;
 
 type AdmissionResult = 'reserved' | 'item_call_limit' | 'deferred';
 
@@ -103,10 +95,10 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
     now, japanDayStart(now), r.version, r.purpose, Number(!!r.continuation), r.targetId ?? null,
   ];
   const inserted = db.prepare(`${candidate} INSERT INTO ai_usage
-    (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,exempt_limits,service_slot)
-    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved',candidate.exempt,'primary' FROM candidate,budget,daily
-    WHERE (ai_paused=0 OR (candidate.exempt=1 AND COALESCE(ai_pause_reason,'cost_limit')='cost_limit'))
-      AND (candidate.exempt=1 OR (${costsFit}))
+    (id,item_id,operation_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,purpose,state,service_slot)
+    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'reserved','primary' FROM candidate,budget,daily
+    WHERE ai_paused=0 AND daily_limit>0
+      AND ${costsFit}
       AND ${testsFit}
       AND (?12 IN ('test','tag_suggest') OR EXISTS(SELECT 1 FROM items WHERE id=?2 AND ai_call_count<${MAX_AI_CALLS_PER_ITEM}))
       AND (?12='test' OR (SELECT COUNT(*) FROM ai_usage WHERE operation_id=?3)<2)
@@ -118,12 +110,9 @@ export async function reserveUsageResult(db: D1Database, r: Reservation, now = D
       .bind(r.operationId, now, Number(r.targetId != null), r.itemId, r.id, Number(!!r.continuation)),
     db.prepare(`UPDATE items SET ai_call_count=ai_call_count+1 WHERE id=? AND EXISTS(SELECT 1 FROM ai_usage WHERE id=?)`)
       .bind(r.itemId, r.id),
-    // Never refund this lifetime migration budget on settlement or day changes.
-    db.prepare(`UPDATE settings SET migration_exempt_reserved_cost=migration_exempt_reserved_cost+?
-      WHERE id=1 AND EXISTS(SELECT 1 FROM ai_usage WHERE id=? AND exempt_limits=1)`).bind(r.cost, r.id),
     db.prepare(`${candidate} UPDATE settings SET ai_paused=1,ai_pause_reason='cost_limit'
       WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ai_usage WHERE id=?1)
-      AND EXISTS(SELECT 1 FROM candidate,budget,daily WHERE candidate.exempt=0 AND ai_paused=0
+      AND EXISTS(SELECT 1 FROM candidate,budget,daily WHERE ai_paused=0
         AND ${dailyFits} AND NOT (${costsFit}))`).bind(...args),
     db.prepare(`SELECT CASE WHEN COALESCE((SELECT ai_call_count FROM items WHERE id=?),0)>=${MAX_AI_CALLS_PER_ITEM} THEN 'item_call_limit'
       ELSE 'deferred' END AS reason`).bind(r.itemId),
@@ -164,7 +153,7 @@ export async function settleUsage(
       WHEN ai_pause_reason='gateway_429' OR ai_429_streak>=2 THEN 'gateway_429'
       ELSE 'cost_limit' END
       WHERE id=1 AND (EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND error='usage_unrecognized') OR ai_429_streak>=2
-      OR (EXISTS(SELECT 1 FROM ai_usage WHERE id=?1 AND exempt_limits=0) AND (
+      OR (EXISTS(SELECT 1 FROM ai_usage WHERE id=?1) AND (
         (SELECT COALESCE(SUM(estimated_cost),0) FROM ai_usage WHERE created_at>?2 OR state='reserved')>cost_limit_1h OR
         (SELECT COALESCE(SUM(estimated_cost),0) FROM ai_usage WHERE created_at>?3 OR state='reserved')>cost_limit_24h)))`)
       .bind(id, Date.now() - 3600000, Date.now() - 86400000),
@@ -184,17 +173,17 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
       0 AS fallback_operations,
       COALESCE(SUM(state='reserved'),0) AS reservations FROM ai_usage WHERE created_at>? OR state='reserved'`).bind(now - 86400000).first(),
-    db.prepare(`SELECT COUNT(DISTINCT operation_id) AS processed,COUNT(DISTINCT CASE WHEN exempt_limits=0 THEN operation_id END) AS limited
-      FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(japanDayStart(now)).first<{ processed: number; limited: number }>(),
+    db.prepare(`SELECT COUNT(DISTINCT operation_id) AS processed
+      FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(japanDayStart(now)).first<{ processed: number }>(),
     getSettings(db),
     db.prepare(`SELECT unknown_usage_paths FROM ai_usage WHERE error='usage_unrecognized'
       ORDER BY created_at DESC,rowid DESC LIMIT 1`).first<{ unknown_usage_paths: string | null }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status='failed' OR fetch_status='failed'`).first<{ n: number }>(),
   ]);
   return {
-    hour, day, today: today?.processed ?? 0, today_limited: today?.limited ?? 0,
+    hour, day, today: today?.processed ?? 0, today_limited: today?.processed ?? 0,
     failed_items: failed?.n ?? 0,
-    daily_limit: settings?.daily_limit ?? 0, daily_limit_reached: (today?.limited ?? 0) >= (settings?.daily_limit ?? 0),
+    daily_limit: settings?.daily_limit ?? 0, daily_limit_reached: (today?.processed ?? 0) >= (settings?.daily_limit ?? 0),
     ai_paused: !!settings?.ai_paused, pause_reason: settings?.ai_pause_reason ?? null,
     unknown_usage_paths: unknownUsage?.unknown_usage_paths ? safeUsagePaths(JSON.parse(unknownUsage.unknown_usage_paths)) : [],
     cost_limit_1h: settings?.cost_limit_1h ?? 0, cost_limit_24h: settings?.cost_limit_24h ?? 0,

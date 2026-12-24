@@ -208,34 +208,6 @@ describe('mergeItems', () => {
     expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM item_redirects').first('n')).toBe(0);
     expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM item_posts').first('n')).toBe(0);
   });
-  it('does not merge a group that still has a staged import and keeps its list membership until release', async () => {
-    await env.DB.prepare("INSERT INTO lists(id,name,created_at) VALUES('imported','Imported',0)").run();
-    await item('a', 'https://example.com/a', { created: 1, status: 'done', dedupe: 'web:example.com/shared' });
-    await item('b', 'https://example.com/b', { created: 2, dedupe: 'web:example.com/shared', error: 'karakeep_import_staged' });
-    await env.DB.prepare("INSERT INTO list_items(list_id,item_id,added_by,added_at) VALUES('imported','b','user',0)").run();
-    expect(await mergeItems(env.DB, ['a', 'b'])).toBeNull();
-    expect(await ids()).toEqual(['a', 'b']);
-    expect((await env.DB.prepare('SELECT list_id,item_id FROM list_items').all()).results)
-      .toEqual([{ list_id: 'imported', item_id: 'b' }]);
-    // The final import statement releases staged rows; only then may they merge.
-    await env.DB.prepare("UPDATE items SET error=NULL WHERE id='b'").run();
-    expect(await mergeItems(env.DB, ['a', 'b'])).toEqual({ kept: 'a', merged: 1 });
-    expect(await ids()).toEqual(['a']);
-    expect((await env.DB.prepare('SELECT list_id,item_id FROM list_items').all()).results)
-      .toEqual([{ list_id: 'imported', item_id: 'a' }]);
-  });
-  it('does nothing when an item becomes staged after the initial selection', async () => {
-    await item('a', 'https://example.com/a', { created: 1 });
-    await item('b', 'https://example.com/b', { created: 2 });
-    const batch = env.DB.batch.bind(env.DB);
-    vi.spyOn(env.DB, 'batch').mockImplementationOnce(async statements => {
-      await env.DB.prepare("UPDATE items SET error='karakeep_import_staged' WHERE id='b'").run();
-      return batch(statements);
-    });
-    expect(await mergeItems(env.DB, ['a', 'b'])).toBeNull();
-    expect(await ids()).toEqual(['a', 'b']);
-    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM item_redirects').first('n')).toBe(0);
-  });
   it('does nothing when the keeper status changes before the batch', async () => {
     await item('keep', 'https://example.com/keep', { created: 1, status: 'failed' });
     await item('lose', 'https://example.com/lose', { created: 2, status: 'failed' });

@@ -4,7 +4,7 @@ import { encrypt } from '../src/server/crypto';
 import type { Bindings } from '../src/server/types';
 import type { Fetcher } from '../src/server/content/http';
 import { AI_LEASE_MS, processItem, recoverProcessing, saveSummary, summaryMessages, type AiItem } from '../src/server/ai/process';
-import { getSettings, MIGRATION_EXEMPT_BUDGET_USD, modelPrice, reserveUsage, settleUsage, usageStatus, type Reservation } from '../src/server/ai/store';
+import { getSettings, modelPrice, reserveUsage, settleUsage, usageStatus, type Reservation } from '../src/server/ai/store';
 import { BUILTIN_PRICES, DEFAULT_MODEL, estimatedCost, type ThinkingLevel } from '../src/server/ai/model';
 import { estimateInputTokens, gatewayCall, maxOutputTokensFor, requestBody } from '../src/server/ai/gateway';
 import { dedupeKey } from '../src/shared/url';
@@ -160,7 +160,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     }));
     expect(await processItem(bindings, id, calls)).toBe('retry');
     expect(await stored(id)).toMatchObject({ status: 'failed', error: 'usage_unrecognized', retry_count: 1 });
-    expect(await processItem(bindings, await item(undefined, 'karakeep'), calls)).toBe('deferred');
+    expect(await processItem(bindings, await item(), calls)).toBe('deferred');
     expect(calls).toHaveBeenCalledOnce();
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'usage_unrecognized' });
     expect(await env.DB.prepare('SELECT unknown_usage_paths FROM ai_usage').first('unknown_usage_paths'))
@@ -187,7 +187,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'usage_unrecognized' });
   });
 
-  it('latches usage_unrecognized through in-flight success, 429 and cost stops, blocking imports', async () => {
+  it('latches usage_unrecognized through in-flight success, 429 and cost stops, blocking further calls', async () => {
     const price = BUILTIN_PRICES.google[DEFAULT_MODEL];
     for (const id of ['unknown', 'success', '429-a', '429-b']) {
       expect(await reserveUsage(env.DB, reservation(id, await item()))).toBe(true);
@@ -200,7 +200,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(await env.DB.prepare(`SELECT estimated_cost,error FROM ai_usage WHERE id='unknown'`).first())
       .toEqual({ estimated_cost: 0.1, error: 'usage_unrecognized' });
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'usage_unrecognized' });
-    expect(await reserveUsage(env.DB, reservation('later-import', await item(undefined, 'karakeep')))).toBe(false);
+    expect(await reserveUsage(env.DB, reservation('later', await item()))).toBe(false);
   });
 
   it('uses JST days and counts an image-free continuation as one daily processing operation', async () => {
@@ -215,6 +215,15 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(await reserveUsage(env.DB, reservation('next-day', b), now + 1)).toBe(true);
   });
 
+  it('requires a new daily slot for a repair after midnight JST', async () => {
+    const now = Date.parse('2026-10-26T14:59:59.999Z');
+    await env.DB.prepare('UPDATE settings SET daily_limit=1').run();
+    const id = await item();
+    expect(await reserveUsage(env.DB, reservation('first', id), now)).toBe(true);
+    expect(await reserveUsage(env.DB, reservation('next', await item()), now + 1)).toBe(true);
+    expect(await reserveUsage(env.DB, { ...reservation('repair', id), operationId: 'first', continuation: true }, now + 1)).toBe(false);
+  });
+
   it('applies the daily limit atomically under concurrency', async () => {
     await env.DB.prepare('UPDATE settings SET daily_limit=2').run();
     const ids = await Promise.all(Array.from({ length: 8 }, () => item()));
@@ -222,22 +231,17 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect((await getSettings(env.DB))?.ai_paused).toBe(0);
   });
 
-  it('exempts only the imported item’s first operation within the $1 lifetime migration budget', async () => {
-    await env.DB.prepare(`UPDATE settings SET daily_limit=0,cost_limit_1h=0,cost_limit_24h=0,ai_paused=1,ai_pause_reason='cost_limit'`).run();
-    const first = await item(undefined, 'karakeep');
-    expect(await reserveUsage(env.DB, reservation('m1', first, 0.6))).toBe(true);
-    expect(await reserveUsage(env.DB, { ...reservation('m1-cont', first, 0.3), operationId: 'm1', continuation: true })).toBe(true);
-    expect((await usageStatus(env.DB)).today_limited).toBe(0);
-    // Settling never refunds the lifetime migration budget.
-    await settleUsage(env.DB, 'm1', { input: 10, cached: 0, output: 10 }, BUILTIN_PRICES.google[DEFAULT_MODEL]);
-    expect((await getSettings(env.DB))?.migration_exempt_reserved_cost).toBeCloseTo(0.9, 10);
-    // Exceeding $1 falls back to ordinary limits (which are 0 here).
-    const over = await item(undefined, 'karakeep');
-    expect(await reserveUsage(env.DB, reservation('m2', over, MIGRATION_EXEMPT_BUDGET_USD - 0.8))).toBe(false);
-    // Retries on the first item are never exempt.
-    await env.DB.prepare(`UPDATE items SET status='pending',ai_claim_id=NULL WHERE id=?`).bind(first).run();
-    expect(await reserveUsage(env.DB, reservation('second', first, 0.01))).toBe(false);
-    expect(await reserveUsage(env.DB, reservation('test', null, 0.001, 'test'))).toBe(false);
+  it('counts legacy usage toward daily and rolling limits for every source', async () => {
+    const id = await item(undefined, 'karakeep');
+    await env.DB.prepare(`INSERT INTO ai_usage(id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,operation_id,purpose,state,exempt_limits)
+      VALUES('old','google',?,100,100,0.1,?,'old','summary','settled',1)`).bind(DEFAULT_MODEL, Date.now()).run();
+    await env.DB.prepare('UPDATE settings SET daily_limit=1').run();
+    expect(await usageStatus(env.DB)).toMatchObject({ today: 1, today_limited: 1, daily_limit_reached: true, hour: { estimated_cost: 0.1 } });
+    expect(await reserveUsage(env.DB, reservation('daily', id))).toBe(false);
+    await env.DB.prepare('UPDATE settings SET daily_limit=2,cost_limit_1h=0.15').run();
+    expect(await reserveUsage(env.DB, reservation('hour', id))).toBe(false);
+    expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'cost_limit' });
+    expect(await reserveUsage(env.DB, reservation('paused', id, 0.01))).toBe(false);
   });
 
   it('records unknown model prices instead of calling the provider', async () => {
@@ -307,27 +311,26 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(usage?.state).toBe('uncertain'); expect(usage?.estimated_cost).toBeGreaterThan(0);
   });
 
-  it('preserves imported tags through a failed first operation and a paid automatic retry, then replaces them on resummary', async () => {
-    const id = await item(undefined, 'karakeep');
+  it('keeps old AI tags on failed resummary and replaces them on success', async () => {
+    const id = await item(undefined, 'web');
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO tags(id,name) VALUES('migrated','移行タグ')`),
-      env.DB.prepare(`INSERT INTO item_tags VALUES(?,'migrated')`).bind(id),
+      env.DB.prepare('UPDATE items SET tags_manual=0,processed_at=1 WHERE id=?').bind(id),
+      env.DB.prepare("INSERT INTO tags(id,name) VALUES('old','Old tag')"),
+      env.DB.prepare("INSERT INTO item_tags VALUES(?,'old')").bind(id),
     ]);
+    const tags = async () => (await env.DB.prepare(
+      'SELECT name FROM tags JOIN item_tags ON tags.id=item_tags.tag_id WHERE item_id=?',
+    ).bind(id).all()).results;
     const calls = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 503 }))
-      .mockImplementation(async () => completion());
+      .mockResolvedValueOnce(completion());
     expect(await processItem(bindings, id, calls)).toBe('retry');
-    expect(await stored(id)).toMatchObject({ ai_runs: 1, processed_at: null });
-    expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(1);
+    expect(await tags()).toEqual([{ name: 'Old tag' }]);
     expect(await processItem(bindings, id, calls)).toBe('done');
-    expect((await env.DB.prepare('SELECT exempt_limits FROM ai_usage ORDER BY rowid').all()).results)
-      .toEqual([{ exempt_limits: 1 }, { exempt_limits: 0 }]);
-    expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(2);
-    await env.DB.prepare(`UPDATE items SET status='pending' WHERE id=?`).bind(id).run(); await processItem(bindings, id, calls);
-    expect((await env.DB.prepare('SELECT * FROM item_tags').all()).results).toHaveLength(1);
+    expect(await tags()).toEqual([{ name: '技術' }]);
   });
 
-  it('keeps manually corrected imported tags authoritative before and after the first successful summary', async () => {
-    const id = await item(undefined, 'karakeep');
+  it('keeps manually corrected tags authoritative before and after the first successful summary', async () => {
+    const id = await item();
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO tags(id,name) VALUES('manual','Manual fixture tag')`),
       env.DB.prepare(`INSERT INTO item_tags VALUES(?,'manual')`).bind(id),
@@ -360,8 +363,8 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'gateway_429', ai_429_streak: 2 });
   });
 
-  it('latches gateway_429 through an in-flight normal success and cost settlement, blocking further imports', async () => {
-    const normal = await item(), imported = await item(undefined, 'karakeep');
+  it('latches gateway_429 through an in-flight normal success and cost settlement, blocking further calls', async () => {
+    const normal = await item();
     const price = BUILTIN_PRICES.google[DEFAULT_MODEL];
     let finish!: () => void, started!: () => void;
     const barrier = new Promise<void>(resolve => { finish = resolve; });
@@ -369,16 +372,17 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     const calls = vi.fn<Fetcher>().mockImplementation(async () => { started(); await barrier; return completion(); });
     const processing = processItem(bindings, normal, calls);
     await inFlight;
+    for (let i = 0; i < 2; i++) {
+      expect(await reserveUsage(env.DB, reservation(`429-${i}`, await item()))).toBe(true);
+    }
     await env.DB.prepare(`UPDATE settings SET cost_limit_1h=0,ai_paused=1,ai_pause_reason='cost_limit'`).run();
     for (let i = 0; i < 2; i++) {
-      const id = i ? await item(undefined, 'karakeep') : imported;
-      expect(await reserveUsage(env.DB, reservation(`429-${i}`, id))).toBe(true);
       await settleUsage(env.DB, `429-${i}`, null, price, 'gateway_429');
     }
     expect((await getSettings(env.DB))?.ai_pause_reason).toBe('gateway_429');
     finish(); await processing;
     expect(await getSettings(env.DB)).toMatchObject({ ai_paused: 1, ai_pause_reason: 'gateway_429', ai_429_streak: 2 });
-    expect(await reserveUsage(env.DB, reservation('later-import', await item(undefined, 'karakeep')))).toBe(false);
+    expect(await reserveUsage(env.DB, reservation('later', await item()))).toBe(false);
   });
 
   it('reclaims only stale processing, retains unknown reservation costs and honors the retry ceiling', async () => {

@@ -1,4 +1,4 @@
-// SQL literal helper shared by the import and cleanup planners. Values are
+// SQL literal helper for the cleanup planner. Values are
 // escaped, and non-integers are rejected instead of being silently rounded.
 export function sqlValue(value: string | number | null): string {
   if (value === null) return 'NULL';

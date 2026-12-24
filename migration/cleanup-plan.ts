@@ -132,8 +132,7 @@ export type ItemCleanupStats = { groups: number; merged: number; skipped: number
 
 // Merge existing duplicate groups. Relations are unioned first: {A,B} sharing a
 // key and {B,C} sharing a post become one component, so merging B into A never
-// silently leaves C behind. Components whose items are claimed, fetching or
-// still staged during an import are skipped and left to Cron's dedupeSweep.
+// silently leaves C behind. Cron retries groups with active claims or fetches.
 export function planItemCleanup(keyItems: ItemRow[], postMembers: PostMember[], postItems: ItemRow[], now: number) {
   const byId = new Map([...keyItems, ...postItems].map(item => [item.id, item]));
   const keyGroups = new Map<string, string[]>();

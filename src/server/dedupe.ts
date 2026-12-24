@@ -46,8 +46,6 @@ export async function redirectTarget(db: D1Database, id: string) {
 // Merge every given item into one survivor. The statements are guarded by the
 // same group condition, so a claim or fetch started after the initial SELECT
 // makes the whole batch a no-op and the merge finishes on the next sweep.
-// A still-staged import is never merged: later import files may add lists or
-// tags to it. The same statement builder is used by the one-time cleanup script.
 export async function mergeItems(db: D1Database, ids: string[]): Promise<{ kept: string; merged: number } | null> {
   const unique = [...new Set(ids)];
   if (unique.length < 2 || unique.length > MAX_MERGE_COMPONENT) return null;

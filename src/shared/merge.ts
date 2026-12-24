@@ -57,11 +57,11 @@ export function mergeGroupIds(groups: string[][]): string[][] {
   return [...byRoot.values()].filter(ids => ids.length > 1);
 }
 
-// A claimed AI call, an in-flight fetch, or a staged import must never be
+// A claimed AI call or an in-flight fetch must never be
 // merged. Cron's dedupeSweep retries these later; the cleanup script reports
 // and skips them.
 export function mergeBlocked(row: MergeItemRow): boolean {
-  return row.ai_claim_id !== null || row.fetch_status === 'fetching' || row.error === 'karakeep_import_staged';
+  return row.ai_claim_id !== null || row.fetch_status === 'fetching';
 }
 
 // Merge every given item into one survivor. Every statement is guarded by the
@@ -80,8 +80,7 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
   // The survivor was chosen from a snapshot. If its status or the group's done
   // count changed before the batch, a different item may now deserve to survive.
   const eligible = `((SELECT COUNT(*)=${unique.length}
-      AND SUM(ai_claim_id IS NOT NULL OR fetch_status='fetching'
-        OR COALESCE(error,'')='karakeep_import_staged')=0
+      AND SUM(ai_claim_id IS NOT NULL OR fetch_status='fetching')=0
       AND SUM(status='done')=${doneCount}
     FROM items WHERE id IN ${group})
     AND (SELECT status FROM items WHERE id=?)=?)`;

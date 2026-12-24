@@ -35,6 +35,12 @@ describe('queue consumers and durable backlog recovery', () => {
     await configure();
   });
   afterEach(() => vi.restoreAllMocks());
+  it('sends nothing when the requeue limit is NaN', async () => {
+    await item('pending', false);
+    expect(await requeuePending(bindings, NaN)).toBe(0);
+    expect(jobs.send).not.toHaveBeenCalled();
+    expect(jobs.sendBatch).not.toHaveBeenCalled();
+  });
   it.each(['cost_limit', 'gateway_429', 'usage_unrecognized', 'configuration', 'daily'] as const)
   ('sends no messages across repeated Cron runs when AI is blocked by %s and no fetch work remains', async reason => {
     await item('blocked');
@@ -50,15 +56,6 @@ describe('queue consumers and durable backlog recovery', () => {
     }
     for (let i = 0; i < 5; i++) expect(await requeuePending(bindings)).toBe(0);
     expect(jobs.send).not.toHaveBeenCalled(); expect(jobs.sendBatch).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
-  });
-  it.each(['cost_limit', 'gateway_429', 'usage_unrecognized'] as const)('permits the first karakeep run during %s only for cost_limit', async reason => {
-    await item('first-import', true, 'karakeep'); await item('later-import', true, 'karakeep');
-    await env.DB.prepare(`UPDATE items SET ai_runs=1 WHERE id='later-import'`).run();
-    await env.DB.prepare('UPDATE settings SET ai_paused=1,ai_pause_reason=?,daily_limit=0,cost_limit_1h=0,cost_limit_24h=0').bind(reason).run();
-    expect(await requeuePending(bindings)).toBe(reason === 'cost_limit' ? 1 : 0);
-    if (reason === 'cost_limit') expect(jobs.sendBatch).toHaveBeenCalledExactlyOnceWith([{ body: { type: 'ai', itemId: 'first-import' } }]);
-    else expect(jobs.sendBatch).not.toHaveBeenCalled();
-    expect(jobs.send).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
   it.each(['fetch', 'ai'] as const)('sends %s only after atomically claiming an empty or 24-hour-old enqueue timestamp', async type => {
     const id = await item(`enqueue-${type}`, type === 'ai');
@@ -257,17 +254,14 @@ describe('queue consumers and durable backlog recovery', () => {
     expect(await env.DB.prepare(`SELECT state,estimated_cost FROM ai_usage WHERE id='stale'`).first()).toEqual({ state: 'uncertain', estimated_cost: 0.01 });
     expect(fetch).not.toHaveBeenCalled();
   });
-  it('picks up deferred work on the next JST day, and exempts imports only from cost/daily gates', async () => {
+  it('picks up deferred work on the next JST day', async () => {
     const now = Date.parse('2026-10-26T14:59:59.999Z');
-    await item('today'); await item('tomorrow'); await item('import', true, 'karakeep');
+    await item('today'); await item('tomorrow');
     await env.DB.prepare('UPDATE settings SET daily_limit=1').run();
     await reserveUsage(env.DB, { id: 'u', operationId: 'u', itemId: 'today', model: 'gemini-helium',
       input: 100, output: 100, cost: 0.001, version: 0, purpose: 'summary' }, now);
-    expect(await requeuePending(bindings, 100, now)).toBe(1);
-    expect(jobs.sendBatch).toHaveBeenLastCalledWith([{ body: { type: 'ai', itemId: 'import' } }]);
+    expect(await requeuePending(bindings, 100, now)).toBe(0);
     expect(await requeuePending(bindings, 100, now + 1)).toBe(1);
     expect(jobs.sendBatch).toHaveBeenLastCalledWith([{ body: { type: 'ai', itemId: 'tomorrow' } }]);
-    await env.DB.prepare(`UPDATE settings SET ai_paused=1,ai_pause_reason='gateway_429'`).run();
-    await item('blocked-import', true, 'karakeep'); expect(await requeuePending(bindings)).toBe(0);
   });
 });

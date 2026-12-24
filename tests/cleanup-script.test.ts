@@ -187,6 +187,7 @@ describe('one-time cleanup plan', () => {
   it('escapes inlined values and rejects a bind mismatch', () => {
     expect(inlineSql({ sql: 'SELECT ?', binds: ["a'; DROP TABLE tags; --"] })).toBe("SELECT 'a''; DROP TABLE tags; --'");
     expect(renderCleanupSql([{ sql: 'SELECT ?', binds: ["https://e/?q=1"] }])).toBe("SELECT 'https://e/?q=1';\n");
+    expect(() => inlineSql({ sql: 'SELECT ?', binds: ['\0'] })).toThrow('invalid_sql_nul');
     expect(() => inlineSql({ sql: 'SELECT ?', binds: [] })).toThrow('sql_bind_mismatch');
     expect(() => inlineSql({ sql: 'SELECT 1', binds: [1] })).toThrow('sql_bind_mismatch');
     expect(() => renderCleanupSql([{ sql: 'SELECT ?', binds: [] }])).toThrow('sql_bind_mismatch');

@@ -2,7 +2,7 @@ import type { Bindings, Job } from './types';
 import { fetchItemContent, recoverFetching } from './content';
 import { fetchWeb } from './content/web';
 import { processItem, recoverProcessing } from './ai/process';
-import { activeAiConfig, getSettings, MIGRATION_EXEMPT_BUDGET_USD } from './ai/store';
+import { activeAiConfig, getSettings } from './ai/store';
 import { japanDayStart } from './ai/model';
 import { gatewayReady } from './ai/gateway';
 import { dedupeSweep, AI_BLOCKED_BY_DEDUPE } from './dedupe';
@@ -11,7 +11,6 @@ import type { Fetcher } from './content/http';
 export const REQUEUE_LIMIT = 100;
 export const QUEUE_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const RETRY_DELAY_SECONDS = 60;
-export const MIGRATION_X_INTERVAL_SECONDS = 5;
 
 // D1 is the durable backlog. Mark before sending so a fast consumer cannot have
 // its next-stage timestamp overwritten by a producer completing later.
@@ -76,9 +75,9 @@ export async function consumeJobs(batch: MessageBatch<Job>, env: Bindings, fetch
 
 const clearEnqueued = (env: Bindings, id: string) => env.DB.prepare('UPDATE items SET job_enqueued_at=NULL WHERE id=?').bind(id).run();
 
-// Shared by Cron, /resume and the stage-7 importer. One bounded sendBatch; no
+// Cron and /resume share one bounded sendBatch with no
 // content/AI calls. Atomic selection avoids duplicate concurrent sweep sends.
-export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now = Date.now(), source?: 'karakeep'): Promise<number> {
+export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now = Date.now()): Promise<number> {
   if (!Number.isFinite(limit)) return 0;
   limit = Math.max(0, Math.min(REQUEUE_LIMIT, Math.floor(limit)));
   if (!limit) return 0;
@@ -87,26 +86,21 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
   const settings = await getSettings(env.DB);
   const ready = !!(activeAiConfig(settings) && gatewayReady(env));
   const rows = await env.DB.prepare(`UPDATE items SET job_enqueued_at=?1 WHERE id IN (
-    SELECT id FROM items WHERE (?9 IS NULL OR source=?9) AND (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
+    SELECT id FROM items WHERE (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
       (fetch_status IN ('pending','failed') AND fetch_retryable=1 AND fetch_attempts<3
         AND (kind!='x' OR (SELECT fx_cooldown_until FROM settings WHERE id=1)<=?1)
         AND (fetch_error IS NULL OR fetch_error!='unsupported_x_url')) OR
       (?3=1 AND fetch_status='done' AND length(trim(content_text))>0 AND status IN ('pending','failed')
         AND ai_retryable=1 AND retry_count<3 AND ai_claim_id IS NULL AND NOT ${AI_BLOCKED_BY_DEDUPE('items')} AND (
-          (quote_target_id IS NULL AND source='karakeep' AND ai_runs=0 AND COALESCE(?4,'cost_limit')='cost_limit'
-            AND (SELECT migration_exempt_reserved_cost FROM settings WHERE id=1)<${MIGRATION_EXEMPT_BUDGET_USD}) OR
-          (?5=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
-            WHERE created_at>=?6 AND purpose='summary' AND exempt_limits=0)<?7)))
-    ) ORDER BY COALESCE(job_enqueued_at,0),created_at,id LIMIT ?8
-  ) RETURNING id,kind,source,CASE WHEN fetch_status='done' THEN 'ai' ELSE 'fetch' END AS type`)
-    .bind(now, now - QUEUE_RETENTION_MS, Number(ready), settings?.ai_pause_reason ?? null,
-      settings?.ai_paused ?? 0, japanDayStart(now), settings?.daily_limit ?? 0, limit, source ?? null).all<{ id: string; type: Job['type']; kind: string; source: string }>();
+          ?4=0 AND (SELECT COUNT(DISTINCT operation_id) FROM ai_usage
+            WHERE created_at>=?5 AND purpose='summary')<?6))
+    ) ORDER BY COALESCE(job_enqueued_at,0),created_at,id LIMIT ?7
+  ) RETURNING id,CASE WHEN fetch_status='done' THEN 'ai' ELSE 'fetch' END AS type`)
+    .bind(now, now - QUEUE_RETENTION_MS, Number(ready),
+      settings?.ai_paused ?? 1, japanDayStart(now), settings?.daily_limit ?? 0, limit).all<{ id: string; type: Job['type'] }>();
   if (!rows.results.length) return 0;
   try {
-    let xIndex = 0;
-    await env.JOBS.sendBatch(rows.results.map(row => ({ body: { type: row.type, itemId: row.id },
-      ...(row.type === 'fetch' && row.kind === 'x' && row.source === 'karakeep'
-        ? { delaySeconds: xIndex++ * MIGRATION_X_INTERVAL_SECONDS } : {}) })));
+    await env.JOBS.sendBatch(rows.results.map(row => ({ body: { type: row.type, itemId: row.id } })));
     return rows.results.length;
   } catch {
     const ids = JSON.stringify(rows.results.map(row => row.id));
