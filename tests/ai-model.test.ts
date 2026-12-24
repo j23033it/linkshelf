@@ -8,7 +8,7 @@ const validate = (value: unknown) => validateSummary(JSON.stringify(value), [{ i
 
 describe('AI output validation and Gemini native usage accounting', () => {
   it('accepts the required JSON shape and existing lists', () => {
-    expect(validate({ ...valid, list_ids: ['list'] })).toEqual({ ...valid, hook: null, list_ids: ['list'] });
+    expect(validate({ ...valid, list_ids: ['list'] })).toEqual({ ...valid, hook: null, list_ids: ['list'], quote_translations: [] });
   });
   it.each([null, [], {}, { ...valid, other: true }, { ...valid, title: 123 }, { ...valid, title: '' },
     { ...valid, points: ['足りません'] }, { ...valid, points: Array(6).fill('多いです') }, { ...valid, tags: [] },

@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encrypt } from '../src/server/crypto';
 import type { Bindings } from '../src/server/types';
 import type { Fetcher } from '../src/server/content/http';
+import { MAX_TEXT_LENGTH } from '../src/server/content/types';
 import { AI_LEASE_MS, processItem, recoverProcessing, saveSummary, summaryMessages, type AiItem } from '../src/server/ai/process';
 import { getSettings, modelPrice, reserveUsage, settleUsage, usageStatus, type Reservation } from '../src/server/ai/store';
-import { BUILTIN_PRICES, DEFAULT_MODEL, estimatedCost, type ThinkingLevel } from '../src/server/ai/model';
+import { ADDENDUM_SCHEMA, BUILTIN_PRICES, DEFAULT_MODEL, estimatedCost, type ThinkingLevel } from '../src/server/ai/model';
 import { estimateInputTokens, gatewayCall, maxOutputTokensFor, requestBody } from '../src/server/ai/gateway';
 import { dedupeKey } from '../src/shared/url';
 import { mockQueue } from './queue-mock';
@@ -23,6 +24,7 @@ const valid = {
   tags: ['技術'],
   list_ids: [] as string[],
 };
+const quote = (post_id: string, text: string) => ({ post_id, text, url: 'https://x.com/a/status/' + post_id, author: { name: 'A', screen_name: 'a' } });
 const completion = (
   content = JSON.stringify(valid),
   usageMetadata: unknown = { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150, serviceTier: 'standard' },
@@ -90,6 +92,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     const maxOut = maxOutputTokensFor(level);
     const calls = vi.fn<Fetcher>().mockImplementation(async (_url, init) => {
       const body = JSON.parse(String(init?.body));
+      expect(JSON.parse(body.contents[0].parts[0].text).translate).toEqual([]);
       expect(body.generationConfig).toMatchObject({
         maxOutputTokens: maxOut,
         thinkingConfig: { thinkingLevel: level },
@@ -110,6 +113,92 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     expect(hour.estimated_cost).toBeCloseTo(expectedCost, 10);
   });
 
+  it.each(['low', 'medium'] as const)('reserves the translation budget and saves translations at %s', async level => {
+    await configure(level);
+    const cap = level === 'low' ? 5048 : 7096;
+    const id = await item();
+    await env.DB.prepare("UPDATE items SET kind='x',quoted_content=? WHERE id=?")
+      .bind(JSON.stringify([quote('1', 'First line\nSecond line'), quote('2', '日本語の原文')]), id).run();
+    const translation = { id: '1', text: '一行目\n二行目' };
+    const hook = '覚えておきたい点';
+    const calls = vi.fn<Fetcher>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.generationConfig.maxOutputTokens).toBe(cap);
+      expect(JSON.parse(body.contents[0].parts[0].text).translate).toEqual([{ id: '1', text: 'First line\nSecond line' }]);
+      expect(await env.DB.prepare("SELECT output_tokens,estimated_cost FROM ai_usage WHERE state='reserved'").first())
+        .toEqual({ output_tokens: cap, estimated_cost: estimatedCost(estimateInputTokens(body), cap, BUILTIN_PRICES.google[DEFAULT_MODEL]) });
+      return completion(JSON.stringify({ ...valid, hook, quote_translations: [translation] }));
+    });
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(calls).toHaveBeenCalledOnce();
+    expect(JSON.parse((await stored(id))!.detail_summary)).toEqual({
+      points: valid.points, summary: valid.summary, hook, quote_translations: [translation],
+    });
+  });
+  it.each([undefined, { id: '1', text: '日本語' }, [{ id: '1', text: 'English' }]])
+  ('finishes a summary in one call when translations are missing or invalid (%j)', async quote_translations => {
+    const id = await item();
+    await env.DB.prepare("UPDATE items SET kind='x',quoted_content=? WHERE id=?")
+      .bind(JSON.stringify([quote('1', 'English')]), id).run();
+    const calls = vi.fn<Fetcher>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.generationConfig.maxOutputTokens).toBe(5048);
+      expect(body.generationConfig.responseJsonSchema.required).toContain('quote_translations');
+      return completion(JSON.stringify({ ...valid, quote_translations }));
+    });
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(calls).toHaveBeenCalledOnce();
+    expect(await stored(id)).toMatchObject({ status: 'done', ai_call_count: 1, retry_count: 0, error: null });
+    expect(JSON.parse((await stored(id))!.detail_summary)).toEqual({ points: valid.points, summary: valid.summary });
+  });
+  it('retains translations on the image-free retry after HTTP 400', async () => {
+    const id = await item();
+    await env.DB.prepare("UPDATE items SET kind='x',quoted_content=?,image_urls=? WHERE id=?")
+      .bind(JSON.stringify([quote('1', 'English')]), JSON.stringify(['https://pbs.twimg.com/media/photo.jpg']), id).run();
+    let images = 0, requests = 0;
+    const calls = vi.fn<Fetcher>().mockImplementation(async (url, init) => {
+      if (String(url).startsWith('https://pbs.twimg.com/')) {
+        images++;
+        return new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg' } });
+      }
+      const body = JSON.parse(String(init?.body));
+      const parts = body.contents[0].parts;
+      expect(JSON.parse(parts[0].text).translate).toEqual([{ id: '1', text: 'English' }]);
+      expect(body.generationConfig.maxOutputTokens).toBe(5048);
+      expect(body.systemInstruction.parts[0].text.includes('添付画像')).toBe(requests === 0);
+      expect(parts).toHaveLength(requests === 0 ? 2 : 1);
+      if (++requests === 1) return new Response(null, { status: 400 });
+      return completion(JSON.stringify({ ...valid, quote_translations: [{ id: '1', text: '英語' }] }));
+    });
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(images).toBe(1);
+    expect(requests).toBe(2);
+    expect(JSON.parse((await stored(id))!.detail_summary).quote_translations).toEqual([{ id: '1', text: '英語' }]);
+  });
+
+  it('keeps the addendum schema, input and 2,048-token budget separate from translations', async () => {
+    const id = await item(), target = await item(undefined, 'web', 'done');
+    const targetSummary = { points: valid.points, summary: valid.summary };
+    const quotes = JSON.stringify([quote('1', 'English')]);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE items SET kind='x',quote_target_id=?,quote_pending=1,quoted_content=? WHERE id=?").bind(target, quotes, id),
+      env.DB.prepare('UPDATE items SET detail_summary=? WHERE id=?')
+        .bind(JSON.stringify({ ...targetSummary, quote_translations: [{ id: '2', text: '対象に保存された訳' }] }), target),
+    ]);
+    const calls = vi.fn<Fetcher>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.generationConfig.maxOutputTokens).toBe(2048);
+      expect(body.generationConfig.responseJsonSchema).toEqual(ADDENDUM_SCHEMA);
+      const message = JSON.parse(body.contents[0].parts[0].text);
+      expect(message).not.toHaveProperty('translate');
+      expect(message.quotes).toBe(quotes);
+      expect(JSON.parse(message.target_summary)).toEqual(targetSummary);
+      expect(await env.DB.prepare('SELECT output_tokens FROM ai_usage').first('output_tokens')).toBe(2048);
+      return completion(JSON.stringify({ new_info: true, addendum: '新しい情報です。' }));
+    });
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(calls).toHaveBeenCalledOnce();
+  });
   it('atomically admits only affordable concurrent calls, including in-flight costs', async () => {
     await env.DB.prepare('UPDATE settings SET cost_limit_1h=0.25').run();
     const ids = await Promise.all(Array.from({ length: 12 }, () => item()));
@@ -289,7 +378,7 @@ describe('D1 AI cost reservations, execution and recovery', () => {
   it('does not persist a late response after its item claim was superseded', async () => {
     const id = await item(); await reserveUsage(env.DB, reservation('first', id));
     await env.DB.prepare(`UPDATE items SET ai_claim_id='replacement' WHERE id=?`).bind(id).run();
-    await saveSummary(env.DB, id, 'first', valid);
+    await saveSummary(env.DB, id, 'first', { ...valid, quote_translations: [] });
     expect((await stored(id))?.status).toBe('processing');
     expect((await env.DB.prepare('SELECT * FROM tags').all()).results).toEqual([]);
   });
@@ -414,5 +503,27 @@ describe('D1 AI cost reservations, execution and recovery', () => {
     const messages = summaryMessages({ ...row, author: '投稿者', content_text: 'あ'.repeat(11000), quoted_content: 'い'.repeat(11000) }, [], []);
     const content = JSON.parse(messages[1].content);
     expect(content.body.length + content.quotes.length).toBe(12000); expect(content.author).toBe('投稿者');
+    expect(content.translate).toEqual([]);
+  });
+  it.each(['한', '\u0001'])('admits maximum-size X inputs with five full translations (%j)', async character => {
+    const id = await item();
+    const translations = Array.from({ length: 5 }, (_, i) => ({ id: String(i + 2), text: character.repeat(1000) }));
+    const quotes = [quote('1', 'あ'.repeat(MAX_TEXT_LENGTH - 5000)), ...translations.map(({ id, text }) => quote(id, text))];
+    const pages = Array.from({ length: 2 }, (_, i) => ({
+      url: `https://example.com/linked/${i}`, title: '題'.repeat(500), site: '漢'.repeat(300), description: '説'.repeat(1000), text: 'い'.repeat(8000),
+    }));
+    await env.DB.prepare("UPDATE items SET kind='x',content_text=?,quoted_content=?,linked_content=?,source_title=?,author=?,site_name='X' WHERE id=?")
+      .bind('う'.repeat(MAX_TEXT_LENGTH), JSON.stringify(quotes), JSON.stringify(pages), '題'.repeat(500), '漢'.repeat(300), id).run();
+    const calls = vi.fn<Fetcher>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const content = JSON.parse(body.contents[0].parts[0].text);
+      expect(content.translate).toEqual(translations);
+      expect(content.body.length).toBeGreaterThan(0);
+      expect(content.linked_pages.length).toBeGreaterThan(0);
+      expect(estimateInputTokens(body)).toBeLessThanOrEqual(70_000);
+      return completion();
+    });
+    expect(await processItem(bindings, id, calls)).toBe('done');
+    expect(calls).toHaveBeenCalledOnce();
   });
 });

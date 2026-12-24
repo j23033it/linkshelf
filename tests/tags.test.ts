@@ -233,7 +233,7 @@ describe('tag suggestion and apply API', () => {
     }
     await env.DB.prepare("UPDATE items SET status='processing',ai_claim_id='claim' WHERE id='i1'").run();
     await saveSummary(env.DB, 'i1', 'claim', { title: 'タイトル', points: ['要点'], summary: '要約',
-      tags: ['JavaScript'], list_ids: [] });
+      tags: ['JavaScript'], list_ids: [], quote_translations: [] });
     expect((await env.DB.prepare('SELECT item_id,tag_id FROM item_tags').all()).results)
       .toEqual([{ item_id: 'i1', tag_id: 'js' }]);
   });
@@ -351,7 +351,7 @@ describe('summary tag writes share one guarded batch', () => {
       .bind(crypto.randomUUID(), await sha256(token), now, now, now + SESSION_LIFETIME).run();
     cookie = `${SESSION_COOKIE}=${token}`;
   });
-  const summary = (tags: string[]) => ({ title: 'タイトル', points: ['要点'], summary: '要約', tags, list_ids: [] });
+  const summary = (tags: string[]) => ({ title: 'タイトル', points: ['要点'], summary: '要約', tags, list_ids: [], quote_translations: [] });
   it('resolves a tag merged away between planning and the batch to its survivor', async () => {
     await item('i1');
     await tag('s', 'claude-code'); await tag('t', 'Target');
