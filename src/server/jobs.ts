@@ -2,7 +2,7 @@ import type { Bindings, Job } from './types';
 import { fetchItemContent, recoverFetching } from './content';
 import { fetchWeb } from './content/web';
 import { processItem, recoverProcessing } from './ai/process';
-import { getSettings, MIGRATION_EXEMPT_BUDGET_USD } from './ai/store';
+import { activeAiConfig, getSettings, MIGRATION_EXEMPT_BUDGET_USD } from './ai/store';
 import { japanDayStart } from './ai/model';
 import { gatewayReady } from './ai/gateway';
 import { dedupeSweep, AI_BLOCKED_BY_DEDUPE } from './dedupe';
@@ -85,7 +85,7 @@ export async function requeuePending(env: Bindings, limit = REQUEUE_LIMIT, now =
   await recoverProcessing(env.DB, now, limit);
   await recoverFetching(env.DB, now, limit);
   const settings = await getSettings(env.DB);
-  const ready = !!(settings?.ai_provider && settings.ai_model && settings.ai_api_key_encrypted && gatewayReady(env));
+  const ready = !!(activeAiConfig(settings) && gatewayReady(env));
   const rows = await env.DB.prepare(`UPDATE items SET job_enqueued_at=?1 WHERE id IN (
     SELECT id FROM items WHERE (?9 IS NULL OR source=?9) AND (job_enqueued_at IS NULL OR job_enqueued_at<=?2) AND (
       (fetch_status IN ('pending','failed') AND fetch_retryable=1 AND fetch_attempts<3

@@ -32,13 +32,16 @@ async function item(id: string, canonical: string, extra: Extra = {}) {
     extra.listsManual ?? 0, extra.aiClaim ?? null, extra.thread ?? '[]', extra.error ?? null).run();
 }
 async function configureAi() {
-  await env.DB.prepare(`UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted=?`)
+  await env.DB.prepare(`UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_thinking_level='low',ai_api_key_encrypted=?`)
     .bind(await encrypt('test-provider-key', key)).run();
 }
-const completion = () => Response.json({ choices: [{ message: { content: JSON.stringify({
-  title: '記事の内容を表す日本語タイトルです', points: ['要点その一です', '要点その二です', '要点その三です'],
-  summary: '日本語の要約本文です。', tags: ['技術'], list_ids: [] }) }, finish_reason: 'stop' }],
-  usage: { prompt_tokens: 100, completion_tokens: 50 } });
+const completion = () => Response.json({
+  candidates: [{ content: { parts: [{ text: JSON.stringify({
+    title: '記事の内容を表す日本語タイトルです', points: ['要点その一です', '要点その二です', '要点その三です'],
+    summary: '日本語の要約本文です。', tags: ['技術'], list_ids: [],
+  }) }] }, finishReason: 'STOP' }],
+  usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 },
+});
 async function bearer() {
   const token = randomToken();
   await env.DB.prepare('INSERT INTO api_tokens(id,name,purpose,token_hash,created_at) VALUES(?,?,?,?,?)')
@@ -354,8 +357,8 @@ describe('dedupeSweep', () => {
     expect(await processItem(bindings, 'a', calls)).toBe('deferred');
     expect(await processItem(bindings, 'b', calls)).toBe('deferred');
     const settings = (await getSettings(env.DB))!;
-    expect(await reserveUsage(env.DB, { id: 'keyless', operationId: 'keyless', itemId: 'a', provider: 'openai',
-      model: 'gpt-6-luna', input: 100, output: 100, cost: 0.001, version: settings.ai_config_version, purpose: 'summary' })).toBe(false);
+    expect(await reserveUsage(env.DB, { id: 'keyless', operationId: 'keyless', itemId: 'a',
+      model: 'gemini-helium', input: 100, output: 100, cost: 0.001, version: settings.ai_config_version, purpose: 'summary' })).toBe(false);
     expect(await requeuePending(bindings)).toBe(0);
     expect(jobs.sendBatch).not.toHaveBeenCalled();
     expect(calls).not.toHaveBeenCalled();

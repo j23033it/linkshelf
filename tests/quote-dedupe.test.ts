@@ -154,9 +154,9 @@ it('requeues a quote once its target is done while untyped reservations remain b
   await insertItem('target', '700', 'done');
   await insertItem('waiting', '701', 'pending');
   await env.DB.prepare("UPDATE items SET quote_target_id='target' WHERE id='waiting'").run();
-  await env.DB.prepare("UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted='test'").run();
+  await env.DB.prepare("UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_api_key_encrypted='test'").run();
   const version = Number(await env.DB.prepare('SELECT ai_config_version FROM settings').first('ai_config_version'));
-  expect(await reserveUsageResult(env.DB, { id:'res', operationId:'op', itemId:'waiting', provider:'openai', model:'gpt-6-luna', input:100, output:100, cost:0.001, version, purpose:'summary' })).toBe('deferred');
+  expect(await reserveUsageResult(env.DB, { id: 'res', operationId: 'op', itemId: 'waiting', model: 'gemini-helium', input: 100, output: 100, cost: 0.001, version, purpose: 'summary' })).toBe('deferred');
   expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM ai_usage').first('n')).toBe(0);
   const jobs = mockQueue();
   const bindings = { ...env, JOBS:jobs, SETUP_SECRET:'', ENCRYPTION_KEY:encryptionKey, CF_ACCOUNT_ID:'test', AI_GATEWAY_ID:'test', CF_AIG_TOKEN:'test' } as Bindings;
@@ -233,9 +233,9 @@ it('breaks a cycle when a complete thread absorbs an earlier partial reply', asy
   expect(count.state.maxBinds).toBeLessThanOrEqual(100);
   expect(await env.DB.prepare("SELECT quote_target_id,quote_pending FROM items WHERE id='a'").first()).toEqual({quote_target_id:null,quote_pending:0});
   expect(await env.DB.prepare("SELECT quote_target_id FROM items WHERE id='c'").first('quote_target_id')).toBe('a');
-  await env.DB.prepare("UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted=?,daily_limit=100,ai_paused=0").bind(await encrypt('key',encryptionKey)).run();
-  const bindings={...env,JOBS:mockQueue(),ENCRYPTION_KEY:encryptionKey,SETUP_SECRET:'',CF_ACCOUNT_ID:'test',AI_GATEWAY_ID:'test',CF_AIG_TOKEN:'test'} as Bindings;
-  const response=(data:unknown)=>Response.json({choices:[{message:{content:JSON.stringify(data)},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:10}});
+  await env.DB.prepare("UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_thinking_level='low',ai_api_key_encrypted=?,daily_limit=100,ai_paused=0").bind(await encrypt('key', encryptionKey)).run();
+  const bindings = { ...env, JOBS: mockQueue(), ENCRYPTION_KEY: encryptionKey, SETUP_SECRET: '', CF_ACCOUNT_ID: 'test', AI_GATEWAY_ID: 'test', CF_AIG_TOKEN: 'test' } as Bindings;
+  const response = (data: unknown) => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } });
   const ai=vi.fn<Fetcher>().mockResolvedValueOnce(response({title:'題名',points:['事実一','事実二','事実三'],summary:'概要',tags:['情報'],list_ids:[]})).mockResolvedValueOnce(response({new_info:false,addendum:''}));
   expect(await processItem(bindings,'a',ai)).toBe('done');
   expect(await processItem(bindings,'c',ai)).toBe('done');

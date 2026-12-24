@@ -1,36 +1,35 @@
 import { tagKey } from '../../shared/tag';
 
-export const PROVIDERS = ['openai', 'google', 'deepseek', 'engy'] as const;
+export const PROVIDERS = ['google'] as const;
 export type Provider = typeof PROVIDERS[number];
-export type Price = { input_per_mtok: number; cached_input_per_mtok: number; cache_write_per_mtok: number; output_per_mtok: number;
-  accounting?: 'google_free_tier' };
-// An explicit service policy, never accepted as a user-supplied zero price.
-export const GOOGLE_FREE_TIER_PRICE: Price = { input_per_mtok: 0, cached_input_per_mtok: 0, cache_write_per_mtok: 0,
-  output_per_mtok: 0, accounting: 'google_free_tier' };
-// AI Studio で 2026-10-29 に確認した無料枠の値。
-export const GOOGLE_FREE_TIER_LIMITS: Record<string, { rpm: number; tpm: number; rpd: number }> = {
-  'gemini-3.1-flash-lite': { rpm: 15, tpm: 250_000, rpd: 500 },
+export const THINKING_LEVELS = ['low', 'medium'] as const;
+export type ThinkingLevel = typeof THINKING_LEVELS[number];
+export const DEFAULT_PROVIDER: Provider = 'google';
+export const DEFAULT_MODEL = 'gemini-helium';
+export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
+export const DEFAULT_MODELS: Record<Provider, string> = { google: DEFAULT_MODEL };
+
+export type Price = {
+  input_per_mtok: number;
+  cached_input_per_mtok: number;
+  cache_write_per_mtok: number;
+  output_per_mtok: number;
 };
-export function isGoogleFreeTier(provider: Provider, price: Price) {
-  return provider === 'google' && price.accounting === 'google_free_tier'
-    && [price.input_per_mtok, price.cached_input_per_mtok, price.cache_write_per_mtok, price.output_per_mtok].every(n => n === 0);
-}
-export const DEFAULT_MODELS: Record<Provider, string> = {
-  openai: 'gpt-6-luna', google: 'gemini-3.1-flash-lite', deepseek: 'deepseek-flash',
-  engy: 'deepseek-v4.1-flash-1017',
-};
-// USD / million tokens, reviewed 2026-10-26. DeepSeek uses peak pricing.
+
+// USD / million tokens, reviewed 2026-12-24 (Gemini Developer API paid tier).
+// Output pricing includes thinking tokens. Implicit caching has no separate write fee,
+// so cache_write_per_mtok uses the standard input rate.
 export const BUILTIN_PRICES: Record<Provider, Record<string, Price>> = {
-  openai: { 'gpt-6-luna': { input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.125, output_per_mtok: 0.50 } },
   google: {
-    'gemini-3.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
-    'gemini-3.1-flash-lite': GOOGLE_FREE_TIER_PRICE,
-    'gemini-2.5-flash-lite': GOOGLE_FREE_TIER_PRICE,
+    'gemini-helium': {
+      input_per_mtok: 1.50,
+      cached_input_per_mtok: 0.075,
+      cache_write_per_mtok: 1.50,
+      output_per_mtok: 7.50,
+    },
   },
-  deepseek: { 'deepseek-flash': { input_per_mtok: 0.30, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.30, output_per_mtok: 1.20 } },
-  // https://engy.ai/pricing (2026-10-26): input .03, output .12, cached .006.
-  engy: { 'deepseek-v4.1-flash-1017': { input_per_mtok: 0.03, cached_input_per_mtok: 0.006, cache_write_per_mtok: 0.03, output_per_mtok: 0.12 } },
 };
+
 export function validPrice(value: unknown): value is Price & Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
   const p = value as Price;
@@ -38,17 +37,20 @@ export function validPrice(value: unknown): value is Price & Record<string, unkn
     .every(n => Number.isFinite(n) && n >= 0.001 && n <= 1_000_000)
     && Number.isFinite(p.cached_input_per_mtok) && p.cached_input_per_mtok >= 0 && p.cached_input_per_mtok <= p.input_per_mtok;
 }
+
 export type CallDiagnostics = { http_status: number | null; duration_ms: number };
 export class AiError extends Error {
   diagnostics?: CallDiagnostics;
-  retryDelayMs?: number;
-  dailyQuota?: boolean;
   constructor(code: string, readonly unknownUsagePaths: string[] = []) { super(code); }
 }
+
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider);
+export const isThinkingLevel = (value: unknown): value is ThinkingLevel => THINKING_LEVELS.includes(value as ThinkingLevel);
+
 export type Tag = { id: string; name: string; aliases?: string[] };
 export type List = { id: string; name: string; description: string };
 export type Summary = { title: string; points: string[]; summary: string; hook?: string | null; tags: string[]; list_ids: string[] };
+
 export const SUMMARY_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['title', 'points', 'summary', 'hook', 'tags', 'list_ids'],
   properties: {
@@ -56,9 +58,13 @@ export const SUMMARY_SCHEMA = {
     tags: { type: 'array', items: { type: 'string' } }, list_ids: { type: 'array', items: { type: 'string' } },
   },
 };
+
 export type Addendum = { new_info: boolean; addendum: string };
-export const ADDENDUM_SCHEMA = { type: 'object', additionalProperties: false, required: ['new_info', 'addendum'],
-  properties: { new_info: { type: 'boolean' }, addendum: { type: 'string' } } };
+export const ADDENDUM_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['new_info', 'addendum'],
+  properties: { new_info: { type: 'boolean' }, addendum: { type: 'string' } },
+};
+
 export function validateAddendum(content: unknown): Addendum {
   let data: unknown;
   try { data = typeof content === 'string' ? JSON.parse(content) : null; } catch { throw new AiError('invalid_ai_output'); }
@@ -71,17 +77,28 @@ export function validateAddendum(content: unknown): Addendum {
     throw new AiError('invalid_ai_output');
   return { new_info: value.new_info, addendum: value.addendum.trim() };
 }
+
 export const TAG_SUGGESTIONS_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['merges', 'renames'],
   properties: {
-    merges: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['target', 'sources'],
-      properties: { target: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } } } },
-    renames: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['from', 'to'],
-      properties: { from: { type: 'string' }, to: { type: 'string' } } } },
+    merges: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['target', 'sources'],
+        properties: { target: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } },
+      },
+    },
+    renames: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['from', 'to'],
+        properties: { from: { type: 'string' }, to: { type: 'string' } },
+      },
+    },
   },
 };
+
 export const textLimit = (text: string, max: number) => Array.from(text).slice(0, max).join('');
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
 export function validateSummary(content: unknown, tags: Tag[], lists: List[]): Summary {
   let data: unknown;
   try { data = typeof content === 'string' ? JSON.parse(content) : null; } catch { throw new AiError('invalid_ai_output'); }
@@ -112,97 +129,86 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
   const hook = hookText && Array.from(hookText).length <= 60 ? hookText : null;
   return { title, summary, points, hook, tags: selected.slice(0, 4), list_ids: listIds };
 }
+
 export type Tokens = { input: number; cached: number; output: number; cacheWrite?: number };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
-// Exact paths only. No wildcard or "cost" name heuristic: an addition needs
-// documented, non-token accounting semantics. engy docs do not list any yet.
-export const IGNORED_USAGE_FIELDS: Record<Provider, readonly string[]> = {
-  openai: [], google: [], deepseek: [], engy: [],
-};
+
+// Exact non-token metadata fields verified in live Gemini native generateContent responses.
+export const IGNORED_USAGE_FIELDS: readonly string[] = ['serviceTier'];
 export const MAX_UNKNOWN_USAGE_PATHS = 16;
 export const MAX_USAGE_PATH_LENGTH = 128;
+
 export function safeUsagePaths(paths: string[]): string[] {
   return [...new Set(paths.filter(path => path.length <= MAX_USAGE_PATH_LENGTH
-    && /^usage(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(path)))].slice(0, MAX_UNKNOWN_USAGE_PATHS);
+    && /^(?:usage|usageMetadata)(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(path)))].slice(0, MAX_UNKNOWN_USAGE_PATHS);
 }
-export function readUsage(provider: Provider, value: unknown): Tokens | null {
+
+const MODALITY_DETAIL_FIELDS = new Set(['promptTokensDetails', 'candidatesTokensDetails', 'cacheTokensDetails']);
+const KNOWN_COUNT_FIELDS = new Set(['promptTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount', 'cachedContentTokenCount', 'totalTokenCount']);
+
+// Parse Gemini native generateContent usageMetadata strictly (fail-closed on unknown fields).
+export function readUsage(value: unknown): Tokens | null {
   if (!record(value)) return null;
-  // Only accept fields whose accounting semantics fit the reservation. A new
-  // field needs review before any further paid calls, even if its value is zero.
-  const known = new Set(['prompt_tokens', 'completion_tokens', 'total_tokens',
-    ...(provider === 'deepseek' || provider === 'engy' ? ['prompt_cache_hit_tokens', 'prompt_cache_miss_tokens'] : []),
-    'prompt_tokens_details.cached_tokens', 'prompt_tokens_details.cache_write_tokens',
-    // OpenAI-style reasoning tokens (engy / DeepSeek report them too); see the output rule below.
-    ...(provider === 'google' ? [] : ['completion_tokens_details.reasoning_tokens'])]);
   const unknownPaths: string[] = [];
   let unrecognized = false;
-  function scan(obj: Record<string, unknown>, prefix = ''): boolean {
-    let valid = true;
-    for (const [key, n] of Object.entries(obj)) {
-      const path = prefix + key;
-      if (path === 'prompt_tokens_details' || path === 'completion_tokens_details') {
-        if (!record(n)) valid = false;
-        else if (!scan(n, path + '.')) valid = false;
-      } else {
-        if (IGNORED_USAGE_FIELDS[provider].includes(path)) continue;
-        if (!known.has(path)) {
-          unrecognized = true;
-          if (unknownPaths.length < MAX_UNKNOWN_USAGE_PATHS) unknownPaths.push(`usage.${path}`);
-        } else if (!count(n)) valid = false;
-      }
+  let valid = true;
+
+  for (const [key, field] of Object.entries(value)) {
+    if (IGNORED_USAGE_FIELDS.includes(key)) {
+      if (typeof field !== 'string') valid = false;
+      continue;
     }
-    return valid;
+    if (MODALITY_DETAIL_FIELDS.has(key)) {
+      if (!Array.isArray(field)) { valid = false; continue; }
+      for (const entry of field) {
+        if (!record(entry)) { valid = false; continue; }
+        for (const [subKey, subVal] of Object.entries(entry)) {
+          if (subKey === 'modality') {
+            if (typeof subVal !== 'string') valid = false;
+          } else if (subKey === 'tokenCount') {
+            if (!count(subVal)) valid = false;
+          } else {
+            unrecognized = true;
+            if (unknownPaths.length < MAX_UNKNOWN_USAGE_PATHS) unknownPaths.push(`usageMetadata.${key}.${subKey}`);
+          }
+        }
+      }
+      continue;
+    }
+    if (!KNOWN_COUNT_FIELDS.has(key)) {
+      unrecognized = true;
+      if (unknownPaths.length < MAX_UNKNOWN_USAGE_PATHS) unknownPaths.push(`usageMetadata.${key}`);
+      continue;
+    }
+    if (!count(field)) valid = false;
   }
-  const valid = scan(value);
+
   if (unrecognized) throw new AiError('usage_unrecognized', safeUsagePaths(unknownPaths));
-  if (!valid || !count(value.prompt_tokens) || !count(value.completion_tokens)) return null;
-  const input = value.prompt_tokens;
-  if (provider === 'engy') {
-    const hit = value.prompt_cache_hit_tokens, miss = value.prompt_cache_miss_tokens;
-    if (count(hit) && hit > input || count(miss) && miss > input) return null;
-    if (count(hit) && count(miss) && miss !== input - hit) return null;
+  if (!valid || !count(value.promptTokenCount) || !count(value.candidatesTokenCount)) return null;
+
+  const input = value.promptTokenCount;
+  const cached = count(value.cachedContentTokenCount) ? value.cachedContentTokenCount : 0;
+  const candidates = value.candidatesTokenCount;
+  const thoughts = count(value.thoughtsTokenCount) ? value.thoughtsTokenCount : 0;
+  if (cached > input) return null;
+
+  let output = candidates + thoughts;
+  if (count(value.totalTokenCount)) {
+    if (value.totalTokenCount < input) return null;
+    output = Math.max(output, value.totalTokenCount - input);
   }
-  let cached = 0, cacheWrite = 0, output = value.completion_tokens;
-  if (provider === 'deepseek') {
-    if (count(value.prompt_cache_hit_tokens)) cached = value.prompt_cache_hit_tokens;
-    if (count(value.prompt_cache_miss_tokens) && cached + value.prompt_cache_miss_tokens !== input) return null;
-  } else if (record(value.prompt_tokens_details) && count(value.prompt_tokens_details.cached_tokens)) cached = value.prompt_tokens_details.cached_tokens;
-  if (record(value.prompt_tokens_details) && 'cache_write_tokens' in value.prompt_tokens_details) {
-    if (!count(value.prompt_tokens_details.cache_write_tokens)) return null;
-    cacheWrite = value.prompt_tokens_details.cache_write_tokens;
-  }
-  if (provider === 'google' && count(value.total_tokens)) output = Math.max(output, value.total_tokens - input);
-  // Reasoning is normally inside completion_tokens. If the numbers show it is not
-  // (reasoning > completion, or total exceeds prompt + completion), count it on top.
-  if (provider !== 'google' && record(value.completion_tokens_details) && 'reasoning_tokens' in value.completion_tokens_details) {
-    const reasoning = value.completion_tokens_details.reasoning_tokens;
-    if (!count(reasoning)) return null;
-    if (reasoning > output) output += reasoning;
-  }
-  if (provider !== 'google' && count(value.total_tokens)) output = Math.max(output, value.total_tokens - input);
-  if (cached + cacheWrite > input) return null;
-  return { input, cached, output, ...(cacheWrite ? { cacheWrite } : {}) };
+  return { input, cached, output };
 }
+
 export const tokenCost = (tokens: Tokens, price: Price) =>
   ((tokens.input - tokens.cached - (tokens.cacheWrite ?? 0)) * price.input_per_mtok
     + tokens.cached * price.cached_input_per_mtok + (tokens.cacheWrite ?? 0) * price.cache_write_per_mtok
     + tokens.output * price.output_per_mtok) / 1_000_000;
+
 export const estimatedCost = (input: number, output: number, price: Price) =>
   (input * Math.max(price.input_per_mtok, price.cache_write_per_mtok) + output * price.output_per_mtok) / 1_000_000;
+
 export function japanDayStart(now: number) {
   const offset = 9 * 60 * 60 * 1000;
   return Math.floor((now + offset) / 86_400_000) * 86_400_000 - offset;
-}
-
-export function pacificDayStart(now: number): number {
-  const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
-  const parts = (time: number) => Object.fromEntries(formatter.formatToParts(time).map(part => [part.type, Number(part.value)]));
-  const date = parts(now);
-  const midnight = Date.UTC(date.year, date.month - 1, date.day);
-  // At UTC midnight it is still the previous afternoon in Los Angeles; its offset
-  // is also the offset at local midnight, before either DST transition at 2 AM.
-  const local = parts(midnight);
-  const offset = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second) - midnight;
-  return midnight - offset;
 }

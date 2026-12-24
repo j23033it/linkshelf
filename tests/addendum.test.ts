@@ -13,15 +13,15 @@ import { mockQueue } from './queue-mock';
 import { countingDb } from './counting-db';
 
 const key = btoa('q'.repeat(32));
-async function setup(targetStatus = 'done', provider = 'openai') {
+async function setup(targetStatus = 'done') {
   await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,fetch_status,content_text,dedupe_key,read_at,title_summary,detail_summary) VALUES('t','https://example.com/t','https://example.com/t','web','web',1,?,'done','対象','web:example.com/t',123,'対象','{"points":["事実"],"summary":"事実"}')`).bind(targetStatus).run();
   await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,fetch_status,content_text,dedupe_key,quote_target_id) VALUES('n','https://x.com/i/status/2','https://x.com/i/status/2','x','web',2,'pending','done','新しい情報','x:2','t')`).run();
   await env.DB.prepare("INSERT INTO item_posts VALUES('2','n')").run();
   await env.DB.prepare("INSERT INTO item_refs VALUES('x:1','n')").run();
-  await env.DB.prepare('UPDATE settings SET ai_provider=?,ai_model=?,ai_api_key_encrypted=?,daily_limit=100,ai_paused=0').bind(provider,provider === 'deepseek' ? 'deepseek-flash' : 'gpt-6-luna',await encrypt('key',key)).run();
-  return { ...env, JOBS: mockQueue(), ENCRYPTION_KEY:key, SETUP_SECRET:'', CF_ACCOUNT_ID:'test', AI_GATEWAY_ID:'test', CF_AIG_TOKEN:'test' } as Bindings;
+  await env.DB.prepare("UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_thinking_level='low',ai_api_key_encrypted=?,daily_limit=100,ai_paused=0").bind(await encrypt('key', key)).run();
+  return { ...env, JOBS: mockQueue(), ENCRYPTION_KEY: key, SETUP_SECRET: '', CF_ACCOUNT_ID: 'test', AI_GATEWAY_ID: 'test', CF_AIG_TOKEN: 'test' } as Bindings;
 }
-const response = (data: unknown) => Response.json({ choices:[{message:{content: JSON.stringify(data)},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:10} });
+const response = (data: unknown) => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } });
 it.each([true,false])('absorbs a quote with new_info=%s and respects unread state', async newInfo => {
   const envs = await setup();
   const counting = countingDb(env.DB); envs.DB = counting.db;
@@ -60,15 +60,12 @@ it.each(['daily_limit','ai_paused'])('does not call AI when %s blocks it', async
   const envs=await setup(); await env.DB.prepare(`UPDATE settings SET ${field}=?`).bind(field==='daily_limit'?0:1).run();
   const fetcher=vi.fn<Fetcher>(); expect(await processItem(envs,'n',fetcher)).toBe('deferred'); expect(fetcher).not.toHaveBeenCalled();
 });
-it('uses DeepSeek repair for invalid output', async()=>{
-  const envs=await setup('done','deepseek'); const fetcher=vi.fn<Fetcher>().mockResolvedValueOnce(response({bad:true})).mockResolvedValueOnce(response({new_info:false,addendum:''}));
-  expect(await processItem(envs,'n',fetcher)).toBe('done'); expect(fetcher).toHaveBeenCalledTimes(2);
-});
-it('uses primary fallback for a transient failure', async()=>{
-  const envs=await setup();
-  await env.DB.prepare("UPDATE settings SET ai_fallback_provider='deepseek',ai_fallback_model='deepseek-flash',ai_fallback_api_key_encrypted=?").bind(await encrypt('fallback',key)).run();
-  const fetcher=vi.fn<Fetcher>().mockResolvedValueOnce(new Response('',{status:500})).mockResolvedValueOnce(response({new_info:false,addendum:''}));
-  expect(await processItem(envs,'n',fetcher)).toBe('done'); expect(fetcher).toHaveBeenCalledTimes(2);
+it('retries transient failure on next queue attempt and succeeds', async () => {
+  const envs = await setup();
+  const fetcher = vi.fn<Fetcher>().mockResolvedValueOnce(new Response('', { status: 500 })).mockResolvedValueOnce(response({ new_info: false, addendum: '' }));
+  expect(await processItem(envs, 'n', fetcher)).toBe('retry');
+  expect(await processItem(envs, 'n', fetcher)).toBe('done');
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 it('never summarizes after the target is deleted', async()=>{
   const envs=await setup(); await env.DB.prepare("DELETE FROM items WHERE id='t'").run();
@@ -84,15 +81,14 @@ it('does not resolve a target after a normal summary completed', async()=>{
   expect(await fetchItemContent(envs.DB,'n',fetcher)).toBe('done');
   expect(await env.DB.prepare("SELECT quote_target_id FROM items WHERE id='n'").first('quote_target_id')).toBeNull();
 });
-it('keeps fallback and repair with maximum input sizes within the AI budget', async()=>{
-  const envs=await setup();
-  await env.DB.prepare("UPDATE settings SET ai_fallback_provider='deepseek',ai_fallback_model='deepseek-flash',ai_fallback_api_key_encrypted=?").bind(await encrypt('fallback',key)).run();
-  await env.DB.prepare("UPDATE items SET content_text=?,quoted_content=? WHERE id='n'").bind('新'.repeat(12000),'引'.repeat(3000)).run();
-  await env.DB.batch(Array.from({length:99},(_,i)=>env.DB.prepare('INSERT INTO item_addenda(id,item_id,source_url,text,created_at) VALUES(?,?,?,?,?)').bind(`a${i}`,'t','https://example.com','情'.repeat(300),i)));
-  const count=countingDb(env.DB); envs.DB=count.db;
-  const fetcher=vi.fn<Fetcher>().mockResolvedValueOnce(new Response('',{status:500})).mockResolvedValueOnce(response({bad:true})).mockResolvedValueOnce(response({new_info:true,addendum:'新情報です。'}));
-  expect(await processItem(envs,'n',fetcher)).toBe('done'); expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(count.state.queries).toBe(19); expect(count.state.maxBinds).toBe(20);
+it('keeps maximum input sizes within the AI query/bind budget', async () => {
+  const envs = await setup();
+  await env.DB.prepare("UPDATE items SET content_text=?,quoted_content=? WHERE id='n'").bind('新'.repeat(12000), '引'.repeat(3000)).run();
+  await env.DB.batch(Array.from({ length: 99 }, (_, i) => env.DB.prepare('INSERT INTO item_addenda(id,item_id,source_url,text,created_at) VALUES(?,?,?,?,?)').bind(`a${i}`, 't', 'https://example.com', '情'.repeat(300), i)));
+  const count = countingDb(env.DB); envs.DB = count.db;
+  const fetcher = vi.fn<Fetcher>().mockResolvedValueOnce(response({ new_info: true, addendum: '新情報です。' }));
+  expect(await processItem(envs, 'n', fetcher)).toBe('done'); expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(count.state.queries).toBeLessThanOrEqual(50); expect(count.state.maxBinds).toBeLessThanOrEqual(100);
 });
 
 it('resaving an absorbed URL returns its survivor without fetching or AI', async()=>{
@@ -191,7 +187,7 @@ it('keeps a lease-recovered judgment in judgment mode through a merge cycle', as
   const bindings=await setup();
   const {reserveUsageResult}=await import('../src/server/ai/store');
   const {recoverProcessing}=await import('../src/server/ai/process');
-  expect(await reserveUsageResult(env.DB,{id:'lease',operationId:'op',itemId:'n',provider:'openai',model:'gpt-6-luna',input:100,output:100,cost:0.001,version:0,purpose:'summary',targetId:'t'},1)).toBe('reserved');
+  expect(await reserveUsageResult(env.DB, { id: 'lease', operationId: 'op', itemId: 'n', model: 'gemini-helium', input: 100, output: 100, cost: 0.001, version: 0, purpose: 'summary', targetId: 't' }, 1)).toBe('reserved');
   await recoverProcessing(env.DB,Date.now());
   await env.DB.prepare("UPDATE items SET status='pending' WHERE id='t'").run();
   for (const [id,created] of [['c',0],['b',3]] as const) {

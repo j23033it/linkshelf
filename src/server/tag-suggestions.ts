@@ -2,8 +2,8 @@ import type { Context } from 'hono';
 import type { AppEnv } from './types';
 import { decrypt } from './crypto';
 import { AiError, estimatedCost, TAG_SUGGESTIONS_SCHEMA, type Price } from './ai/model';
-import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, requestBody } from './ai/gateway';
-import { getSettings, modelPrice, reserveUsage, settleUsage } from './ai/store';
+import { estimateInputTokens, gatewayCall, gatewayReady, logAiCall, maxOutputTokensFor, requestBody } from './ai/gateway';
+import { activeAiConfig, getSettings, modelPrice, reserveUsage, settleUsage } from './ai/store';
 import { insertTagsSql, mergeTagStatements, renameTagStatements, type SqlStatement, type TagRow } from './tags';
 import { tagKey } from '../shared/tag';
 
@@ -123,11 +123,10 @@ export async function suggestTags(c: Context<AppEnv>) {
   // outside the daily item count when the limit allows them.
   if (settings.daily_limit <= 0) return c.json({ error: 'daily_limit_reached' }, 409);
   if (settings.ai_paused) return c.json({ error: 'ai_paused', pause_reason: settings.ai_pause_reason }, 409);
-  const { provider, model, encryptedKey } = { provider: settings.ai_provider, model: settings.ai_model,
-    encryptedKey: settings.ai_api_key_encrypted };
-  if (!provider || !model || !encryptedKey || !gatewayReady(c.env)) return c.json({ error: 'ai_not_configured' }, 409);
-  if (settings.ai_primary_cooldown_until > Date.now()) return c.json({ error: 'ai_admission_deferred' }, 409);
-  const price: Price | null = await modelPrice(db, provider, model);
+  const config = activeAiConfig(settings);
+  if (!config || !gatewayReady(c.env)) return c.json({ error: 'ai_not_configured' }, 409);
+  const { model, thinkingLevel, encryptedKey } = config;
+  const price: Price | null = await modelPrice(db, model);
   if (!price) return c.json({ error: 'unknown_model_price' }, 409);
   // Reserve the shared 60-second slot atomically before any external call.
   const now = Date.now();
@@ -140,21 +139,23 @@ export async function suggestTags(c: Context<AppEnv>) {
   let key: string;
   try { key = await decrypt(encryptedKey, c.env.ENCRYPTION_KEY); }
   catch { return c.json({ error: 'api_key_unavailable' }, 409); }
-  const body = requestBody(provider, model, suggestionMessages(tags), MAX_TAG_SUGGESTION_OUTPUT_TOKENS,
-    false, TAG_SUGGESTIONS_SCHEMA, 'tag_suggestions');
+  const maxOutputTokens = Math.max(MAX_TAG_SUGGESTION_OUTPUT_TOKENS, maxOutputTokensFor(thinkingLevel));
+  const body = requestBody(suggestionMessages(tags), maxOutputTokens, thinkingLevel, false, TAG_SUGGESTIONS_SCHEMA);
   const input = estimateInputTokens(body);
   if (input > 70_000) return c.json({ error: 'ai_input_too_large' }, 409);
   const id = crypto.randomUUID();
-  if (!await reserveUsage(db, { id, operationId: id, itemId: null, provider, model, input,
-    output: MAX_TAG_SUGGESTION_OUTPUT_TOKENS, cost: estimatedCost(input, MAX_TAG_SUGGESTION_OUTPUT_TOKENS, price),
-    version: settings.ai_config_version, purpose: 'tag_suggest', slot: 'primary', accounting: price.accounting }))
+  if (!await reserveUsage(db, {
+    id, operationId: id, itemId: null, model, input,
+    output: maxOutputTokens, cost: estimatedCost(input, maxOutputTokens, price),
+    version: settings.ai_config_version, purpose: 'tag_suggest',
+  }))
     return c.json({ error: 'ai_admission_deferred' }, 409);
   // One call only. No fallback, repair, or retry; settlement runs on every path.
   let result;
-  try { result = await gatewayCall(c.env, provider, key, body, price); }
+  try { result = await gatewayCall(c.env, model, key, body, price); }
   catch (error) {
     const code = error instanceof AiError ? error.message : 'ai_failed';
-    logAiCall(provider, model, error instanceof AiError && error.diagnostics ? error.diagnostics : { http_status: null, duration_ms: 0 }, code);
+    logAiCall(model, error instanceof AiError && error.diagnostics ? error.diagnostics : { http_status: null, duration_ms: 0 }, code);
     const stopped = await settleUsage(db, id, null, price, code, true, error instanceof AiError ? error.unknownUsagePaths : []);
     return c.json({ error: stopped ?? code }, 502);
   }
@@ -165,11 +166,11 @@ export async function suggestTags(c: Context<AppEnv>) {
   } catch (error) {
     const code = error instanceof AiError ? error.message : 'invalid_ai_output';
     const stopped = await settleUsage(db, id, result.usage, price, code);
-    logAiCall(provider, model, result.diagnostics, stopped ?? code);
+    logAiCall(model, result.diagnostics, stopped ?? code);
     return c.json({ error: stopped ?? code }, 502);
   }
   const stopped = await settleUsage(db, id, result.usage, price);
-  logAiCall(provider, model, result.diagnostics, stopped ?? 'ok');
+  logAiCall(model, result.diagnostics, stopped ?? 'ok');
   return stopped ? c.json({ error: stopped }, 502) : c.json(suggestions);
 }
 

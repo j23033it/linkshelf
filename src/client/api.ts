@@ -11,7 +11,7 @@ export function readAiTestResult(data: unknown): AiTestResult | undefined {
     || !Array.isArray(d.unknown_usage_paths)) return;
   return { ok: d.ok, reason: d.reason, http_status: d.http_status as number | null, duration_ms: d.duration_ms,
     unknown_usage_paths: d.unknown_usage_paths.filter((p): p is string => typeof p === 'string' && p.length <= 128
-      && /^usage(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(p)).slice(0, 16) };
+      && /^(?:usage|usageMetadata)(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,63})+$/.test(p)).slice(0, 16) };
 }
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status: number, readonly aiTestResult?: AiTestResult,

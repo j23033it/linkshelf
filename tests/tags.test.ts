@@ -23,7 +23,7 @@ async function request(path: string, method = 'GET', body?: unknown, envBindings
 }
 async function configure(extra = '') {
   const encrypted = await encrypt('test-provider-key', secret);
-  await env.DB.prepare(`UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted=?,tag_suggested_at=0${extra ? ', ' + extra : ''}`)
+  await env.DB.prepare(`UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_thinking_level='low',ai_api_key_encrypted=?,tag_suggested_at=0${extra ? ', ' + extra : ''}`)
     .bind(encrypted).run();
 }
 async function tag(id: string, name: string, nameKey: string | null = tagKey(name)) {
@@ -34,8 +34,8 @@ async function item(id: string) {
   await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,dedupe_key)
     VALUES(?,?,?,'web','web',0,?)`).bind(id, url, url, url).run();
 }
-const completion = (data: unknown, usage: unknown = { prompt_tokens: 100, completion_tokens: 50 }) =>
-  Response.json({ choices: [{ message: { content: JSON.stringify(data) }, finish_reason: 'stop' }], usage });
+const completion = (data: unknown, usageMetadata: unknown = { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 }) =>
+  Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] }, finishReason: 'STOP' }], usageMetadata });
 
 describe('canonical tag keys and name resolution', () => {
   it('collapses case, width, whitespace, hyphen variants, underscores, dots and middle dots', () => {
@@ -91,9 +91,10 @@ describe('tag suggestion and apply API', () => {
       renames: [{ from: { id: 'b', name: 'github', count: 1 }, to: 'GitHub' }],
     });
     expect(fetch).toHaveBeenCalledOnce();
-    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({
-      max_completion_tokens: 1000,
-      response_format: { type: 'json_schema', json_schema: { name: 'tag_suggestions', strict: true } },
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).generationConfig).toMatchObject({
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'low' },
     });
     expect(await env.DB.prepare('SELECT purpose,service_slot,state FROM ai_usage').first())
       .toEqual({ purpose: 'tag_suggest', service_slot: 'primary', state: 'settled' });
@@ -115,16 +116,14 @@ describe('tag suggestion and apply API', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM ai_usage').first<{ n: number }>()).toEqual({ n: 0 });
   });
-  it('uses only the primary slot, never falls back, and settles the failed reservation', async () => {
+  it('calls Gemini Helium once without retries and settles the failed reservation', async () => {
     await configure("cost_limit_1h=100,cost_limit_24h=100");
-    await env.DB.prepare(`UPDATE settings SET ai_fallback_provider='engy',ai_fallback_model='deepseek-v4.1-flash-1017',
-      ai_fallback_api_key_encrypted=?`).bind(await encrypt('fallback-key', secret)).run();
     await tag('a', 'One'); await tag('b', 'Two');
     vi.mocked(fetch).mockResolvedValue(new Response('', { status: 503 }));
     const response = await request('/api/tags/suggestions', 'POST', {});
     expect(response.status).toBe(502);
     expect(fetch).toHaveBeenCalledOnce();
-    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/openai/chat/completions');
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/google-ai-studio/v1beta/models/gemini-helium:generateContent');
     expect(await env.DB.prepare('SELECT purpose,service_slot,state,error FROM ai_usage').first())
       .toEqual({ purpose: 'tag_suggest', service_slot: 'primary', state: 'uncertain', error: 'ai_http_503' });
   });

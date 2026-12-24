@@ -12,9 +12,11 @@ import { delivery, mockQueue } from './queue-mock';
 const key = btoa('q'.repeat(32)), jobs = mockQueue();
 const bindings: Bindings = { ...env, JOBS: jobs, AI: undefined, RP_ID: 'localhost', APP_ORIGIN: 'http://localhost:5173',
   SETUP_SECRET: '', ENCRYPTION_KEY: key, CF_AIG_TOKEN: 'test-token', CF_ACCOUNT_ID: 'test-account', AI_GATEWAY_ID: 'test-gateway' };
-const completion = () => Response.json({ choices: [{ message: { content: JSON.stringify({ title: '記事の内容を表す日本語タイトルです',
-  points: ['要点その一です', '要点その二です', '要点その三です'], summary: '日本語の要約本文です。', tags: ['技術'], list_ids: [] }) }, finish_reason: 'stop' }],
-  usage: { prompt_tokens: 100, completion_tokens: 50 } });
+const completion = () => Response.json({
+  candidates: [{ content: { parts: [{ text: JSON.stringify({ title: '記事の内容を表す日本語タイトルです',
+    points: ['要点その一です', '要点その二です', '要点その三です'], summary: '日本語の要約本文です。', tags: ['技術'], list_ids: [] }) }] }, finishReason: 'STOP' }],
+  usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 },
+});
 const row = (id: string) => env.DB.prepare('SELECT * FROM items WHERE id=?').bind(id).first();
 async function item(id: string, fetched = true, source = 'web') {
   const url = `https://example.com/${id}`;
@@ -24,7 +26,7 @@ async function item(id: string, fetched = true, source = 'web') {
   return id;
 }
 async function configure() {
-  await env.DB.prepare(`UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted=?`).bind(await encrypt('test-provider-key', key)).run();
+  await env.DB.prepare(`UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_thinking_level='low',ai_api_key_encrypted=?`).bind(await encrypt('test-provider-key', key)).run();
 }
 describe('queue consumers and durable backlog recovery', () => {
   beforeEach(async () => {
@@ -42,8 +44,8 @@ describe('queue consumers and durable backlog recovery', () => {
     else {
       await item('used');
       await env.DB.prepare('UPDATE settings SET daily_limit=1').run();
-      expect(await reserveUsage(env.DB, { id: 'daily-used', operationId: 'daily-used', itemId: 'used', provider: 'openai',
-        model: 'gpt-6-luna', input: 100, output: 100, cost: 0.001, version: 0, purpose: 'summary' })).toBe(true);
+      expect(await reserveUsage(env.DB, { id: 'daily-used', operationId: 'daily-used', itemId: 'used',
+        model: 'gemini-helium', input: 100, output: 100, cost: 0.001, version: 0, purpose: 'summary' })).toBe(true);
       await env.DB.prepare(`UPDATE items SET status='done',ai_claim_id=NULL,ai_started_at=NULL WHERE id='used'`).run();
     }
     for (let i = 0; i < 5; i++) expect(await requeuePending(bindings)).toBe(0);
@@ -244,7 +246,7 @@ describe('queue consumers and durable backlog recovery', () => {
   });
   it('recovers stale claims and orphan costs without processing bodies or retrying exhausted work', async () => {
     const now = Date.now(), id = await item('stale-ai');
-    await reserveUsage(env.DB, { id: 'stale', operationId: 'stale', itemId: id, provider: 'openai', model: 'gpt-6-luna',
+    await reserveUsage(env.DB, { id: 'stale', operationId: 'stale', itemId: id, model: 'gemini-helium',
       input: 100, output: 100, cost: 0.01, version: 0, purpose: 'summary' }, now - AI_LEASE_MS - 1);
     await item('stale-fetch', false); await item('exhausted', false); await item('active', false);
     await env.DB.prepare(`UPDATE items SET fetch_status='fetching',fetch_attempts=CASE id WHEN 'exhausted' THEN 3 ELSE 1 END,
@@ -259,7 +261,7 @@ describe('queue consumers and durable backlog recovery', () => {
     const now = Date.parse('2026-10-26T14:59:59.999Z');
     await item('today'); await item('tomorrow'); await item('import', true, 'karakeep');
     await env.DB.prepare('UPDATE settings SET daily_limit=1').run();
-    await reserveUsage(env.DB, { id: 'u', operationId: 'u', itemId: 'today', provider: 'openai', model: 'gpt-6-luna',
+    await reserveUsage(env.DB, { id: 'u', operationId: 'u', itemId: 'today', model: 'gemini-helium',
       input: 100, output: 100, cost: 0.001, version: 0, purpose: 'summary' }, now);
     expect(await requeuePending(bindings, 100, now)).toBe(1);
     expect(jobs.sendBatch).toHaveBeenLastCalledWith([{ body: { type: 'ai', itemId: 'import' } }]);

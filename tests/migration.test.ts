@@ -174,7 +174,7 @@ describe('offline karakeep conversion and import queue admission', () => {
   it('admits only first imported AI reservation past zero cost/daily gates, never past a 429 stop', async () => {
     const data = await seed(), id = data.items.find(item => item.kind === 'web')!.id;
     await env.DB.prepare("UPDATE settings SET daily_limit=0,cost_limit_1h=0,cost_limit_24h=0,ai_paused=1,ai_pause_reason='gateway_429'").run();
-    const reservation = { id: 'r1', operationId: 'o1', itemId: id, provider: 'openai' as const, model: 'gpt-6-luna', input: 100, output: 100, cost: 0.1, version: 0, purpose: 'summary' as const };
+    const reservation = { id: 'r1', operationId: 'o1', itemId: id, model: 'gemini-helium', input: 100, output: 100, cost: 0.1, version: 0, purpose: 'summary' as const };
     expect(await reserveUsage(env.DB, reservation)).toBe(false);
     await env.DB.prepare("UPDATE settings SET ai_pause_reason='cost_limit'").run();
     expect(await reserveUsage(env.DB, reservation)).toBe(true);
@@ -204,7 +204,7 @@ describe('offline karakeep conversion and import queue admission', () => {
   it('spaces only imported X fetches in mixed Cron batches, leaving web and AI jobs undelayed', async () => {
     await seed();
     await env.DB.prepare("INSERT INTO items(id,url,canonical_url,kind,source,created_at) VALUES('web-fetch','https://example.com/new','https://example.com/new','web','web',0)").run();
-    await env.DB.prepare("UPDATE settings SET ai_provider='openai',ai_model='gpt-6-luna',ai_api_key_encrypted='fixture'").run();
+    await env.DB.prepare("UPDATE settings SET ai_provider='google',ai_model='gemini-helium',ai_api_key_encrypted='fixture'").run();
     expect(await requeuePending(bindings)).toBe(3);
     const sent = [...jobs.sendBatch.mock.calls[0][0]];
     expect(sent.filter(message => message.body.type === 'ai' || message.body.itemId === 'web-fetch')
