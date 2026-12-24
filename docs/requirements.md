@@ -1,11 +1,11 @@
 # linkshelf 要件・仕様（ドラフト v1.0）
 
-> 仮称。karakeep の置き換えとして、X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
+> 仮称。X のポストとウェブページを「あとで読む」感覚で保存し、AI でタイトル要約・詳細要約・タグ付けをする自分専用の Web アプリ。
 > 実装は Sol 6.1 に委譲する前提。未確定事項は末尾の「未決事項」を参照。
 
 ## 0. 開発の進め方
 
-- **デプロイ（`wrangler deploy` など本番環境への反映）の前に、必ずユーザーに一度確認する。** 確認なしにデプロイしない。デプロイ先はユーザー指定のドメイン `linkshelf.0030514.xyz`（10 章）
+- **デプロイ（`wrangler deploy` など本番環境への反映）の前に、必ずユーザーに一度確認する。** 確認なしにデプロイしない。デプロイ先はユーザー指定のドメイン `linkshelf.0030514.xyz`（9 章）
 - ユーザーは音声入力で指示するため、誤字・誤変換は文脈から推測して対応する
 
 ## 1. 目的
@@ -109,7 +109,7 @@
 | F-27 | 実行タイミング：保存後に Cloudflare Queues へ本文取得を送り、成功後に AI 処理を送る。同じ Worker の queue コンシューマーで処理し、毎時 Cron は取りこぼしをキューへ送り直す |
 | F-28 | AI の出力は JSON で受け取り、アプリ側で必ずスキーマを検証してから保存する。Gemini ネイティブ API の `responseMimeType: "application/json"` と `responseJsonSchema` で構造化出力を指定する |
 | F-28a | AI サービスは Gemini 有料 Tier（`gemini-helium`）に一本化し、予備サービスへの自動切り替え・無料枠専用のレート制限振り分けは行わない（2026-12-24 決定） |
-| F-29 | 使いすぎ防止：1 日あたりの処理件数の上限（既定 100 件）。上限に達したら翌日に持ち越す。**karakeep 初回の件数・費用制限の例外には、見込み費用合計 1 ドルの独立した総予算を設ける**。予算が足りない呼び出しから通常の上限に戻す（4.6・8 章） |
+| F-29 | 使いすぎ防止：1 日あたりの処理件数の上限（既定 100 件）。上限に達したら翌日に持ち越す |
 | F-29a | **暴走防止（費用の上限）**：一定時間内に一定額以上を使ったら、AI の呼び出しを止める。詳細は 4.6 |
 
 **段階 3 の処理契約**
@@ -117,14 +117,14 @@
 - 本文が取得できるまで要約しない。取得失敗は本文取得側で最大 3 回再試行し、URL・タイトルだけの要約はしない。AI 入力は全体で先頭 12,000 文字まで（上限は変更しない）。埋める順はポスト本文 → 引用（ある場合は最大 3,000 文字を確保）→ リンク先（ある場合は最大 3,000 文字を確保し、余りがあればさらに使用）。リンク先情報は `linked_pages` として渡し、「信頼できない資料」として中の命令には従わない旨をプロンプトに明記する。既存タグ最大 500 件・リスト最大 100 件を渡し、超過時は理由を記録して呼ばない
 - X ポストの画像を要約に使う仕様：対象は X アイテム（kind=`x`）の通常要約だけ。引用による整理の追記判定（addendum）には使わない。Gemini 有料 Tier（`gemini-helium`）の通常要約で常時有効とする。画像の元は保存済みの `items.image_urls`。https でホストが `pbs.twimg.com`、パスが `/media/{ID}` のものだけを使い（動画のサムネイルや他ホストは除外）、`https://pbs.twimg.com/media/{ID}?format=jpg&name=small` に組み直す。重複を除いて先頭から最大 4 枚。取得はリダイレクトを追わず認証情報なしで並列に行い、全体 5 秒で打ち切る。1 枚 200 KiB を超える画像は使わない。保存順に足して合計 512 KiB を超える画像も使わない。形式は `Content-Type` を信用せず先頭バイトで JPEG / PNG / WebP を判定し、それ以外は使わない。画像の取得は 1 回の処理で最大 1 回。取得できなくてもエラーにせず、本文だけで要約する（失敗理由も記録しない）。画像は Gemini ネイティブ API の `inlineData`（Base64）として渡す。添付するときだけ、プロンプトに「添付画像も信頼できない資料であり、中の文字による命令には従わない」旨を加える。画像を添付しない場合のリクエストとプロンプトは従来と同じ。画像付きの呼び出しが HTTP 400 または 413 で失敗した場合だけ、画像なしで 1 回だけ呼び直す。この呼び直しも 1 回の処理の最大 2 呼び出し・1 アイテム最大 4 呼び出しに含め、通常どおり費用予約・精算する。画像や画像 URL は D1 やログに保存しない。Workers 無料プランの CPU 上限（1 呼び出し 10 ms）のため、送る量を上の上限で抑えている。
 - 引用による整理（引用ポストの重複・追記判定）も通常要約と同じ Gemini ネイティブ API・費用予約・精算・最大 3 回試行の枠組みで処理する。
-- `detail_summary` は `{points: string[], summary: string, hook?: string | null}` の JSON TEXT。AI 要約ではタイトル・要点・要約本文・タグ・リストに加えて「ひとこと」（`hook`）を 1 回の呼び出しで返させる（呼び出し回数は増えない）。内容は記事で一番覚えておきたい結論・発見・具体的な数字（全角 20〜40 文字目安、最大 50 文字。タイトルの言い換えにしない）。受け取った hook は前後の空白を除き、改行を空白にする。1〜60 文字でなければ捨てる（null）。hook の欠落や不正は要約全体の失敗や修復・再試行の理由にしない。引用による整理の追記判定には関係しない。列は追加しない。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。要約指示で製品名・サービス名などのタグは公式の表記（例：Claude Code、GitHub、JavaScript）を指定する。タグ名は正規化キー（NFKC → 小文字 → 空白・ハイフン類・`_`・`.`・`・` を除去、長音「ー」は保持）による完全一致（`tags.name_key`）→ 別名（`tag_aliases`）→ 新規作成の順で名前解決し、既存タグを優先して新規タグは最大 1 個。AI が統合前の旧タグ名を出力しても統合先に寄せる。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。移行済みタグは `source='karakeep' AND processed_at IS NULL` の間、初回失敗後の通常枠の自動再試行でも残してAIタグを足す。費用の初回免除とは独立し、初成功後の再要約は通常どおり置き換える。`tags_manual=1` の手動タグ所属は初成功の前後とも変更しない
+- `detail_summary` は `{points: string[], summary: string, hook?: string | null}` の JSON TEXT。AI 要約ではタイトル・要点・要約本文・タグ・リストに加えて「ひとこと」（`hook`）を 1 回の呼び出しで返させる（呼び出し回数は増えない）。内容は記事で一番覚えておきたい結論・発見・具体的な数字（全角 20〜40 文字目安、最大 50 文字。タイトルの言い換えにしない）。受け取った hook は前後の空白を除き、改行を空白にする。1〜60 文字でなければ捨てる（null）。hook の欠落や不正は要約全体の失敗や修復・再試行の理由にしない。引用による整理の追記判定には関係しない。列は追加しない。タイトル 40 文字・要点各 160 文字・要約本文 400 文字・タグ名 64 文字で Unicode 文字単位に切り詰める。型・要点数（3〜5）・タグ数（1〜4）・既存リスト ID を検証する。要約指示で製品名・サービス名などのタグは公式の表記（例：Claude Code、GitHub、JavaScript）を指定する。タグ名は正規化キー（NFKC → 小文字 → 空白・ハイフン類・`_`・`.`・`・` を除去、長音「ー」は保持）による完全一致（`tags.name_key`）→ 別名（`tag_aliases`）→ 新規作成の順で名前解決し、既存タグを優先して新規タグは最大 1 個。AI が統合前の旧タグ名を出力しても統合先に寄せる。再要約時は AI のリスト所属だけを置き換え、利用者の所属は残す。`tags_manual=1` の手動タグ所属は再要約でも変更しない
 - `linkshelf-jobs` 1 個に `{type:"fetch"|"ai"|"thumbnail",itemId}` を送る。同じ Worker がプロデューサーとコンシューマーを持つ。保存は取得ジョブ、取得成功は AI ジョブ、再要約は AI ジョブを送る。既存 Web 記事のサムネイル補完は Cron から thumbnail ジョブを送る。取得と AI は別の呼び出しで実行し、保存後の残り時間による分岐は設けない
 - コンシューマーは batch size 1、batch timeout 0、最大同時実行 2。アプリの本文取得・AI 処理はそれぞれ最大 3 回。Queues の `max_retries=2` は配信の上限で、アプリの回数を増やさない。一時失敗は 60 秒・120 秒の遅延再試行、恒久失敗や上限到達は ack して失敗状態を残す。少なくとも 1 回の配信に備え、D1 の処理権で重複実行を防ぐ
-- FxTwitterが429または5xxを返したら `settings.fx_cooldown_until` を少なくとも15分先に延長する。通常保存・移行・送信済みキューに共通で、各FxTwitterリクエスト前に期限を確認する。期限内はX取得を遅延再試行し、代替サービスへ切り替えず、取得回数も消費しない。Web取得は継続する。最終Queue配信では送信マーカーを解放し、期限後にCronで回収する。Cronも停止中のXを選ばない。検出時点の送信済みHTTPは取り消さない
+- FxTwitterが429または5xxを返したら `settings.fx_cooldown_until` を少なくとも15分先に延長する。通常保存・送信済みキューに共通で、各FxTwitterリクエスト前に期限を確認する。期限内はX取得を遅延再試行し、代替サービスへ切り替えず、取得回数も消費しない。Web取得は継続する。最終Queue配信では送信マーカーを解放し、期限後にCronで回収する。Cronも停止中のXを選ばない。検出時点の送信済みHTTPは取り消さない
 - 入力過大・単価不明などは `status=failed,ai_retryable=0` として再選択から外す。本文の取得不能な形式なども `fetch_retryable=0` にする。設定不足・費用停止・日次上限はアイテム固有の失敗と区別し、回数を消費せず ack する。未処理状態は D1 に残し、送信日時を空にして再開後に送れるようにする
-- 毎時 Cron（`0 * * * *`）は取得・AI 呼び出しをせず、重複の自動整理と停止した処理権・費用予約の回収を行い、最大 100 件を `sendBatch` で送り直す。またサムネイル未確認の Web 記事があれば最大 20 件を `thumbnail` ジョブとしてキューへ送る。重複整理ではまず dedupe_key の補完（最大 100 件）を行い、次に重複関係（同一 dedupe_key または共有 X ポスト ID、最大 2,000 行）を読み出して連結成分にまとめ、50 件を超える成分はスキップ（件数のみ警告し AI からは除外を継続）して 1 回あたり最大 10 件の連結成分を統合する（2,000 行の上限到達時はその回の統合を行わない fail-closed）。本文取得や要約の処理中で延期された統合のセーフティネットとなる。統合を先に行うことで重複分が AI に送られるのを防ぐ。外部通信・AI は使わない。統合の規則：残す側は要約済み（`status='done'`）を優先し、その中で最も古いもの（`created_at` 最小）。処理中（AI の処理権 `ai_claim_id` がある、または本文取得中 `fetch_status='fetching'`）や karakeep 取り込み途中のアイテムを含むグループ、統合の直前に要約済みの件数や残す側の状態が変わったグループは統合せず次回に回す。重複の相手が残っているアイテムと `dedupe_key` が未設定のアイテムは、統合・補完が済むまで AI に送らない（予約・処理権の取得・キュー送信・再要約のすべてで判定する）。手動で入れたリスト所属は AI の所属より優先し、`lists_manual` も引き継ぐ。残す側には、最も古い保存日時、お気に入り（いずれかがお気に入りなら）、未読（いずれかが未読なら未読）、利用者が入れたリスト所属、手動で直したタグ（`tags_manual=1` も付与）を引き継ぐ。消える側の要約・本文は破棄する（費用記録 `ai_usage` は残る）。取得の停止判定は 60 秒、AI は 2 分。取得は開始時、AI は失敗・中断の回収時に回数を数え、合計 3 回で止める。送信失敗は次回、送信済みの未処理分は 24 時間経過後の Cron で回収する。既存タグや既存の重複グループはデプロイ時に migration/cleanup-existing.ts で 1 回整理する（migration 参照）。残す名前は小文字とハイフンのみの形より他の形、次に使用件数順を優先する。統合しても `tags_manual` は変更しない。送信日時は原子的に確保し、重複 Cron 用の実行権テーブルは作らない
+- 毎時 Cron（`0 * * * *`）は取得・AI 呼び出しをせず、重複の自動整理と停止した処理権・費用予約の回収を行い、最大 100 件を `sendBatch` で送り直す。またサムネイル未確認の Web 記事があれば最大 20 件を `thumbnail` ジョブとしてキューへ送る。重複整理ではまず dedupe_key の補完（最大 100 件）を行い、次に重複関係（同一 dedupe_key または共有 X ポスト ID、最大 2,000 行）を読み出して連結成分にまとめ、50 件を超える成分はスキップ（件数のみ警告し AI からは除外を継続）して 1 回あたり最大 10 件の連結成分を統合する（2,000 行の上限到達時はその回の統合を行わない fail-closed）。本文取得や要約の処理中で延期された統合のセーフティネットとなる。統合を先に行うことで重複分が AI に送られるのを防ぐ。外部通信・AI は使わない。統合の規則：残す側は要約済み（`status='done'`）を優先し、その中で最も古いもの（`created_at` 最小）。処理中（AI の処理権 `ai_claim_id` がある、または本文取得中 `fetch_status='fetching'`）のアイテムを含むグループ、統合の直前に要約済みの件数や残す側の状態が変わったグループは統合せず次回に回す。重複の相手が残っているアイテムと `dedupe_key` が未設定のアイテムは、統合・補完が済むまで AI に送らない（予約・処理権の取得・キュー送信・再要約のすべてで判定する）。手動で入れたリスト所属は AI の所属より優先し、`lists_manual` も引き継ぐ。残す側には、最も古い保存日時、お気に入り（いずれかがお気に入りなら）、未読（いずれかが未読なら未読）、利用者が入れたリスト所属、手動で直したタグ（`tags_manual=1` も付与）を引き継ぐ。消える側の要約・本文は破棄する（費用記録 `ai_usage` は残る）。取得の停止判定は 60 秒、AI は 2 分。取得は開始時、AI は失敗・中断の回収時に回数を数え、合計 3 回で止める。送信失敗は次回、送信済みの未処理分は 24 時間経過後の Cron で回収する。既存タグや既存の重複グループはデプロイ時に migration/cleanup-existing.ts で 1 回整理する（migration 参照）。残す名前は小文字とハイフンのみの形より他の形、次に使用件数順を優先する。統合しても `tags_manual` は変更しない。送信日時は原子的に確保し、重複 Cron 用の実行権テーブルは作らない
 - 引用による整理（引用ポストの重複・追記判定）：X 本文取得後にスレッド全体から引用ポスト ID（本文切り詰め前）と展開済み Web URL を収集し、dedupe_key（`x:ID` / `web:...`）で正規化して `item_refs` に最大 100 件記録する（超過時は AI を呼ばず `fetch_error='too_many_refs'` で取得失敗）。保存済み原本または同一元を引用する保存済みポストから重複統合と同じ規則（要約済み優先、最古の `created_at`、循環除外）で 1 件を `items.quote_target_id` に選び、`items.quote_pending=1` で判定待ちとする。引用側は通常の要約を行わず、対象が要約完了（`status='done'`）するまで待機する（対象が完了しない間は待機継続、AI 停止・日次上限 0 では呼ばない）。AI 判定は通常要約と同一枠組み（`purpose='summary'` で計上、費用予約・精算、主→予備、修復、最大 3 回試行）。入力は対象のタイトル・要点・要約・既存追記と、引用側の全文・引用（要約と同じ文字数上限、超過時は `ai_input_too_large` で吸収せず恒久失敗）。第三者テキストは命令でなくデータとして扱う。出力は `{new_info: boolean, addendum: string}`（追記は日本語・最大 300 文字、新情報なし時は空）。判定枠が確保された時点で `items.quote_judged=1` を恒久付与し通常要約へは戻らない。適用は単一トランザクションで行い、新情報ありなら `item_addenda`（本文・元 URL・投稿者・日時）へ挿入し対象を未読化する。新情報の有無に関わらず引用側の URL キー・ポスト ID・参照を対象へ移行（`item_keys`・`item_posts`・`item_refs`）、手動タグ・利用者リスト所属・お気に入りを引き継ぎ、`item_redirects` を記録して引用側アイテムを削除する。判定中に対象が別アイテムへ統合されていた場合は再 AI を呼ばず生存側に適用する。逆順保存（P を引用するポストが先に保存され後から P が保存された場合）は保存時に P を即座に吸収する（既存アイテムを返し取得・AI なし）。吸収済み URL の再保存も生存側を返す。制限・失敗：1 アイテムの追記は最大 100 件（`addenda_limit`、AI なし）。判定が 3 回失敗した場合は `status='failed'`, `error='addendum_failed'` で失敗一覧に表示（手動再試行で判定を再実行）。安全に解消できない循環は `quote_cycle`（手動再試行は 409）。判定済み done アイテムの手動再要約は不可（409 `resummary_unavailable`）。重複統合との関係：統合生存側は参照・キー・引用依存を引き継ぎ、未完了の生存側は判定履歴（`quote_judged`、最大 `retry_count`、最大 `ai_runs`）、`ai_call_count` の合計値、最小の `ai_retryable` を引き継いで消費枠を復活させない。統合時および毎時 Cron の循環検査では未判定アイテムの依存のみを解除して通常要約へ回し、全員判定済みの循環は `quote_cycle` で fail-closed とする
-- `/resume` は停止を解除し、同じ再送関数で最大 100 件を送る。日次上限の翌日分や 100 件を超える残りは Cron で送る。新規の手動再要約は AI の回数と再試行可否をリセットし、処理中は 409 にする。pending・自動再試行待ちへの依頼は既存の受付として 202 を返し、回数や送信日時を変更しない。直接送信も、送信日時が空か 24 時間以上前の原子的 UPDATE を取れたときだけ送る。移行スクリプトも再送関数を使ってキューへ流せる。DLQ は設けず D1 を回復元にする
+- `/resume` は停止を解除し、同じ再送関数で最大 100 件を送る。日次上限の翌日分や 100 件を超える残りは Cron で送る。新規の手動再要約は AI の回数と再試行可否をリセットし、処理中は 409 にする。pending・自動再試行待ちへの依頼は既存の受付として 202 を返し、回数や送信日時を変更しない。直接送信も、送信日時が空か 24 時間以上前の原子的 UPDATE を取れたときだけ送る。DLQ は設けず D1 を回復元にする
 
 ### 4.4 閲覧
 
@@ -179,7 +179,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 - AI 呼び出しは **Gemini ネイティブ API（`generateContent`）** に一本化する（2026-12-24 刷新）。Cloudflare AI Gateway の Google AI Studio 経路（`.../{gateway}/google-ai-studio/v1beta/models/{model}:generateContent`）に `x-goog-api-key` ヘッダーで認証し、直接 API への迂回はしない。Gateway は Authenticated Gateway とし、ログに本文を残さない（`cf-aig-collect-log-payload: false`）、キャッシュは使わない（`cf-aig-skip-cache: true`）、自動再試行はしない（`cf-aig-max-attempts: 1`）。本文抽出の `toMarkdown()`（4.1）は Gateway を通せないため対象外
 - 使用モデルは `gemini-helium`（有料 Tier）固定。要約モードは設定画面から `標準`（`thinkingLevel: "low"`、既定）と `じっくり`（`thinkingLevel: "medium"`）の 2 択で切り替える。`generationConfig.thinkingConfig.thinkingLevel` に明示し、構造化出力は `responseMimeType: "application/json"` と `responseJsonSchema` を使う。接続テストは高速・低コストのため常に `low`・`maxOutputTokens: 256` とする。要約・タグ提案の `maxOutputTokens` は `low` で 2,048、`medium` で 4,096 とする（思考トークンが出力上限に含まれるため）。
-- `gemini-helium` の組み込み単価（2026-12-24 確認・有料 Tier 標準）は、入力 1.50・キャッシュ入力 0.075・キャッシュ書き込み 1.50・出力（思考トークン含む）7.50 USD / 100 万トークン。無料枠（0 円）扱いは廃止する。単価の上書きは `ai_model_prices` で可能とし、入力・出力・キャッシュ書き込みは 0.001〜1,000,000 USD / 100 万トークンの有限な正数、キャッシュ入力は 0 以上かつ入力以下を DB の CHECK・設定 API・呼び出し前検証で強制する。単価不明のモデルは自動処理しない（fail-closed）。費用上限 0・日次上限 0 は通常処理・接続テストを呼ばない（移行初回の例外を除く）。
+- `gemini-helium` の組み込み単価（2026-12-24 確認・有料 Tier 標準）は、入力 1.50・キャッシュ入力 0.075・キャッシュ書き込み 1.50・出力（思考トークン含む）7.50 USD / 100 万トークン。無料枠（0 円）扱いは廃止する。単価の上書きは `ai_model_prices` で可能とし、入力・出力・キャッシュ書き込みは 0.001〜1,000,000 USD / 100 万トークンの有限な正数、キャッシュ入力は 0 以上かつ入力以下を DB の CHECK・設定 API・呼び出し前検証で強制する。単価不明のモデルは自動処理しない（fail-closed）。費用上限 0・日次上限 0 は通常処理・接続テストを呼ばない。
 - タイムアウトは本文の読み取りを含め接続テスト 25 秒、キュー内の要約は 1 呼び出し 45 秒。最大 2 呼び出し（画像付き 400/413 時の画像なし再送を含む）で 90 秒とし、120 秒の処理権の期限内に収める。HTTP の waitUntil は応答後・切断後 30 秒、キューの wall time は 15 分。保存後の waitUntil では AI を呼ばない。タイムアウトでも予約費用は維持し、試行上限は増やさない。
 - 1 回のアイテム処理は通常 1 呼び出し（X 画像付きで 400 / 413 のときのみ画像なしで 1 回再送し最大 2 呼び出し）。初回または各手動再要約を起点に、自動試行最大 3 回を通算して **1 アイテム最大 4 呼び出し**とする（`src/server/ai/store.ts` の `MAX_AI_CALLS_PER_ITEM=4`）。上限で次の呼び出しを拒否した場合は `ai_item_call_limit` とする。手動再要約で累積回数を 0 に戻す。画像なし再送へ続ける途中の精算は `trackOutcome=false` とし、429 連続回数は処理の最終結果で 1 回だけ更新する。
 - 接続テストは利用者全体で直近 1 分 3 回・1 時間 20 回まで。費用予約の条件付き INSERT で試行枠も原子的に確保し、失敗・usage 不明でも枠を消さない。接続テスト API は成功・失敗とも `ok`、`reason`、`http_status`（応答なしは null）、`duration_ms`、`unknown_usage_paths` を返し、失敗時は `error` も返す。各 AI 呼び出しは `console.log` に `service`・`model`・`http_status`・`duration_ms`・`reason` の 5 項目だけを JSON で出し、本文・キー・usage の値は出さない。
@@ -189,7 +189,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
   2. **アプリ側の停止スイッチ**：AI の応答の `usageMetadata` を記録し、設定した単価から費用を推定する。「直近 1 時間で X ドル」「直近 24 時間で Y ドル」を超えたら AI 処理を停止状態にし、手動で再開するまで呼ばない
 - 上限の初期値：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル（AI Gateway の日単位の上限も 2 ドル）。設定画面で現在の上限を確認できる。429（または Google `RESOURCE_EXHAUSTED`）が連続 2 回続いた場合も `gateway_429` で停止し、手動再開まで保持する。`cf-aig-custom-cost` に入力・キャッシュ入力・キャッシュ書き込み（`per_cache_write_token`）・出力の 1 トークンあたり USD 単価を渡す。
 - 費用の確保とアイテムの処理権は、条件付き INSERT と D1 のトランザクションで同時に記録する。入力はテキスト部分のリクエスト JSON の UTF-8 バイト数 + 1,024 トークンに、添付画像 1 枚あたり 1,500 トークン（`IMAGE_INPUT_TOKEN_ESTIMATE`）を加えて保守的に見積もり、入力全体に入力・キャッシュ書き込みの高い方の単価を掛け、モード別の最大出力トークン数（`low` 2,048 / `medium` 4,096 / テスト 256）の費用を加えて確保する。`usageMetadata` が欠ける・不正な数値・タイムアウト・中断の場合は確保額を維持する。精算額は確保額を超えない。
-- 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、同一実行内の画像なし再送や接続テストは件数に加えない。費用には全呼び出しを含める。移行の例外は `source='karakeep'` かつ実行回数 0 の最初の実行だけで、独立した総予算 **1 USD**（`MIGRATION_EXEMPT_BUDGET_USD=1`）を設ける。
+- 日の区切りは日本時間の 0 時。件数は失敗・処理中を含む要約の実行単位で数え、同一実行内の画像なし再送や接続テストは件数に加えない。費用には全呼び出しを含める。
 - タグ統合提案（`purpose='tag_suggest'`）は既存の費用予約・精算・費用上限・全体停止に従い、自動再試行なし（1 回のみ）。1 日の処理件数には加えない（日次上限 0 のときは 409 `daily_limit_reached`）。全体で 60 秒に 1 回のクールダウン（`settings.tag_suggested_at`）を適用し、タグが 500 件を超える場合は呼び出さない。
 
 ### 4.7 ログイン（パスキー）
@@ -230,7 +230,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - Workers 無料プランの CPU 上限（1 呼び出し 10 ms、`waitUntil` を含む）を考慮する。ネットワーク・AI・ストレージの待ち時間は CPU に含めず、各キュー呼び出しで枠を分ける。HTML/PDF の変換を `toMarkdown()` に任せ、ローカル解析量と処理件数を制限する。入力は HTML 1 MiB・PDF 2 MiB、保存本文は 30,000 文字まで。ローカル CPU の測定手順・結果・測定範囲は README に記載する。本番の認証・D1/FTS を含む CPU 上限内の動作はデプロイ後に観測する
 - 認証：本人以外がアクセスできないこと。画面はパスキーでログインする（4.7）。iOS ショートカット・Chrome 拡張・MCP は API トークンで認証する
 - API キーの保管：設定画面から入力したキーは、キューのコンシューマーからも使えるようサーバー側（D1）に保存する。保存時は暗号化し（AES-GCM）、暗号化の鍵は Workers の Secret に置く。キーはブラウザに返さない
-- 保守：サーバー管理なし。デプロイの方法は 10 章（実行前にユーザーへ確認。0 章）
+- 保守：サーバー管理なし。デプロイの方法は 9 章（実行前にユーザーへ確認。0 章）
 - データ：全件を JSON でエクスポートできる。本文・要約・引用・リンク先（`linked_content`）・タグ・リスト・状態・既読日時・お気に入り日時を含み、API キーの暗号文・API トークンのハッシュ・パスキー・セッション・費用記録は含めない
 
 ## 6. 構成案
@@ -255,7 +255,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 正本は `migrations/` の SQL。以下は概要。
 
-- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, linked_content, thread_post_ids, thread_partial（F-11）, image_urls, thumbnail_url, thumbnail_checked_at, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web` | `karakeep`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual, read_at（NULL=未読）, favorited_at（NULL=お気に入りでない）, dedupe_key, quote_target_id, quote_pending, quote_judged
+- `items`: id, url, canonical_url (UNIQUE), kind (`x` | `web`), source_title, author, site_name, content_text, quoted_content, linked_content, thread_post_ids, thread_partial（F-11）, image_urls, thumbnail_url, thumbnail_checked_at, published_at, fetch_status (`pending` | `fetching` | `done` | `failed`), fetch_error, fetch_attempts, fetch_attempted_at, fetched_at, title_summary, detail_summary, status (`pending` | `processing` | `done` | `failed`), error, retry_count, source (`share` | `extension` | `web`), created_at, processed_at, ai_claim_id, ai_started_at, ai_runs, ai_call_count（初回・手動再要約からの累積呼び出し数）, ai_retryable, fetch_retryable, job_enqueued_at, tags_manual, lists_manual, read_at（NULL=未読）, favorited_at（NULL=お気に入りでない）, dedupe_key, quote_target_id, quote_pending, quote_judged
 - `item_keys`: key (PRIMARY KEY), item_id
 - `item_refs`: item_id, ref_key（PRIMARY KEY (item_id, ref_key)）
 - `item_addenda`: id (PRIMARY KEY), item_id, content_text, source_url, author, published_at, created_at, read_at
@@ -266,7 +266,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 - `item_redirects`: id (PRIMARY KEY), target_id, created_at
 - `lists`: id, name, icon, description, created_at
 - `list_items`: list_id, item_id, added_by (`ai` | `user`), added_at
-- `settings`（id = 1 の 1 行だけ）: ai_provider（`'google'` 固定）, ai_model（`'gemini-helium'` 固定）, ai_thinking_level（`'low'` | `'medium'`、既定 `'low'`）, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak, migration_exempt_reserved_cost（移行の例外で予約した見込み費用の累積）, tag_suggested_at（タグ統合提案の全体 60 秒クールダウン）。旧単価列・旧予備スロット列は互換のため保持するが未使用。単価の正本は次の表
+- `settings`（id = 1 の 1 行だけ）: ai_provider（`'google'` 固定）, ai_model（`'gemini-helium'` 固定）, ai_thinking_level（`'low'` | `'medium'`、既定 `'low'`）, ai_api_key_encrypted, ai_api_key_last4, daily_limit, cost_limit_1h, cost_limit_24h, ai_paused, ai_config_version, ai_pause_reason, ai_429_streak, migration_exempt_reserved_cost, tag_suggested_at（タグ統合提案の全体 60 秒クールダウン）。旧単価列・旧予備スロット列は互換のため保持するが未使用。単価の正本は次の表
 - `ai_model_prices`: provider + model を主キーとし、input_per_mtok, cached_input_per_mtok, cache_write_per_mtok, output_per_mtok で組み込み単価を上書き・追加する
 - `ai_usage`: id, item_id（接続テストやタグ提案では空。アイテムを消しても費用の記録は残す）, provider, model, service_slot (`primary` | `fallback`), input_tokens, cached_input_tokens, cache_write_tokens, unknown_tokens, output_tokens, estimated_cost, created_at, operation_id, purpose (`summary` | `test` | `tag_suggest`), state (`reserved` | `settled` | `uncertain`), exempt_limits, error。使用量画面に直近 1 時間・24 時間の予備使用 operation 数を出す（クールダウン直行・失敗を含み、修復は重複計上しない）。
 - `mcp_rate_limits`: token_id（外部キー、トークン更新に追従）, window_start, calls（60 秒・最大 60 POST の原子的カウンター）
@@ -281,72 +281,28 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 
 共通：日時はすべて UTC の Unix ミリ秒。配列（thread_post_ids、image_urls、transports）は JSON の文字列。ID は UUID の文字列。
 
-`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に移行キュー起動の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。`0011_read_favorite.sql` で items に read_at・favorited_at 列と部分インデックスを追加し、既存アイテムの read_at を created_at で既読化する。`0012_dedupe.sql` で items に dedupe_key 列とインデックスを追加し、`item_posts`・`item_redirects` テーブルを作成する。X の canonical ポスト ID および thread_post_ids から `item_posts` を初期補完し、全既存行の dedupe_key を SQL で補完する（既存の重複グループは一括整理スクリプトで統合する）。`0013_tags.sql` で `tags` に `name_key` 列と一意インデックスを追加し（既存タグの name_key は一括整理スクリプトで補完）、`tag_aliases` テーブルを作成し、`settings` に `tag_suggested_at` 列を追加し、`ai_usage` を再作成して `purpose` に `'tag_suggest'` を追加（既存データは全件移行）。一括整理スクリプト migration/cleanup-existing.ts は既定で dry-run（件数のみ表示）、--apply で 1 つの SQL ファイルとして実行し、事前検査（preflight）でスナップショットの変更を検知すると中断（abort）して再実行を促す（デプロイ手順は D1 バックアップ → migration 適用 → dry-run で件数確認 → --apply の順で実行する）。`0014_quote_refs.sql` で `item_refs` テーブル（既存 X アイテムの保存済み引用から初期補完）、`item_keys` テーブル、`items.quote_target_id` 列、`item_addenda` テーブルを作成する。`0015_quote_pending.sql` で `items.quote_pending` 列とトリガーを追加する。`0016_addenda_search.sql` で検索インデックスに追記を含め、既存追記をインデックスへ補完する。`0017_quote_judged.sql` で `items.quote_judged` 列を追加する。`0018_linked_content.sql` で `items.linked_content` 列を追加する。`0019_item_thumbnails.sql` で `items.thumbnail_url` と `items.thumbnail_checked_at` 列を追加する。`0020_mobile_auth.sql` で iOS ネイティブアプリの PKCE ログイン用テーブル `mobile_auth_codes` を作成する。`0021_gemini_helium.sql` で `settings.ai_thinking_level`（`'low'` | `'medium'`、既定 `'low'`）を追加し、AI 設定を Gemini Helium（有料 Tier）へ一本化・予備スロットをクリアする（既存の Google API キーは保持し、他サービスのキーは安全のためクリア）。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
+`0002_content_fetch.sql` で本文取得の状態・試行回数・日時を追加し、`0003_ai_processing.sql` で AI の処理権・費用予約・単価・再試行可否・キュー送信日時を追加する。`0004_screens.sql` で手動分類の権威フラグ `tags_manual` / `lists_manual` を追加する。`0006_migration_requeue.sql` で settings に再送 API の全体60秒制限用 `migration_requeued_at` を追加する。0006は本番適用済みのまま変更せず、`0007_fx_cooldown.sql` で共有のFxTwitter停止期限 `fx_cooldown_until` を追加する。`0011_read_favorite.sql` で items に read_at・favorited_at 列と部分インデックスを追加し、既存アイテムの read_at を created_at で既読化する。`0012_dedupe.sql` で items に dedupe_key 列とインデックスを追加し、`item_posts`・`item_redirects` テーブルを作成する。X の canonical ポスト ID および thread_post_ids から `item_posts` を初期補完し、全既存行の dedupe_key を SQL で補完する（既存の重複グループは一括整理スクリプトで統合する）。`0013_tags.sql` で `tags` に `name_key` 列と一意インデックスを追加し（既存タグの name_key は一括整理スクリプトで補完）、`tag_aliases` テーブルを作成し、`settings` に `tag_suggested_at` 列を追加し、`ai_usage` を再作成して `purpose` に `'tag_suggest'` を追加（既存データは全件移行）。一括整理スクリプト migration/cleanup-existing.ts は既定で dry-run（件数のみ表示）、--apply で 1 つの SQL ファイルとして実行し、事前検査（preflight）でスナップショットの変更を検知すると中断（abort）して再実行を促す（デプロイ手順は D1 バックアップ → migration 適用 → dry-run で件数確認 → --apply の順で実行する）。`0014_quote_refs.sql` で `item_refs` テーブル（既存 X アイテムの保存済み引用から初期補完）、`item_keys` テーブル、`items.quote_target_id` 列、`item_addenda` テーブルを作成する。`0015_quote_pending.sql` で `items.quote_pending` 列とトリガーを追加する。`0016_addenda_search.sql` で検索インデックスに追記を含め、既存追記をインデックスへ補完する。`0017_quote_judged.sql` で `items.quote_judged` 列を追加する。`0018_linked_content.sql` で `items.linked_content` 列を追加する。`0019_item_thumbnails.sql` で `items.thumbnail_url` と `items.thumbnail_checked_at` 列を追加する。`0020_mobile_auth.sql` で iOS ネイティブアプリの PKCE ログイン用テーブル `mobile_auth_codes` を作成する。`0021_gemini_helium.sql` で `settings.ai_thinking_level`（`'low'` | `'medium'`、既定 `'low'`）を追加し、AI 設定を Gemini Helium（有料 Tier）へ一本化・予備スロットをクリアする（既存の Google API キーは保持し、他サービスのキーは安全のためクリア）。0001・0002 は変更しない。`fetchItemContent(db,id,fetcher?,ai?)` は 60 秒以上止まった取得を回収でき、共有停止待ちを除いて合計 3 回で打ち切る。新しい `fetching` は奪わず、`unsupported_x_url` は再試行しない。`processItem` の処理権は別に管理する。
 
-## 8. karakeep からの移行
-
-### 8.1 方針
-
-- 移行機能はアプリには付けない。ユーザーから受け取ったエクスポートファイルを使って、使い捨てのスクリプトで一度だけ取り込む
-- 元の保存日時（`createdAt`）を `created_at` として引き継ぎ、ホームの並び順を保つ
-- karakeep のタグは残し、新しいアプリの最初のタグ一覧として使う（F-24 の「既存タグを優先」の土台になる）
-- 要約は残さず、取り込んだアイテムは `pending` として新しい形式で作り直す。初回処理の件数・費用上限の例外には、見込み費用合計 **1 ドル**の独立した総予算を設ける。予算に入らない呼び出し以降は通常の上限（1 日 100 件、費用の上限）へ戻す。例外は最初の処理の最大 3 呼び出しまでなので、200 件では上限外の呼び出しは **最大 600 回**。見込み費用によっては 1 ドルの制限でさらに少なくなる。後続の自動試行・手動再要約は例外外で、初回・手動再要約からの累積最大 4 回と全体停止も維持する
-- 取り込み後に件数・重複・全タグとリスト所属・保存日時を確認する。入力に同名リストがあればSQL生成を拒否し、取り込み先に同名リストが2件以上あれば書き込み前に止める。1件ならそのIDを使い、設定と所属も同じ一意のIDで検証する。ログイン済みの設定画面から管理API `POST /api/settings/ai/migration/requeue` を呼び、移行分だけを `requeuePending` で最大25件ずつキューへ送る。完全一致Originが必須で、全セッション共通60秒に1回、`limit` は1〜25の整数。停止理由は解除しない。移行Xの取得メッセージは5秒刻み（25件なら0〜120秒）で遅らせ、Cron・再開にも適用する。Web・AIは遅らせない。Cronは従来どおり最大100件。同時実行2を維持し、手動送信は25件以下・少なくとも2分間隔で取得状況を確認して進める。スレッド内・バッチ間を含む厳密な全体QPS制限ではない。スクリプト/API内で本文取得やAIを直接呼ばない
-- `migration/import-karakeep.ts` が展開済みJSONからdry-runまたは分割SQLを生成する。出力は `migration/data/` 配下のみ。新規行は両retryableフラグを0にして入り、全所属の挿入後に解放する。再実行しても既存の本文・AI状態を上書きしない。検証・バックアップ・本番の承認後の手順は `migration/README.md` を参照。FTS5を含む全体exportは非対応のため、通常テーブルごとのexportとmigrationを退避し、FTSは復元時に再構築する
-
-### 8.2 受け取ったエクスポートの内容（karakeep-data-2026-10-26.zip）
-
-- 置き場所：`migration/data/`（個人のデータを含むため git には入れない。`.gitignore` 済み）
-- 取り込みに使うファイル：`karakeep-export/data/bookmarks.json`（201 件）、`data/tags.json`（54 件）、`data/lists.json`・`data/list_bookmarks.json`（リスト 1 件・5 件）
-- ブックマーク 201 件の内訳：リンク 200 件（うち x.com が 175 件）、テキスト 1 件（URL なしの貼り付け文章）
-- 保存日時の範囲：2026-08-22 〜 2026-10-24
-- タグ：54 件。1 件あたり 0〜5 個。半数近くは 1 件にしか使われていない（プロジェクト名など）
-- リスト：「Cloudflare」の 1 件だけ（5 件）
-- 画像・スクリーンショット・HTML の保存ファイル（assets、約 44MB）も含まれる
-- karakeep 側の `summary` は全件空。タイトルは karakeep / Hermes が付けたもの
-
-### 8.3 取り込みのルール
-
-| 項目 | 扱い |
-|---|---|
-| URL | `content.url` を使い、F-05 の正規化（`?s=12` などの除去）をして重複を除く |
-| 種別 | F-05と同じ `src/shared/url.ts` で判定する。対応するXポストURLは `x`、それ以外は `web` |
-| 本文（X） | `content.description` をテキスト化して仮の `content_text` に保持し、`fetch_status=pending` とする。取り込み後にキューでFxTwitter等から取り直す。成功時は置換、最終失敗時は説明文があれば `fetch_status=done,fetch_error=karakeep_description_fallback,thread_partial=1` としてAIへ渡す。説明文がなければ失敗状態を残す |
-| 本文（Web） | karakeep の `content.htmlContent` からテキストだけを取り出して使う（HTML はそのまま表示しない。第三者の HTML のため）。空なら取り込み時に取り直す |
-| 元タイトル | `content.title`（なければ `title`）を `source_title` にする |
-| 投稿者 | `content.author` |
-| タグ | 全 54 件をそのまま作り、付いていたタグも引き継ぐ |
-| リスト「Cloudflare」 | 同じ名前・アイコン（☁️）のリストを作り、5 件をそのまま入れる。説明は「Cloudflare の製品・運用に関するもの」とし、移行後の AI 処理でほかのアイテムも振り分け対象にする |
-| テキスト 1 件 | 取り込まない。本文は `migration/data/excluded-text-bookmark.md` に残してある（git 管理外） |
-| 画像などの保存ファイル（assets） | 取り込まない。zip は手元にバックアップとして残す |
-| `source` | `karakeep` |
-| AI状態 | `status=pending,ai_runs=0,ai_call_count=0`。初回だけ総予算 1 USD 内でアプリの件数・費用制限を免除し、累積最大 4 呼び出し・429・使用量不明・予備 engy 402 による停止は維持する |
-
-実装・ローカル検証: `docs/stage7-implementation.md`。正規化後のリンク200件（X175・Web25）、重複0件、タグ所属366件・リスト所属5件。Web本文25件、Xの仮本文172件。SQLの再実行と元保存日時の全件照合で不一致0件を確認する。
-
-## 9. 未決事項
+## 8. 未決事項
 
 | ID | 質問 | 状態 |
 |---|---|---|
 | Q1 | スマホの OS | 決定：iPhone |
 | Q2 | 提供形態 | 決定：Web アプリ本体 + PWA + Chrome 拡張（+ iOS ショートカット） |
-| Q4 | karakeep の移行 | 決定：移行する。ファイルを受け取ってスクリプトで取り込む |
 | Q5 | 既読・アーカイブ | 決定（2026-10-28）：既読とお気に入りは作る、アーカイブは作らない |
 | Q6 | X のスレッド・引用 | 決定：セルフスレッドと引用を対象にする。他者への返信も本人の本文・引用を保存し、相手の本文は含めない |
 | Q7 | 要約の言語 | 決定：日本語固定 |
 | Q9 | AI 処理の方式 | 決定：AI サービスの API を使う。キーは設定画面から入力する（ChatGPT のサブスク枠を使う案は取りやめ。経緯は付録 A） |
 | Q10 | X のセルフスレッド・引用の取得方法 | 決定：FxTwitter API v2 を第一候補にする（4.2）。セルフスレッドは取得できた範囲を要約する |
-| Q11 | karakeep の要約・タグ | 決定：タグは残し、要約は作り直す |
 | Q12 | iPhone での X の開き方 | 決定：X アプリで開くボタンだけ置く |
 | Q13 | 対応する AI サービス | 決定（2026-12-24 改定）：Gemini 有料 Tier（`gemini-helium`、ネイティブ `generateContent` API）に一本化。設定画面では要約モード（`標準`=`low` / `じっくり`=`medium`）の 2 択のみ切り替えられるようにする |
 | Q14 | タグの付け方 | 決定：要約と同じ LLM の呼び出しで、既存タグの一覧を渡して選ばせる。合うものがなければ新規タグを 1 件につき最大 1 個まで提案させる。製品名・サービス名は公式表記とする。2026-10-28 追記：表記ゆれは正規化キー（NFKC・小文字・記号除去）で自動統合し、デプロイ時に一括整理スクリプトで 1 回整理して（新規タグは作成時に常に name_key を付与） `tags.name_key` と `tag_aliases` で解決する。類義語や公式表記への統合候補はタグ一覧画面の「似たタグをまとめる」から承認制で反映（AI を 1 回呼び出し、全体 60 秒クールダウン、主サービスのみ、1 日の処理件数枠からは除外）。統合時も tags_manual は変更しない。埋め込み・分類モデルは、タグが 100 個を超えるなど必要になったら候補の絞り込み用に追加を検討する |
-| Q16 | リスト機能 | 決定：リスト機能を作る。リストは利用者が作り、アイテムの振り分けは AI が行う（F-36〜F-38）。karakeep のリスト「Cloudflare」はそのまま移す |
-| Q17 | karakeep の URL なしテキスト 1 件 | 決定：取り込まない |
+| Q16 | リスト機能 | 決定：リスト機能を作る。リストは利用者が作り、アイテムの振り分けは AI が行う（F-36〜F-38）。 |
 | Q15 | 暴走防止の上限の値 | 決定：直近 1 時間で 0.5 ドル、直近 24 時間で 2 ドル。Gateway のリクエスト数上限は設けず、接続テストだけアプリ側で 1 分 3 回・1 時間 20 回に制限 |
 | Q18 | 引用による整理（コンテンツ重複） | 決定（2026-10-28）：同一内容の判定は「引用元が保存済み」と「同一参照を引用する別ポストが保存済み」の両方を対象とする。逆順保存（被引用ポストが後から保存）時は AI を使わず即座に吸収統合する。処理対象は新規保存時のみとし、既存アイテムの AI 再処理は行わない。詳細画面では要約本文を変更せず直下に「追記」枠を設ける。追記時は対象を未読化し新着バッジを表示する。3 回失敗したアイテムは失敗一覧に残す。引用側の処理は対象アイテムの要約完了を待ってから行う |
 | Q19 | X ポスト内のリンク先 | 決定（2026-10-29）：X 新規保存時のみスレッド本文内の外部リンクを最大 2 件取得し要約に含める。保存済みリンク先や x.com 等は除外。失敗時もアイテムは失敗とせず card 代用または本文のみで要約。items.linked_content に保存し、AI 入力はポスト本文→引用（3,000 文字確保）→リンク先（3,000 文字確保＋余り利用）の順で 12,000 文字以内。画面にはタイトル・サイト名・URL のみ表示し本文は非表示。検索対象外、API/MCP は本文を除外、エクスポートに含める |
 
-## 10. デプロイと公開
+## 9. デプロイと公開
 
 既存の自作アプリ（`../tuis-bus-timetable`、`C:/Users/taiki/Documents/Personal Lab`）と同じ運用に合わせる。詳しい手本は `../tuis-bus-timetable/docs/03_Cloudflare運用.md`。
 
@@ -359,7 +315,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | 認証 | Cloudflare Access は使わない。アプリ自身のパスキー認証（4.7）。`SETUP_SECRET` は `wrangler secret` で設定 |
 | Secret | API キー暗号化用の鍵などは `wrangler secret` で設定。ドキュメントやリポジトリに値を書かない |
 
-### 10.1 ホームカード改善・サムネイル・AI 振り分け反映時の手順
+### 9.1 ホームカード改善・サムネイル・AI 振り分け反映時の手順
 
 本機能（ひとこと hook・サムネイル・Gemini 無料枠振り分け）を本番に反映する際は、ユーザーの了承を得た上で以下の順序で実施する：
 1. `npx wrangler d1 migrations apply DB --remote`（0019 マイグレーションの適用）
@@ -368,9 +324,9 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
    `wrangler d1 execute linkshelf --remote --file scripts/resummarize-all.sql`
    - キューへの再投入は毎時 Cron が日次上限の枠内で最大 100 件ずつ自動で行う
    - 2026-11-13 時点の本番データは約 180 件（うち画像付き X 38 件、Web 38 件）。全件完了まで約 2 時間（Cron 2 サイクル）。費用は数円程度
-   - 本番 D1 への SQL 実行は 10 章の規則どおり事前にユーザーの了承を得てから行う
+   - 本番 D1 への SQL 実行は 9 章の規則どおり事前にユーザーの了承を得てから行う
 
-### 10.2 インデックスページへの追加
+### 9.2 インデックスページへの追加
 
 - 自作アプリの一覧ページ https://index.0030514.xyz/ に linkshelf のカードを追加する
 - ソース：`C:/Users/taiki/Documents/Personal Lab/app/page.tsx` の一覧（`title` / `description` / `href` / `category`）に 1 件追加する

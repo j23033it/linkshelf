@@ -1,6 +1,6 @@
 # linkshelf
 
-karakeep の置き換えとして作成した、自分専用のブックマーク Web アプリ（PWA）です。Cloudflare Workers + D1 + Queues + AI Gateway（Cloudflare 無料プラン）上で動作し、X のポストやウェブページを保存して Gemini で日本語要約・タグ付け・リスト振り分けを行います。
+自分専用のブックマーク Web アプリ（PWA）です。Cloudflare Workers + D1 + Queues + AI Gateway（Cloudflare 無料プラン）上で動作し、X のポストやウェブページを保存して Gemini で日本語要約・タグ付け・リスト振り分けを行います。
 
 - **正本ドキュメント**
   - 要件・仕様：[docs/requirements.md](docs/requirements.md)
@@ -11,7 +11,7 @@ karakeep の置き換えとして作成した、自分専用のブックマー�
 
 ## 手元にある本番データのバックアップ（忘れないこと）
 
-2026-10-26、karakeep のデータを取り込む直前に、本番のデータのコピーをこの PC に保存しました。
+2026-10-26、既存データを取り込む直前に、本番のデータのコピーをこの PC に保存しました。
 
 - 場所：`migration/data/production-before-import/`（git には入らない）
 - 中身：その時点の本番データ全部（パスキー、ログイン中のセッション、AI の設定と暗号化した API キー、試しに保存した 2 件、AI の呼び出し記録など）
@@ -144,7 +144,7 @@ npx wrangler deploy
 | `scripts/` | ビルド補助、CPU ベンチマーク（`bench-content.mjs` / `bench-mcp.mjs`）、運用 SQL 等 |
 | `tests/` | Vitest テスト（workerd + ローカル D1）およびブラウザ回帰テスト |
 | `docs/` | 要件定義・画面設計・各段階の実装記録 |
-| `migration/` | karakeep からの一回限り移行スクリプト（個人データは `migration/data/` に置き git 管理外） |
+| `migration/` | 一回限りのデータ取り込み・整理スクリプトと、バックアップ手順（個人データは `migration/data/` に置き git 管理外） |
 
 ---
 
