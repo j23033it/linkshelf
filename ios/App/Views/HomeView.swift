@@ -493,6 +493,8 @@ struct LibraryRow: View {
     let tagCounts: [String: Int]
     var update: (ItemSummary) -> Void = { _ in }
     @State private var busy = false
+    @State private var confirmDelete = false
+    @State private var deleteError: String?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -514,6 +516,32 @@ struct LibraryRow: View {
             }
             favoriteButton
             readButton
+            Divider()
+            Button("削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(busy)
+        }
+        .confirmationDialog("このアイテムを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("削除", role: .destructive) { deleteItem() }
+        } message: { Text("すべてのリストとタグからも消え、元に戻せません。") }
+        .alert("削除できませんでした", isPresented: Binding(
+            get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(deleteError ?? "") }
+    }
+
+    private func deleteItem() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await session.deleteItem(item.id)
+                HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
+            } catch {
+                HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
+                deleteError = (error as? LinkshelfAPIError)?.localizedMessage ?? "時間をおいて再度お試しください。"
+            }
         }
     }
 
