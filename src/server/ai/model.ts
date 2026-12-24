@@ -49,13 +49,15 @@ export const isThinkingLevel = (value: unknown): value is ThinkingLevel => THINK
 
 export type Tag = { id: string; name: string; aliases?: string[] };
 export type List = { id: string; name: string; description: string };
-export type Summary = { title: string; points: string[]; summary: string; hook?: string | null; tags: string[]; list_ids: string[] };
-
+export type QuoteTranslation = { id: string; text: string };
+export type Summary = { title: string; points: string[]; summary: string; hook?: string | null; tags: string[]; list_ids: string[]; quote_translations: QuoteTranslation[] };
 export const SUMMARY_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['title', 'points', 'summary', 'hook', 'tags', 'list_ids'],
+  type: 'object', additionalProperties: false, required: ['title', 'points', 'summary', 'hook', 'tags', 'list_ids', 'quote_translations'],
   properties: {
     title: { type: 'string' }, hook: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, summary: { type: 'string' },
     tags: { type: 'array', items: { type: 'string' } }, list_ids: { type: 'array', items: { type: 'string' } },
+    quote_translations: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'text'],
+      properties: { id: { type: 'string' }, text: { type: 'string' } } } },
   },
 };
 
@@ -98,11 +100,44 @@ export const TAG_SUGGESTIONS_SCHEMA = {
 
 export const textLimit = (text: string, max: number) => Array.from(text).slice(0, max).join('');
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const japaneseText = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
-export function validateSummary(content: unknown, tags: Tag[], lists: List[]): Summary {
+export function selectQuoteTranslations(quotedContent: string | null): QuoteTranslation[] {
+  let quotes: unknown;
+  try { quotes = JSON.parse(quotedContent ?? '[]'); } catch { return []; }
+  if (!Array.isArray(quotes)) return [];
+
+  const targets = new Map<string, string>();
+  for (const quote of quotes) {
+    if (!record(quote)) continue;
+    const { post_id: id, text } = quote;
+    if (typeof id !== 'string' || !id || targets.has(id) || typeof text !== 'string'
+      || text.length > 1000 || !text.trim() || japaneseText.test(text)) continue;
+    targets.set(id, text);
+    if (targets.size === 5) break;
+  }
+  return Array.from(targets, ([id, text]) => ({ id, text }));
+}
+
+function validateQuoteTranslations(value: unknown, targetIds: ReadonlySet<string>): QuoteTranslation[] {
+  if (!targetIds.size || !Array.isArray(value)) return [];
+  const translations = new Map<string, string>();
+  for (const entry of value) {
+    if (!record(entry)) continue;
+    const { id, text } = entry;
+    if (typeof id !== 'string' || !targetIds.has(id) || translations.has(id) || typeof text !== 'string'
+      || !text.trim() || !japaneseText.test(text) || /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text)
+      || Array.from(text).length > 2000) continue;
+    translations.set(id, text);
+    if (translations.size === targetIds.size) break;
+  }
+  return Array.from(translations, ([id, text]) => ({ id, text }));
+}
+
+export function validateSummary(content: unknown, tags: Tag[], lists: List[], translationIds: ReadonlySet<string> = new Set()): Summary {
   let data: unknown;
   try { data = typeof content === 'string' ? JSON.parse(content) : null; } catch { throw new AiError('invalid_ai_output'); }
-  if (!record(data) || Object.keys(data).filter(key => key !== 'hook').sort().join(',') !== 'list_ids,points,summary,tags,title') throw new AiError('invalid_ai_output');
+  if (!record(data) || Object.keys(data).filter(key => key !== 'hook' && key !== 'quote_translations').sort().join(',') !== 'list_ids,points,summary,tags,title') throw new AiError('invalid_ai_output');
   const string = (value: unknown, max: number) => {
     if (typeof value !== 'string' || !value.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) throw new AiError('invalid_ai_output');
     return textLimit(value.trim(), max);
@@ -114,7 +149,7 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
   const title = string(data.title, 40), summary = string(data.summary, 400);
   const points = array(data.points, 3, 5).map(value => string(value, 160));
   // Prompt asks for Japanese; reject wholly non-Japanese prose as well.
-  if (![title, summary, ...points].every(value => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(value))) throw new AiError('invalid_ai_language');
+  if (![title, summary, ...points].every(value => japaneseText.test(value))) throw new AiError('invalid_ai_language');
   const existing = new Map(tags.map(tag => [tagKey(tag.name), tag.name]));
   const aliases = new Map(tags.flatMap(tag => (tag.aliases ?? []).map(alias => [tagKey(alias), tag.name])));
   const canonical = (value: string) => existing.get(tagKey(value)) ?? aliases.get(tagKey(value)) ?? value;
@@ -127,7 +162,8 @@ export function validateSummary(content: unknown, tags: Tag[], lists: List[]): S
   if (listIds.some(id => !validIds.has(id))) throw new AiError('invalid_ai_list');
   const hookText = typeof data.hook === 'string' ? data.hook.replace(/[\r\n]+/g, ' ').trim() : '';
   const hook = hookText && Array.from(hookText).length <= 60 ? hookText : null;
-  return { title, summary, points, hook, tags: selected.slice(0, 4), list_ids: listIds };
+  return { title, summary, points, hook, tags: selected.slice(0, 4), list_ids: listIds,
+    quote_translations: validateQuoteTranslations(data.quote_translations, translationIds) };
 }
 
 export type Tokens = { input: number; cached: number; output: number; cacheWrite?: number };

@@ -10,6 +10,7 @@ export const geminiGatewayPath = (model: string) => `google-ai-studio/v1beta/mod
 export const AI_TIMEOUT_MS = 45_000;
 export const AI_TEST_TIMEOUT_MS = 25_000;
 export const TEST_MAX_OUTPUT_TOKENS = 256;
+export const TRANSLATION_OUTPUT_TOKENS = 3000;
 export const maxOutputTokensFor = (level: ThinkingLevel) => level === 'medium' ? 4096 : 2048;
 
 export type Message = { role: 'system' | 'user'; content: string };

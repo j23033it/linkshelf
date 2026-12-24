@@ -250,7 +250,7 @@ describe('MCP bookmark tools', () => {
     expect((await call('list_items_remove', { list_id: 'list', item_ids: ['a', 'b'] })).data).toMatchObject({ dry_run: true, affected_items: 2 });
     expect((await call('list_items_remove', { list_id: 'list', item_ids: ['a'], dry_run: false })).data.affected_items).toBe(1);
     await env.DB.prepare("UPDATE items SET ai_claim_id='claim',status='processing' WHERE id='a'").run();
-    await saveSummary(env.DB, 'a', 'claim', { title: 'title', points: ['point'], summary: 'summary', tags: [], list_ids: ['list'] });
+    await saveSummary(env.DB, 'a', 'claim', { title: 'title', points: ['point'], summary: 'summary', tags: [], list_ids: ['list'], quote_translations: [] });
     expect(await env.DB.prepare("SELECT * FROM list_items WHERE item_id='a'").first()).toBeNull();
     for (const args of [{ list_id: 'missing', item_ids: ['a'] }, { list_id: 'list', item_ids: ['missing'] }, { list_id: 'list', item_ids: [] },
       { list_id: 'list', item_ids: ['a', 'a'] }, { list_id: 'list', item_ids: Array.from({ length: 21 }, (_, i) => '' + i) }])

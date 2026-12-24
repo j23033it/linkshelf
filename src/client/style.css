@@ -149,6 +149,8 @@ p.muted { margin: 8px 0; line-height: 1.65; }
 .quote { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 8px; padding: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .quote strong { display: block; color: var(--muted); font-size: 12px; }
 .quote p, .original-text p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.quote > details { margin: 4px 0; }
+.quote > details > summary { color: var(--muted); font-size: 12px; padding: 7px 0; cursor: pointer; }
 .quote a { font-size: 12px; }
 .source-title p { font-size: 13px; color: var(--muted); }
 .original-text { margin: 24px 0 8px; font-size: 13px; color: var(--muted); }

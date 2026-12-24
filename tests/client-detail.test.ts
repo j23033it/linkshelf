@@ -1,8 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError } from '../src/client/api';
-import { itemErrorMessage, mergeItemResponse, mergedIntoId } from '../src/client/detail';
+import { Fragment, isValidElement, type VNode } from 'preact';
+import { api, ApiError, type Item } from '../src/client/api';
+import { Detail, itemErrorMessage, mergeItemResponse, mergedIntoId } from '../src/client/detail';
 import { changeClock } from '../src/client/reads';
 import { strings as s } from '../src/client/strings';
+
+const hooks = vi.hoisted(() => ({ first: true, item: null as Item | null }));
+vi.mock('preact/hooks', async importOriginal => ({
+  ...await importOriginal<typeof import('preact/hooks')>(),
+  useState(initial: unknown) {
+    const value = hooks.first ? hooks.item : initial;
+    hooks.first = false;
+    return [value, () => {}];
+  },
+  useRef: (current: unknown) => ({ current }),
+  useEffect: () => {},
+}));
 
 describe('detail processing errors', () => {
   it('preserves all known fetch and AI messages', () => {
@@ -75,5 +88,57 @@ describe('merged item redirects', () => {
     expect(mergedIntoId(new ApiError('not_found', 404, undefined, 'keeper'))).toBe('keeper');
     expect(mergedIntoId(new ApiError('not_found', 404))).toBeNull();
     expect(mergedIntoId(new Error('network'))).toBeNull();
+  });
+});
+
+describe('detail quote translations', () => {
+  const original = 'Text <em>example</em>\nSecond line';
+  const translated = '訳文 <b>日本語</b>\n二行目';
+  const quote = { post_id: '1', text: original, url: 'https://x.com/a/status/1', author: { name: 'A', screen_name: 'a' } };
+  const summary = { points: ['要点'], summary: '要約' };
+  type Element = VNode<{ children?: unknown; href?: string; open?: boolean }>;
+
+  function nodes(value: unknown): Element[] {
+    if (Array.isArray(value)) return value.flatMap(nodes);
+    if (!isValidElement(value)) return [];
+    const children = nodes(value.props.children);
+    return value.type === Fragment ? children : [value as Element, ...children];
+  }
+
+  function renderQuotes(detail_summary: Item['detail_summary']) {
+    hooks.first = true;
+    hooks.item = { id: 'x', url: quote.url, canonical_url: quote.url, kind: 'x', status: 'done', fetch_status: 'done',
+      tags: [], lists: [], addenda: [], quoted_content: [quote], linked_content: [], created_at: 1, detail_summary,
+      error: null, fetch_error: null, title_summary: null, source_title: null, author: null, content_text: null,
+      thread_partial: false, published_at: null, tags_manual: false, lists_manual: false,
+      read_at: null, favorited_at: null, addenda_watermark: null };
+    vi.stubGlobal('navigator', { userAgent: 'test' });
+    const noop = () => {};
+    return nodes(Detail({ id: 'x', back: noop, navigate: noop, changed: noop, removed: noop, revision: 0, lists: [], patched: noop }))
+      .find(node => node.type === 'blockquote')!;
+  }
+  afterEach(() => { hooks.item = null; vi.unstubAllGlobals(); });
+
+  it('shows the matching translation and label, with the original inside closed details and the source link last', () => {
+    const block = renderQuotes({ ...summary, quote_translations: [{ id: 'other', text: '別の訳' }, { id: '1', text: translated }] });
+    const rendered = nodes(block.props.children);
+    const paragraphs = rendered.filter(element => element.type === 'p');
+    expect(paragraphs.map(element => element.props.children)).toEqual([translated, original]);
+    expect(rendered.find(element => element.type === 'small')?.props.children).toBe('AI による日本語訳');
+    const details = rendered.find(element => element.type === 'details')!;
+    expect(details.props.open).toBeFalsy();
+    expect(nodes(details.props.children).map(element => [element.type, element.props.children]))
+      .toEqual([['summary', '原文を表示'], ['p', original]]);
+    expect(rendered.at(-1)).toMatchObject({ type: 'a', props: { href: quote.url } });
+    expect(rendered.map(element => element.type)).toEqual(['strong', 'p', 'small', 'details', 'summary', 'p', 'a']);
+    for (const element of rendered) expect(element.props).not.toHaveProperty('dangerouslySetInnerHTML');
+  });
+
+  it.each([summary, { ...summary, quote_translations: [{ id: 'other', text: '別の訳' }] }, null])
+  ('shows only the original and link when no matching translation exists (%j)', detail_summary => {
+    const rendered = nodes(renderQuotes(detail_summary).props.children);
+    expect(rendered.map(element => element.type)).toEqual(['strong', 'p', 'a']);
+    expect(rendered[1].props.children).toBe(original);
+    expect(rendered[2].props.href).toBe(quote.url);
   });
 });
