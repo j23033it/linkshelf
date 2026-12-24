@@ -4,66 +4,84 @@ Mac や有料の Apple Developer Program（年 99 ドル）を使わずに、iPh
 
 ---
 
-## 0. 事前準備（GitHub 側）
+## 0. 配布 URL（固定）
 
-1. GitHub リポジトリ `j23033it/linkshelf` を **Public** に切り替える（macOS ビルド無料無制限＋SideStore からの直接ダウンロードに必要）。
-2. Phase 0 の変更を `main` に push すると、GitHub Actions の **`iOS Build & Test`** が自動で走る。
-3. 完了すると、以下が生成される。
-   - **GitHub Actions Artifact**：`ios-screenshots`（ライト／ダークのシミュレーター画面キャプチャ）
-   - **GitHub Release (`ios-latest`)**：署名なし `.ipa` と **`source.json`**
-
-SideStore に登録するカスタムソース URL（固定）：
-```text
-https://github.com/j23033it/linkshelf/releases/download/ios-latest/source.json
-```
+- **SideStore カスタムソース URL**（常に最新ビルドが配信されます）：
+  ```text
+  https://github.com/j23033it/linkshelf/releases/download/ios-latest/source.json
+  ```
+- **SideStore 公式 WireGuard 設定ファイル（`SideStore.conf`）**：
+  ```text
+  https://raw.githubusercontent.com/SideStore/SideStore/develop/SideStore.conf
+  ```
 
 ---
 
-## 1. 初回のみ：Windows PC で SideStore を iPhone に入れる
+## 1. Windows PC 側の準備（初回のみ）
 
-> 2 回目以降の更新・7 日ごとの再署名は PC 不要で iPhone 単体で完結します。
+必要なツールは 2 つだけです（2 回目以降の更新・7 日ごとの再署名は PC 不要になります）。
 
-1. Windows に **iTunes** および **iCloud**（Microsoft Store 版ではなく Apple 公式の通常インストーラー版）をインストールする。
-2. Windows に **AltServer（Windows 版）** と **SideStore の `.ipa`**、ペアリング用ツール（`JitterbugPair` 等、SideStore 公式ドキュメントの手順に従う）を用意する。
-3. iPhone を USB ケーブルで Windows に接続し、iPhone の「設定 > プライバシーとセキュリティ > デベロッパモード」を ON にする。
-4. AltServer から SideStore を iPhone にインストールし、ペアリングファイル（`.mobiledevicepairing`）を作成して iPhone の「ファイル」アプリへ転送する。
-5. iPhone にローカル VPN アプリ（SideStore 公式推奨の **`StosVPN`** または **`LocalDevVPN`**）を App Store からインストールする。
-6. ローカル VPN を ON にした状態で SideStore を起動し、ペアリングファイルを選択 → Apple ID でサインイン → SideStore 自身の初回リフレッシュを実行する。
+1. **デスクトップ版 iTunes ＋ Apple Devices（Apple デバイス）**（USB 接続用の Apple Mobile Device ドライバおよび `usbmuxd` 通信に必要）
+2. **iloader**（`nab138/iloader` — SideStore のインストールとペアリングファイルの導入を 1 本で行える SideStore 公式推奨ツール）
 
 ---
 
-## 2. linkshelf アプリのインストール（以降は 1 タップ更新）
+## 2. iPhone 側の初回セットアップ（USB 接続・初回のみ）
 
-1. ローカル VPN が ON の状態で **SideStore** を開く。
-2. 下部タブの **Sources** → 右上の **`+`** をタップし、以下の URL を追加する。
+> **補足**：`LocalDevVPN` と `StosVPN` は 2026 年 12 月に App Store から削除されたため、公式の無料アプリ **`WireGuard`** ＋ `SideStore.conf` を使います。
+
+1. **iPhone に `WireGuard` を入れて `SideStore.conf` を読み込む**
+   - App Store から公式の **`WireGuard`**（無料）をインストールする。
+   - iPhone の Safari で以下を開き、「ファイル」アプリに `SideStore.conf` を保存する。
+     `https://raw.githubusercontent.com/SideStore/SideStore/develop/SideStore.conf`
+   - **WireGuard** アプリを開く → 右上の **`+`** → **「ファイルまたはアーカイブから作成」** → 保存した `SideStore.conf` を選び、VPN 構成の追加を許可する。
+2. **iloader で SideStore をインストールする（デベロッパモードより先！）**
+   - iPhone を USB ケーブルで Windows PC に接続し、ロック解除して「このコンピュータを信頼」→ パスコード入力。
+   - Windows で **iloader** を起動し、Apple Account（通常の無料 Apple ID で OK）でサインインする。
+   - 接続中の iPhone を選び、**Install SideStore** を実行する（ペアリングファイルも自動で配置されます）。
+3. **デベロッパモードを ON にする（SideStore を入れた後に出現する）**
+   - SideStore が入ると、iPhone の「設定 > プライバシーとセキュリティ」の一番下に **「デベロッパモード」** が出現します（表示されない場合は設定アプリを一度閉じて開き直すか、iloader 側のボタンから有効化）。
+   - **デベロッパモード** を ON にして iPhone を再起動する。
+4. **デベロッパアプリを信頼し、SideStore で EMProxy を有効化する**
+   - iPhone の「設定 > 一般 > VPN とデバイス管理」で自分の Apple Account を選び「信頼」をタップ。
+   - **SideStore** を開き、**Settings > User Customizations** で **EMProxy (WireGuard) Server** を ON にして SideStore を再起動する（項目がある場合）。
+   - Wi-Fi に接続した状態で **WireGuard** の `SideStore` トンネルを ON にする。
+   - **SideStore** を開き、同じ Apple Account でサインイン → **My Apps** で SideStore 自身を 1 回リフレッシュ（`7 days` になれば成功）。
+
+---
+
+## 3. linkshelf アプリのインストール（以降は PC 不要・1 タップ更新）
+
+1. Wi-Fi 接続中かつ **WireGuard（`SideStore`）が ON** の状態で **SideStore** を開く。
+2. 下部タブの **Sources** → 右上の **`+`** をタップし、以下の URL を登録する。
    ```text
    https://github.com/j23033it/linkshelf/releases/download/ios-latest/source.json
    ```
 3. 追加された **linkshelf** ソースを開き、**linkshelf** をインストールする。
-4. 初回起動時は「設定 > 一般 > VPN とデバイス管理」から自分の Apple ID のデベロッパアプリを「信頼」する。
+4. linkshelf を起動し、「パスキーでログイン」から Face ID でログインする。
 
-### テストプレイ時の更新方法
-- コードを修正して `main` に push（または Actions の `iOS Build & Test` を手動実行）すると数分で新しいビルドが `ios-latest` に反映される。
-- iPhone でローカル VPN を ON にして SideStore を開き、**My Apps → 更新（Update）** をタップするだけで最新版に入れ替わる。
+### 新しいビルドへのアップデート方法
+- `main` に push すると数分で `ios-latest` に最新版が配信されます。
+- iPhone で WireGuard（`SideStore`）を ON にして SideStore を開き、**My Apps → 更新（Update）** を 1 タップするだけで入れ替わります。
 
 ---
 
-## 3. 7 日ごとの再署名を自動化する（iOS オートメーション）
+## 4. 7 日ごとの再署名を自動化する（iOS オートメーション・Tailscale 併用対応）
 
-無料 Apple ID の署名は 7 日間で期限切れになります。余裕を持って **3 日〜4 日おき** に自動更新されるよう設定します。
+無料 Apple ID の署名は 7 日間で期限切れになります。余裕を持って **3〜4 日おき** に自動更新されるよう設定します。
 
-### 3.1 リフレッシュ用ショートカットの作成
+### 4.1 リフレッシュ用ショートカットの作成
 iPhone の **ショートカット** アプリを開き、新規ショートカット「SideStore 自動更新」を作成する。
 
-1. **VPN を設定**：対象に `StosVPN`（または `LocalDevVPN`）を選び、「接続」にする。
+1. **VPN を設定**：対象に **WireGuard（`SideStore`）** を選び、「接続」にする（Tailscale は自動で一時切断）。
 2. **待機**：`5 秒` 待つ（VPN 接続の安定待ち）。
 3. **Refresh All Apps**（SideStore のアクション）を追加する。
 4. **待機**：`5 秒` 待つ。
-5. **VPN を設定**：対象に同じローカル VPN を選び、「接続解除」にする。
+5. **VPN を設定**：普段 Tailscale を使う場合は **Tailscale に「接続」**（使わない場合は `SideStore` を「接続解除」）。
 
 > まず手動で 1 回実行し、Wi-Fi 接続中に SideStore の残り日数が `7 days` に戻ることを確認する。タイムアウトする場合は待機時間を 15〜30 秒に伸ばす。
 
-### 3.2 オートメーションの登録
+### 4.2 オートメーションの登録
 ショートカットアプリの **オートメーション** タブ → **`+`** から作成する。
 
 - **トリガー**：`時刻`（例：毎週 **月曜・木曜の午前 3:00** など自宅 Wi-Fi に繋がっている時間帯）
@@ -71,13 +89,3 @@ iPhone の **ショートカット** アプリを開き、新規ショートカ�
 - **アクション**：「ショートカットを実行」→「SideStore 自動更新」
 
 ※「設定 > 一般 > アプリのバックグラウンド更新」を ON にしておくと安定します。
-
----
-
-## 4. Phase 0 アプリでの確認ポイント
-
-インストールできたら、実機で以下を確認してください。
-
-1. **ホーム画面**：デモ記事（日付見出し・未読ドット・ひとこと・タグ最大 2 個・スワイプで既読/お気に入り切替）が滑らかに動くか。
-2. **設定画面 → 触覚フィードバック**：6 種類の振動ボタン（選択 / 軽タップ / スワイプ / 完了 / 注意 / エラー）をタップし、iPhone の振動の感触を確認。
-3. **開発メニュー解放**：「バージョン」を 5 回タップすると、デモデータモード・開発用サーバー URL 切替のメニューが表示される。
