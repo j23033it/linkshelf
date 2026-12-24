@@ -29,9 +29,15 @@ struct SaveURLSheetView: View {
     let session: SessionStore
     let openExisting: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var url = ""
+    @State private var url: String
     @State private var duplicateID: String?
     @State private var action = SheetAction()
+
+    init(session: SessionStore, initialURL: String = "", openExisting: @escaping (String) -> Void) {
+        self.session = session
+        self.openExisting = openExisting
+        self._url = State(initialValue: initialURL)
+    }
 
     var body: some View {
         NavigationStack {

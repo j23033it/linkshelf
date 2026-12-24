@@ -56,5 +56,10 @@ struct RootTabView: View {
                 }
             }
         }
+        .onOpenURL { url in
+            if session.handleDeepLink(url) {
+                selectedTab = .home
+            }
+        }
     }
 }

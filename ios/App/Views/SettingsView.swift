@@ -72,6 +72,7 @@ struct SettingsView: View {
                         get: { session.preferences.hapticsEnabled },
                         set: { newValue in
                             session.preferences.hapticsEnabled = newValue
+                            session.syncSharedSession()
                             if newValue {
                                 HapticEngine.shared.selection(enabled: true)
                             }
@@ -155,12 +156,18 @@ struct SettingsView: View {
                         }
                         Toggle("開発用サーバーを使う", isOn: Binding(
                             get: { session.preferences.useCustomServer },
-                            set: { session.preferences.useCustomServer = $0 }
+                            set: {
+                                session.preferences.useCustomServer = $0
+                                session.syncSharedSession()
+                            }
                         ))
                         if session.preferences.useCustomServer {
                             TextField("http://localhost:5173", text: Binding(
                                 get: { session.preferences.customServerURLString },
-                                set: { session.preferences.customServerURLString = $0 }
+                                set: {
+                                    session.preferences.customServerURLString = $0
+                                    session.syncSharedSession()
+                                }
                             ))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

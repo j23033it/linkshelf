@@ -29,14 +29,37 @@ targets:
       - path: App
         excludes:
           - Info.plist
+          - Linkshelf.entitlements
+    dependencies:
+      - package: LinkshelfCore
+      - target: LinkshelfShareExtension
+    settings:
+      base:
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Linkshelf.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.0030514.linkshelf
+        PRODUCT_NAME: Linkshelf
+        ENABLE_PREVIEWS: YES
+
+  LinkshelfShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes:
+          - Info.plist
+          - LinkshelfShareExtension.entitlements
+      - path: App/Services/HapticEngine.swift
     dependencies:
       - package: LinkshelfCore
     settings:
       base:
-        INFOPLIST_FILE: App/Info.plist
-        PRODUCT_BUNDLE_IDENTIFIER: xyz.0030514.linkshelf
-        PRODUCT_NAME: Linkshelf
-        ENABLE_PREVIEWS: YES
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/LinkshelfShareExtension.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.0030514.linkshelf.share
+        PRODUCT_NAME: LinkshelfShareExtension
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
 
   LinkshelfUITests:
     type: bundle.ui-testing

@@ -169,6 +169,20 @@ public struct LinkshelfAPIClient: Sendable {
         return try decode(SaveItemResponse.self, from: data)
     }
 
+    public func saveSharedItem(token: String, payload: SharePayload) async throws -> SaveItemResponse {
+        let bodyPayload: [String: String]
+        if let url = payload.url {
+            bodyPayload = ["url": url]
+        } else if let text = payload.text {
+            bodyPayload = ["text": text]
+        } else {
+            throw LinkshelfAPIError.serverError(status: 400, code: "invalid_url")
+        }
+        let body = try JSONEncoder().encode(bodyPayload)
+        let data = try await send(path: "/api/items", method: "POST", token: token, body: body, accepted: [200, 201])
+        return try decode(SaveItemResponse.self, from: data)
+    }
+
     public func updateClassification(token: String, itemID: String, tags: [String], listIDs: [String]) async throws {
         let body = try JSONEncoder().encode(["tags": tags, "list_ids": listIDs])
         _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/classification", method: "PUT", token: token, body: body)

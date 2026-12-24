@@ -1,3 +1,4 @@
+import LinkshelfCore
 import SwiftUI
 
 @main
@@ -9,6 +10,7 @@ struct LinkshelfApp: App {
         let forceDemo = args.contains("-demo-mode")
         if args.contains("-reset-auth") {
             KeychainStore.deleteToken()
+            SharedSessionStore.clear()
             UserDefaults.standard.set(false, forKey: AppPreferences.Keys.demoModeEnabled)
         }
         let preferences = AppPreferences()

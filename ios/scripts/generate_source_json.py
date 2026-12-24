@@ -83,7 +83,7 @@ def build_source(
                 "size": ipa_size,
                 "versions": versions,
                 "appPermissions": {
-                    "entitlements": [],
+                    "entitlements": ["com.apple.security.application-groups"],
                     "privacy": {},
                 },
             }

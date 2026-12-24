@@ -61,7 +61,7 @@
 | 制約 | 内容 | linkshelf での方針 |
 |---|---|---|
 | インストール上限 | 同時 **3 アプリ**まで（SideStore 自身が 1 枠使うため実質 2 枠） | linkshelf 本体で 1 枠。問題なし |
-| App ID 上限 | 7 日間で最大 **10 個**（Extension を追加すると別枠を消費） | iPhone の共有メニューからの保存は、当面**既存の iOS ショートカット**を併用する。ネイティブ Share Extension は枠消費と App Group の安定性を検証してから判断 |
+| App ID 上限 | 7 日間で最大 **10 個**（Extension を追加すると別枠を消費） | 本体（`xyz.0030514.linkshelf`）＋ Share Extension（`xyz.0030514.linkshelf.share`）で 2 枠を消費（合計 10 枠以内）。共有セッションは App Group（`group.xyz.0030514.linkshelf` / SideStore の `ALTAppGroups`）経由で連携し、App Group が使えない環境では `linkshelf://save` ディープリンクへフォールバックする（従来の iOS ショートカットも併用可能） |
 | Associated Domains 不可 | Universal Links・ネイティブ Passkey API が使えない | 認証に **`ASWebAuthenticationSession`** を採用して回避（4 章） |
 | Push Notifications 不可 | APNs が使えない | 現状も通知不要の設計のため影響なし |
 

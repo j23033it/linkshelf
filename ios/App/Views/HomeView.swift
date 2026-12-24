@@ -5,9 +5,11 @@ import UIKit
 @MainActor
 struct HomeView: View {
     @Bindable var session: SessionStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var filter: HomeFilter = .all
     @State private var saving = false
+    @State private var prefillSaveURL = ""
     @State private var pendingID: String?
     @State private var destinationID: String?
     @State private var confirmResume = false
@@ -125,17 +127,41 @@ struct HomeView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("ホーム")
             .toolbar {
-                Button("URL を保存", systemImage: "plus") { saving = true }
+                Button("URL を保存", systemImage: "plus") {
+                    prefillSaveURL = ""
+                    saving = true
+                }
                     .accessibilityIdentifier("save-url-button")
             }
             .sheet(isPresented: $saving, onDismiss: {
+                prefillSaveURL = ""
                 destinationID = pendingID
                 pendingID = nil
             }) {
-                SaveURLSheetView(session: session) { pendingID = $0 }
+                SaveURLSheetView(session: session, initialURL: prefillSaveURL) { pendingID = $0 }
+                    .id(prefillSaveURL)
             }
             .navigationDestination(item: $destinationID) { id in
                 ItemDetailView(session: session, itemID: id)
+            }
+            .onChange(of: session.pendingSharedInput, initial: true) { _, input in
+                guard let input, !input.isEmpty else { return }
+                prefillSaveURL = input
+                session.pendingSharedInput = nil
+                saving = true
+            }
+            .onChange(of: session.pendingOpenItemID, initial: true) { _, itemID in
+                guard let itemID, !itemID.isEmpty else { return }
+                session.pendingOpenItemID = nil
+                destinationID = itemID
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, session.isSignedIn else { return }
+                if SharedSessionStore.consumeShareSavedTimestamp() != nil {
+                    Task {
+                        await session.refreshAll(filter: filter, query: searchText)
+                    }
+                }
             }
             .searchable(text: $searchText, prompt: "タイトル・タグを検索")
             .onSubmit(of: .search) {

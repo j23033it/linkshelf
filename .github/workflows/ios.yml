@@ -173,6 +173,17 @@ jobs:
         run: |
           mkdir -p build/ipa/Payload
           cp -R build/Linkshelf.xcarchive/Products/Applications/Linkshelf.app build/ipa/Payload/
+          APP_DIR="build/ipa/Payload/Linkshelf.app"
+          EXT_DIR="${APP_DIR}/PlugIns/LinkshelfShareExtension.appex"
+          if [ ! -d "$EXT_DIR" ]; then
+            echo "LinkshelfShareExtension.appex missing from archive" >&2
+            exit 1
+          fi
+          # Re-embed entitlements with ad-hoc signing because CODE_SIGNING_ALLOWED=NO skips codesign.
+          codesign --force --sign - --entitlements ShareExtension/LinkshelfShareExtension.entitlements "$EXT_DIR"
+          codesign --force --sign - --entitlements App/Linkshelf.entitlements "$APP_DIR"
+          codesign -d --entitlements :- "$EXT_DIR"
+          codesign -d --entitlements :- "$APP_DIR"
           (cd build/ipa && zip -qry "../${{ steps.meta.outputs.ipa_name }}" Payload)
           IPA_SIZE=$(stat -f%z "build/${{ steps.meta.outputs.ipa_name }}")
           echo "ipa_size=$IPA_SIZE" >> "$GITHUB_OUTPUT"

@@ -492,4 +492,116 @@ extension LinkshelfCoreTests {
         XCTAssertNil(resumed.pauseReason)
         XCTAssertEqual(resumed.dailyLimit, 10)
     }
+
+    func testSharePayloadExtractorHandlesURLsAndText() throws {
+        let direct = SharePayloadExtractor.extract(
+            urls: [URL(string: "https://example.com/article?id=1")!],
+            texts: ["Example Article"]
+        )
+        XCTAssertEqual(direct, SharePayload(
+            url: "https://example.com/article?id=1",
+            text: nil,
+            displayURL: "https://example.com/article?id=1"
+        ))
+
+        let xShare = SharePayloadExtractor.extract(
+            urls: [],
+            texts: ["すごい記事を見つけた https://x.com/user/status/123456?s=20"]
+        )
+        XCTAssertEqual(xShare?.url, nil)
+        XCTAssertEqual(xShare?.text, "すごい記事を見つけた https://x.com/user/status/123456?s=20")
+        XCTAssertEqual(xShare?.displayURL, "https://x.com/user/status/123456?s=20")
+
+        let standalone = SharePayloadExtractor.extract(
+            urls: [],
+            texts: ["  https://linkshelf.0030514.xyz/guides/ios.html  "]
+        )
+        XCTAssertEqual(standalone?.url, "https://linkshelf.0030514.xyz/guides/ios.html")
+        XCTAssertNil(standalone?.text)
+
+        let noURL = SharePayloadExtractor.extract(
+            urls: [URL(string: "file:///tmp/test.txt")!],
+            texts: ["URL を含まないメモ"]
+        )
+        XCTAssertNil(noURL)
+    }
+
+    func testDeepLinkRoundTrip() throws {
+        let saveURL = try XCTUnwrap(LinkshelfConfig.makeSaveDeepLink(input: "https://example.com/a?x=1&y=2"))
+        XCTAssertEqual(LinkshelfConfig.parseDeepLink(saveURL), .save("https://example.com/a?x=1&y=2"))
+
+        let itemURL = try XCTUnwrap(LinkshelfConfig.makeItemDeepLink(itemID: "item-123"))
+        XCTAssertEqual(LinkshelfConfig.parseDeepLink(itemURL), .openItem("item-123"))
+
+        XCTAssertNil(LinkshelfConfig.parseDeepLink(URL(string: "linkshelf://auth/callback?code=abc&state=123")!))
+        XCTAssertNil(LinkshelfConfig.parseDeepLink(URL(string: "https://linkshelf.0030514.xyz/save")!))
+    }
+
+    func testSharedSessionStorePersistsAndResolvesALTAppGroups() throws {
+        XCTAssertEqual(
+            SharedSessionStore.resolveAppGroupIdentifier(
+                bundleInfo: ["ALTAppGroups": ["group.xyz.0030514.linkshelf.ABC123"]]
+            ),
+            "group.xyz.0030514.linkshelf.ABC123"
+        )
+        XCTAssertEqual(
+            SharedSessionStore.resolveAppGroupIdentifier(
+                bundleInfo: [:],
+                hostBundleInfo: ["ALTAppGroups": ["group.host.ABC123"]]
+            ),
+            "group.host.ABC123"
+        )
+        XCTAssertEqual(
+            SharedSessionStore.resolveAppGroupIdentifier(bundleInfo: nil, hostBundleInfo: nil),
+            LinkshelfConfig.appGroupIdentifier
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let creds = SharedSessionCredentials(
+            token: "tok-123",
+            baseURL: "https://linkshelf.0030514.xyz",
+            hapticsEnabled: true,
+            updatedAtMs: 1_700_000_000_000
+        )
+        XCTAssertTrue(SharedSessionStore.save(creds, in: tempDir))
+        XCTAssertEqual(SharedSessionStore.load(from: tempDir), creds)
+
+        SharedSessionStore.markShareSaved(at: 12345, in: tempDir)
+        XCTAssertEqual(SharedSessionStore.consumeShareSavedTimestamp(in: tempDir), 12345)
+        XCTAssertNil(SharedSessionStore.consumeShareSavedTimestamp(in: tempDir))
+
+        SharedSessionStore.clear(in: tempDir)
+        XCTAssertNil(SharedSessionStore.load(from: tempDir))
+    }
+
+    func testSaveSharedItemSendsURLOrText() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/items")
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+            if body["url"] != nil {
+                return (Data(#"{"ok":true,"id":"id-1","duplicate":false,"canonical_url":"https://example.com"}"#.utf8), 201)
+            }
+            XCTAssertEqual(body["text"], "メモ https://example.com/2")
+            return (Data(#"{"ok":true,"id":"id-2","duplicate":true,"canonical_url":"https://example.com/2"}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+
+        let r1 = try await client.saveSharedItem(
+            token: "tok",
+            payload: SharePayload(url: "https://example.com", text: nil, displayURL: "https://example.com")
+        )
+        XCTAssertEqual(r1.id, "id-1")
+        XCTAssertFalse(r1.duplicate)
+
+        let r2 = try await client.saveSharedItem(
+            token: "tok",
+            payload: SharePayload(url: nil, text: "メモ https://example.com/2", displayURL: "https://example.com/2")
+        )
+        XCTAssertEqual(r2.id, "id-2")
+        XCTAssertTrue(r2.duplicate)
+    }
 }

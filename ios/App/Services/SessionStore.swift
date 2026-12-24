@@ -36,6 +36,9 @@ final class SessionStore {
     var isLoadingMore = false
     var loadErrorMessage: String?
 
+    var pendingSharedInput: String?
+    var pendingOpenItemID: String?
+
     private var activeFilter: HomeFilter = .all
     private var activeQuery = ""
     private var hasLoadedInitialData = false
@@ -52,8 +55,10 @@ final class SessionStore {
             self.hasLoadedInitialData = true
         } else if KeychainStore.loadToken() != nil {
             self.authState = .signedIn
+            syncSharedSession()
         } else {
             self.authState = .signedOut
+            SharedSessionStore.clear()
         }
     }
 
@@ -85,6 +90,7 @@ final class SessionStore {
             preferences.demoModeEnabled = false
             authState = .signedIn
             hasLoadedInitialData = false
+            syncSharedSession()
             HapticEngine.shared.success(enabled: preferences.hapticsEnabled)
             await refreshAll(filter: .all, query: "")
         } catch let error as MobileAuthError {
@@ -114,6 +120,7 @@ final class SessionStore {
         tags = DemoFixtures.sampleTags
         deletedItemIDs = []
         hasLoadedInitialData = true
+        SharedSessionStore.clear()
         HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
     }
 
@@ -131,8 +138,10 @@ final class SessionStore {
         hasLoadedInitialData = false
         if KeychainStore.loadToken() != nil {
             authState = .signedIn
+            syncSharedSession()
         } else {
             authState = .signedOut
+            SharedSessionStore.clear()
         }
         HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
     }
@@ -167,6 +176,7 @@ final class SessionStore {
 
     private func clearSignedInData() {
         KeychainStore.deleteToken()
+        SharedSessionStore.clear()
         preferences.demoModeEnabled = false
         usageStatus = nil
         aiSettings = nil
@@ -602,8 +612,38 @@ final class SessionStore {
         return result
     }
 
+    func syncSharedSession() {
+        guard !isDemoMode, let token = KeychainStore.loadToken() else {
+            SharedSessionStore.clear()
+            return
+        }
+        SharedSessionStore.save(
+            SharedSessionCredentials(
+                token: token,
+                baseURL: preferences.serverEnvironment.baseURL.absoluteString,
+                hapticsEnabled: preferences.hapticsEnabled,
+                updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+        )
+    }
+
+    @discardableResult
+    func handleDeepLink(_ url: URL) -> Bool {
+        guard let action = LinkshelfConfig.parseDeepLink(url) else { return false }
+        switch action {
+        case let .save(input):
+            let extracted = SharePayloadExtractor.extract(urls: [], texts: [input])
+            pendingSharedInput = extracted?.displayURL ?? input
+            return true
+        case let .openItem(id):
+            pendingOpenItemID = id
+            return true
+        }
+    }
+
     private func handleUnauthorized() {
         KeychainStore.deleteToken()
+        SharedSessionStore.clear()
         usageStatus = nil
         aiSettings = nil
         lastAITest = nil
