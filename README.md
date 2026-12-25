@@ -131,7 +131,6 @@ npx wrangler deploy
 | `scripts/` | ビルド補助、CPU ベンチマーク（`bench-content.mjs` / `bench-mcp.mjs`）、運用 SQL 等 |
 | `tests/` | Vitest テスト（workerd + ローカル D1）およびブラウザ回帰テスト |
 | `docs/` | 要件定義・画面設計・iOS アプリの方針と設定手順 |
-| `migration/` | バックアップ・復元手順（個人データは `migration/data/` に置き git 管理外） |
 
 ---
 

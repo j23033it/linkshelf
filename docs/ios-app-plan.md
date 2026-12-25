@@ -66,7 +66,7 @@
 | Push Notifications 不可 | APNs が使えない | 現状も通知不要の設計のため影響なし |
 
 ### 3.5 Public リポジトリ運用の安全ルール
-- Apple ID、署名証明書、ペアリングファイル、API キー、`migration/data/`、`.dev.vars` はリポジトリにも GitHub Releases にも絶対に置かない。
+- Apple ID、署名証明書、ペアリングファイル、API キー、`.dev.vars` はリポジトリにも GitHub Releases にも絶対に置かない。
 - 署名は常にユーザー自身の iPhone 上の SideStore で行う。
 - Cloudflare Workers の本番デプロイは従来どおり手動（`main` への push で自動デプロイしない）。
 
