@@ -112,7 +112,6 @@ export async function dedupeSweep(db: D1Database): Promise<{ backfilled: number;
     console.warn(`dedupe_sweep_relation_limit: ${relations.results.length}`);
     return { backfilled: missing.results.length, merged: 0 };
   }
-  // The same union-find helper is used by the cleanup planner.
   const components = mergeGroupIds(relations.results.map(group => JSON.parse(group.ids) as string[]));
   const oversized = components.filter(ids => ids.length > MAX_MERGE_COMPONENT).length;
   if (oversized) console.warn(`dedupe_sweep_too_large: ${oversized}`);

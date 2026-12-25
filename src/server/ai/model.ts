@@ -1,13 +1,11 @@
 import { tagKey } from '../../shared/tag';
 
-export const PROVIDERS = ['google'] as const;
-export type Provider = typeof PROVIDERS[number];
+export type Provider = 'google';
 export const THINKING_LEVELS = ['low', 'medium'] as const;
 export type ThinkingLevel = typeof THINKING_LEVELS[number];
 export const DEFAULT_PROVIDER: Provider = 'google';
 export const DEFAULT_MODEL = 'gemini-helium';
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
-export const DEFAULT_MODELS: Record<Provider, string> = { google: DEFAULT_MODEL };
 
 export type Price = {
   input_per_mtok: number;
@@ -44,7 +42,6 @@ export class AiError extends Error {
   constructor(code: string, readonly unknownUsagePaths: string[] = []) { super(code); }
 }
 
-export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider);
 export const isThinkingLevel = (value: unknown): value is ThinkingLevel => THINKING_LEVELS.includes(value as ThinkingLevel);
 
 export type Tag = { id: string; name: string; aliases?: string[] };

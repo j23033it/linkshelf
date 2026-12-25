@@ -1,7 +1,4 @@
-// Pure duplicate-item merge plan shared by the Worker sweep and the one-time
-// cleanup script. Statements use positional "?" placeholders so the Worker can
-// bind them and the script can inline literals from the same source. This
-// module intentionally has no imports so Node can run it with type stripping.
+// Duplicate-item merge plan for the Worker sweep.
 export type MergeCandidate = { id: string; status: string; created_at: number };
 export type MergeItemRow = MergeCandidate & {
   canonical_url: string; favorited_at: number | null; read_at: number | null;
@@ -58,8 +55,7 @@ export function mergeGroupIds(groups: string[][]): string[][] {
 }
 
 // A claimed AI call or an in-flight fetch must never be
-// merged. Cron's dedupeSweep retries these later; the cleanup script reports
-// and skips them.
+// merged. Cron's dedupeSweep retries these later.
 export function mergeBlocked(row: MergeItemRow): boolean {
   return row.ai_claim_id !== null || row.fetch_status === 'fetching';
 }

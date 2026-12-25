@@ -120,8 +120,6 @@ export async function enqueueThumbnails(env: Bindings, now = Date.now()): Promis
 
 export async function runScheduled(env: Bindings): Promise<void> {
   // Merge first so duplicates already saved are not sent to AI in this sweep.
-  // Existing tag keys and duplicate groups are cleaned once at deploy time by
-  // migration/cleanup-existing.ts; dedupeSweep remains only as a safety net.
   await dedupeSweep(env.DB);
   await requeuePending(env);
   await enqueueThumbnails(env);

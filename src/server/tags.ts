@@ -1,7 +1,6 @@
 import { tagKey } from '../shared/tag';
 
 export type TagRow = { id: string; name: string; name_key: string | null };
-export type TagCount = TagRow & { count: number };
 export type SqlStatement = { sql: string; binds: (string | number | null)[] };
 
 // Two fixed queries, independent of the number of tags or names.

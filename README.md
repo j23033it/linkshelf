@@ -131,7 +131,7 @@ npx wrangler deploy
 | `scripts/` | ビルド補助、CPU ベンチマーク（`bench-content.mjs` / `bench-mcp.mjs`）、運用 SQL 等 |
 | `tests/` | Vitest テスト（workerd + ローカル D1）およびブラウザ回帰テスト |
 | `docs/` | 要件定義・画面設計・iOS アプリの方針と設定手順 |
-| `migration/` | 重複・タグの整理スクリプトとバックアップ・復元手順（個人データは `migration/data/` に置き git 管理外） |
+| `migration/` | バックアップ・復元手順（個人データは `migration/data/` に置き git 管理外） |
 
 ---
 
@@ -139,7 +139,7 @@ npx wrangler deploy
 
 Cloudflare Workers 無料プランの CPU 上限（1 呼び出し 10 ms）を意識して設計しています。ネットワーク待ち・AI 応答待ちは CPU 時間に含まれません。
 
-- `node scripts/bench-content.mjs`：本文取得・Markdown 変換・AI 処理（モック応答）のローカル CPU 計測
+- `node scripts/bench-content.mjs`：本文取得・Markdown 変換のローカル CPU 計測
 - `node scripts/bench-mcp.mjs`：MCP エンドポイント（`initialize` / `tools/list` / `tools/call`）のローカル CPU 計測
 
 ※ローカル計測では D1 エミュレータの負荷もプロセス CPU に含まれるため、本番の正確な CPU 消費はデプロイ後に Cloudflare ダッシュボードで確認します。

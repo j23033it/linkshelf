@@ -8,13 +8,9 @@ public enum DeepLinkAction: Equatable, Sendable {
 public enum LinkshelfConfig {
     public static let appName = "linkshelf"
     public static let bundleIdentifier = "xyz.0030514.linkshelf"
-    public static let shareExtensionBundleIdentifier = "xyz.0030514.linkshelf.share"
     public static let appGroupIdentifier = "group.xyz.0030514.linkshelf"
     public static let callbackURLScheme = "linkshelf"
     public static let productionBaseURL = URL(string: "https://linkshelf.0030514.xyz")!
-    public static let sideStoreSourceURL = URL(
-        string: "https://github.com/j23033it/linkshelf/releases/download/ios-latest/source.json"
-    )!
 
     public static func makeSaveDeepLink(input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
