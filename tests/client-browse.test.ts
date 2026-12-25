@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import { readOrder, writeOrder, browseKey, itemParams } from '../src/client/order';
+
 import { dayLabel, cardTags, overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
 import { isStale } from '../src/client/reads';
 import type { CardItem } from '../src/client/api';
+
+it('keeps order local and tolerates unavailable storage', () => {
+  let value = 'invalid';
+  const storage = { getItem: () => value, setItem: (_: string, v: string) => { value = v; } };
+  expect(readOrder(storage)).toBe('newest');
+  writeOrder('oldest', storage);
+  expect(readOrder(storage)).toBe('oldest');
+  const fail = () => { throw Error(); };
+  expect(readOrder({ getItem: fail })).toBe('newest');
+  expect(() => writeOrder('oldest', { setItem: fail })).not.toThrow();
+  expect(browseKey('/', 'oldest')).not.toBe(browseKey('/', 'newest'));
+  expect(itemParams(true, 'oldest').toString()).toBe('status=failed');
+  expect(itemParams(false, 'oldest').get('order')).toBe('oldest');
+});
 
 function card(id: string): CardItem {
   return { id, kind: 'web', title_summary: id, source_title: null, author: null,

@@ -4,6 +4,7 @@ import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
 import { isStale } from './reads';
+import { browseKey, itemParams, type ItemOrder } from './order';
 
 type Page = { items: CardItem[]; next_cursor: string | null };
 export type BrowseCache = Map<string, Page & { scroll: number; updatedAt: number }>;
@@ -116,7 +117,7 @@ export function ListEditor({ list, close, changed, listDeleted, itemsDeleted, co
   </Modal>;
 }
 
-export function Browse({ url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh, overlay, overlayRevision, removed, itemsRemoved, refreshCounts }: { url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void; overlay: ItemOverlay; overlayRevision: number; removed: Set<string>; itemsRemoved: (ids: string[]) => void; refreshCounts: () => void }) {
+export function Browse({ order, changeOrder, switching, notice, url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh, overlay, overlayRevision, removed, itemsRemoved, refreshCounts }: { order: ItemOrder; changeOrder: (order: ItemOrder, search: string) => void; switching: { search: string } | null; notice: boolean; url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void; overlay: ItemOverlay; overlayRevision: number; removed: Set<string>; itemsRemoved: (ids: string[]) => void; refreshCounts: () => void }) {
   const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search', isFailed = path.pathname === '/failed', isHome = path.pathname === '/';
   const rawFilter = isHome ? path.searchParams.get('filter') : null;
   const filter = rawFilter === 'unread' || rawFilter === 'favorites' ? rawFilter : null;
@@ -126,8 +127,11 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   const [suggestions, setSuggestions] = useState<TagSuggestion | null>(null), [selectedSuggestions, setSelectedSuggestions] = useState<Set<string>>(new Set());
   const suggestAction = useAction(), applySuggestAction = useAction();
   const [skippedSuggestions, setSkippedSuggestions] = useState(0);
-  const [search, setSearch] = useState(path.searchParams.get('q') ?? '');
-  const saved = cache.get(url), [items, setItems] = useState(saved?.items ?? []), [next, setNext] = useState<string | null>(saved?.next_cursor ?? null);
+  const [search, setSearch] = useState(switching?.search ?? path.searchParams.get('q') ?? '');
+  const cacheKey = browseKey(url, order);
+  const orderSelect = useRef<HTMLSelectElement>(null);
+  useLayoutEffect(() => { if (switching) orderSelect.current?.focus({ preventScroll: true }); }, []);
+  const saved = cache.get(cacheKey), [items, setItems] = useState(saved?.items ?? []), [next, setNext] = useState<string | null>(saved?.next_cursor ?? null);
   const [loaded, setLoaded] = useState(!!saved), [editing, setEditing] = useState<List | null | undefined>(undefined), initialRevision = useRef(revision), updatedAt = useRef(saved?.updatedAt ?? 0);
   const pane = useRef<HTMLElement>(null), sentinel = useRef<HTMLDivElement>(null);
   const reader = useRead(), resume = useAction(), loading = reader.busy;
@@ -141,15 +145,21 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   }, [overlayRevision, filter]);
   useLayoutEffect(() => {
     const element = pane.current;
-    lastScroll.current = cache.get(url)?.scroll ?? 0;
+    lastScroll.current = cache.get(cacheKey)?.scroll ?? 0;
     if (element) element.scrollTop = lastScroll.current;
     const record = () => { if (element && !paneHidden(element)) lastScroll.current = element.scrollTop; };
     element?.addEventListener('scroll', record, { passive: true });
     return () => {
       element?.removeEventListener('scroll', record);
-      storeBrowse(cache, url, { items: withoutRemoved(latest.current.items, removed), next: latest.current.next, scroll: lastScroll.current }, updatedAt.current, invalidated.current);
+      storeBrowse(cache, cacheKey, { items: withoutRemoved(latest.current.items, removed), next: latest.current.next, scroll: lastScroll.current }, updatedAt.current, invalidated.current);
     };
   }, [url]);
+  useLayoutEffect(() => {
+    if (notice && isHome && pane.current) {
+      pane.current.scrollTop = 0;
+      lastScroll.current = 0;
+    }
+  }, [notice]);
   // Closing the detail shows the list again; put it back where it was.
   useLayoutEffect(() => {
     const element = pane.current, previous = previousSelected.current;
@@ -189,9 +199,9 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   }
   function load(cursor: string | null) {
     const snapshot = new Map(overlay);
-    const params = new URLSearchParams();
+    const params = itemParams(isFailed, order);
     if (tagName !== null) params.set('tag', tagName); if (listId) params.set('list', listId);
-    if (isFailed) params.set('status', 'failed'); if (filter) params.set('filter', filter);
+    if (filter) params.set('filter', filter);
     if (isSearch) params.set('q', path.searchParams.get('q') ?? ''); if (cursor) params.set('cursor', cursor);
     return reader.run(() => api<Page>('/api/items?' + params), page => {
       reconcileOverlay(overlay, snapshot, page.items);
@@ -222,13 +232,19 @@ export function Browse({ url, selected, usage, navigate, revision, changed, cach
   function listDeleted(id: string) {
     if (url === '/lists/' + id) navigate('/lists', null, true);
   }
+  const picker = <><label class="sr-only" for="item-order">{s.sort}</label>
+    <select id="item-order" ref={orderSelect} value={order} onChange={e => changeOrder(e.currentTarget.value === 'oldest' ? 'oldest' : 'newest', search)}>
+      <option value="newest">{s.sortNewest}</option><option value="oldest">{s.sortOldest}</option>
+    </select></>;
   const filteredTags = tags.filter(tag => tag.name.toLocaleLowerCase().includes(tagQuery.toLocaleLowerCase())).sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, 'ja') : b.count - a.count || a.name.localeCompare(b.name, 'ja'));
   return <section class="browse page" ref={pane} aria-label={title}>
     {(tagName !== null || listId) && <a class="back-link" href={tagName !== null ? '/tags' : '/lists'} onClick={e => { e.preventDefault(); navigate(tagName !== null ? '/tags' : '/lists'); }}><Icon name="back" />{tagName !== null ? s.tags : s.lists}</a>}
     <div class={`page-heading ${listId && list ? 'with-menu' : ''}`}><h1>{title} {(tag || list) && <small>{s.count((tag ?? list)!.count)}</small>}</h1><button class="text-button" disabled={loading || refreshing} onClick={refresh}>{s.retry}</button>{isTags && <button class="text-button" disabled={suggestAction.busy} onClick={suggestTags}>{suggestAction.busy ? s.working : s.tagSuggest}</button>}{isLists && <button class="text-button" onClick={() => setEditing(null)}><Icon name="add" />{s.newList}</button>}{listId && list && <button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button>}</div>
-    {isHome && <div class="segments" role="group" aria-label={s.filter}>{([['', s.filterAll], ['unread', s.filterUnread], ['favorites', s.filterFavorites]] as const).map(([value, label]) => <button aria-pressed={filter === (value || null)} onClick={() => navigate(value ? '/?filter=' + value : '/')}>{label}</button>)}</div>}
+    {isHome && <div class="item-order"><div class="segments" role="group" aria-label={s.filter}>{([['', s.filterAll], ['unread', s.filterUnread], ['favorites', s.filterFavorites]] as const).map(([value, label]) => <button aria-pressed={filter === (value || null)} onClick={() => navigate(value ? '/?filter=' + value : '/')}>{label}</button>)}</div>{picker}</div>}
+    {isHome && notice && <p role="status">{s.oldestSaveNotice}</p>}
     {isFailed && <p class="muted">{s.failedHint}</p>}
-    {isSearch && <form class="search-form" onSubmit={event => { event.preventDefault(); navigate('/search?q=' + encodeURIComponent(search)); }}><label class="sr-only" for="keyword">{s.search}</label><div class="search-field"><Icon name="search" /><input id="keyword" autoFocus type="search" value={search} maxLength={300} placeholder={s.searchPlaceholder} onInput={e => setSearch(e.currentTarget.value)} /><button type="submit">{s.search}</button></div><p class="muted">{s.searchHint}</p></form>}
+    {isSearch && <form class="search-form" onSubmit={event => { event.preventDefault(); navigate('/search?q=' + encodeURIComponent(search)); }}><label class="sr-only" for="keyword">{s.search}</label><div class="search-field"><Icon name="search" /><input id="keyword" autoFocus={!switching} type="search" value={search} maxLength={300} placeholder={s.searchPlaceholder} onInput={e => setSearch(e.currentTarget.value)} /><button type="submit">{s.search}</button></div><p class="muted">{s.searchHint}</p></form>}
+    {(isSearch || tagName !== null || listId) && <div class="item-order">{picker}</div>}
     {isHome && (usage?.ai_paused || usage?.daily_limit_reached) && <div class="banner" role="status"><div>{usage.ai_paused ? s.pauseBanner : s.aiDailyReached}{usage.pause_reason && <small>{s.pauseReason}: {s.errors[usage.pause_reason] ?? usage.pause_reason}</small>}</div>{usage.ai_paused && <button class="text-button" disabled={resume.busy} onClick={() => { if (confirm(s.confirmResume)) void resume.run(async () => { await api('/api/settings/ai/resume', 'POST'); changed(); }); }}>{s.aiResume}</button>}</div>}
     {url === '/' && failedItems > 0 && <div class="banner" role="status"><div>{s.failedNotice(failedItems)}</div><button class="text-button" onClick={() => navigate('/failed')}>{s.showFailed}</button></div>}
     <ErrorMessage error={reader.error || metadataError || resume.error || retryAddendum.error} />

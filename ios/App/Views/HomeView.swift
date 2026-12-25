@@ -42,6 +42,10 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             List {
+                if session.showOldestSaveNotice {
+                    Text("保存しました。古い順では一覧の最後に表示されます。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 notices
                 if session.isDemoMode {
                     Section {
@@ -125,9 +129,12 @@ struct HomeView: View {
                     }
                 }
             }
+            .id(session.preferences.itemOrder)
+            .onDisappear { session.showOldestSaveNotice = false }
             .listStyle(.insetGrouped)
             .navigationTitle("ホーム")
             .toolbar {
+                ItemOrderMenu(session: session)
                 Button("URL を保存", systemImage: "plus") {
                     prefillSaveURL = ""
                     autoSavePrefilled = false
@@ -166,6 +173,7 @@ struct HomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, session.isSignedIn else { return }
                 if SharedSessionStore.consumeShareSavedTimestamp() != nil {
+                    session.showOldestSaveNotice = session.preferences.itemOrder == .oldest
                     Task {
                         await session.refreshAll(filter: filter, query: searchText)
                     }
@@ -189,6 +197,7 @@ struct HomeView: View {
                 await session.refreshAll(filter: filter, query: searchText)
             }
             .onChange(of: filter) { _, newFilter in
+                session.showOldestSaveNotice = false
                 HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
                 Task {
                     await session.reloadItems(filter: newFilter, query: searchText)
@@ -587,5 +596,34 @@ struct LibraryRow: View {
                 HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
             }
         }
+    }
+}
+
+@MainActor
+struct ItemOrderMenu: View {
+    let session: SessionStore
+
+    var body: some View {
+        Menu {
+            Picker("並び順", selection: Binding(
+                get: { session.preferences.itemOrder },
+                set: { order in
+                    Task {
+                        guard order != session.preferences.itemOrder else { return }
+                        HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
+                        await session.changeOrder(order)
+                    }
+                }
+            )) {
+                ForEach(ItemOrder.allCases, id: \.self) { order in
+                    Text(order.title).tag(order)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+        }
+        .accessibilityLabel("並び順")
+        .accessibilityValue(session.preferences.itemOrder.title)
+        .accessibilityIdentifier("item-order-menu")
     }
 }

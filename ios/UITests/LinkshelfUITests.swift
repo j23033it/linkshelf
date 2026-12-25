@@ -18,9 +18,7 @@ final class LinkshelfUITests: XCTestCase {
 
     @MainActor
     func testCapturePrimaryScreens() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-demo-mode"]
-        app.launch()
+        let app = launchDemo()
 
         let homeTab = app.tabBars.buttons["ホーム"]
         XCTAssertTrue(homeTab.waitForExistence(timeout: 10))
@@ -64,6 +62,40 @@ final class LinkshelfUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["要点"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["X アプリで開く"].waitForExistence(timeout: 5))
         attachScreenshot(named: "04-detail")
+    }
+
+    @MainActor
+    private func launchDemo() -> XCUIApplication {
+        let app = XCUIApplication()
+        // 前回の撮影が途中で終了しても、起動時は必ず新しい順にする。
+        app.launchArguments = ["-demo-mode", "-linkshelf.itemOrder", "newest"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testCaptureOrderScreens() throws {
+        let app = launchDemo()
+        let menu = app.buttons["item-order-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+
+        func selectOrder(_ title: String, captureMenu: Bool = false) {
+            menu.tap()
+            let option = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            if captureMenu { attachScreenshot(named: "07-order-menu") }
+            option.tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: option)
+            let changed = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", title),
+                object: menu
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [closed, changed], timeout: 5), .completed)
+        }
+
+        selectOrder("古い順", captureMenu: true)
+        attachScreenshot(named: "08-home-oldest")
+        selectOrder("新しい順")
     }
 
     @MainActor

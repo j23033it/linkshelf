@@ -1,3 +1,4 @@
+import { browseKey } from '../src/client/order';
 import { afterEach, expect, it, vi } from 'vitest';
 import { isValidElement, type VNode } from 'preact';
 import type { CardItem } from '../src/client/api';
@@ -48,12 +49,12 @@ it('groups search results by day across page boundaries without dates on cards',
   const today = new Date(2026, 10, 11, 12).getTime(), previousDay = new Date(2026, 10, 10, 12).getTime();
   const first = card('first', today), second = card('second', today - 1_000), third = card('third', previousDay);
   const url = '/search?q=test';
-  const cache = new Map([[url, { items: [first], next_cursor: 'next-page', scroll: 0, updatedAt: Date.now() }]]);
+  const cache = new Map([[browseKey(url, 'newest'), { items: [first], next_cursor: 'next-page', scroll: 0, updatedAt: Date.now() }]]);
   vi.mocked(api).mockResolvedValueOnce({ items: [second, third], next_cursor: null });
   const noop = () => {};
   const render = () => {
     hooks.index = 0;
-    return nodes(Browse({ url, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
+    return nodes(Browse({ url, order: 'newest', switching: null, notice: false, changeOrder: noop, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
       cache, tags: [], lists: [], metadataError: '', refreshing: false, refresh: noop, overlay: new Map(), overlayRevision: 0, removed: new Set(), itemsRemoved: noop, refreshCounts: noop }));
   };
   const before = render();
@@ -61,7 +62,7 @@ it('groups search results by day across page boundaries without dates on cards',
   const loadMore = before.find(node => node.type === 'button' && node.props.onClick && node.props.children === s.loadMore);
   expect(loadMore).toBeDefined();
   loadMore!.props.onClick!();
-  await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/api/items?q=test&cursor=next-page'));
+  await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/api/items?order=newest&q=test&cursor=next-page'));
   await vi.waitFor(() => expect(render().filter(node => node.type === ItemCard)).toHaveLength(3));
   const after = render();
   expect(after.filter(node => node.type === 'h2').map(node => node.props.children)).toEqual([dayLabel(today), dayLabel(previousDay)]);

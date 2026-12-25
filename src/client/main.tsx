@@ -9,14 +9,28 @@ import { ErrorMessage, Icon } from './ui';
 import { useRouter } from './router';
 import './style.css';
 import { onVisible } from './reads';
+import { browseKey, readOrder, writeOrder, type ItemOrder } from './order';
 
 export function App() {
+  const [order, setOrder] = useState<ItemOrder>(() => readOrder());
+  const [notice, setNotice] = useState(false);
+  const switching = useRef<{ search: string } | null>(null);
+  function changeOrder(value: ItemOrder, search: string) {
+    if (value === order) return;
+    switching.current = { search };
+    cache.current = new Map();
+    setNotice(false);
+    setOrder(value);
+    writeOrder(value);
+  }
+  useEffect(() => { switching.current = null; }, [order]);
   const [status, setStatus] = useState<AuthStatus | null>(null), [usage, setUsage] = useState<Usage | null>(null), [tags, setTags] = useState<Tag[]>([]), [lists, setLists] = useState<List[]>([]);
   const library = useRead(), refreshedAt = useRef(0), shared = useRef({ revision: -1, meta: 0 });
   const [metaRevision, setMetaRevision] = useState(0), removed = useRef<Set<string>>(new Set()), [, setRemovedRevision] = useState(0);
   const [revision, setRevision] = useState(0), cache = useRef<BrowseCache>(new Map()), overlay = useRef<ItemOverlay>(new Map()), action = useAction();
   const [overlayRevision, setOverlayRevision] = useState(0);
   const { route, navigate, back } = useRouter(), detail = route.url.startsWith('/items/'), saving = route.url === '/save';
+  useEffect(() => { if (route.url !== '/') setNotice(false); }, [route.url]);
   const mobileAuth = route.url === '/auth/mobile' || route.url.startsWith('/auth/mobile?');
   const base = detail || saving ? route.from ?? '/' : route.url, settings = base === '/settings';
   const id = detail ? route.url.slice(7).split('?')[0] : null;
@@ -57,10 +71,10 @@ export function App() {
   const collections = base === '/tags' || base === '/lists';
   return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
     <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
-    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={base} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
     {!settings && (id ? <Detail key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
     {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
-    {saving && <SaveSheet close={back} saved={() => { changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
+    {saving && <SaveSheet close={back} saved={() => { setNotice(order === 'oldest'); changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
   </div>;
 }
 

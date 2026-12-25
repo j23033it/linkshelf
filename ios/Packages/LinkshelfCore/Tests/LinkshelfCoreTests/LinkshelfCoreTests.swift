@@ -72,6 +72,9 @@ final class LinkshelfCoreTests: XCTestCase {
         let items = DemoFixtures.sampleItems(now: now)
         let sections = DateSectionFormatter.groupByDay(items, now: now, timeZone: jst)
 
+        let ascending = DateSectionFormatter.groupByDay(Array(items.reversed()), now: now, timeZone: jst)
+        XCTAssertEqual(ascending.map(\.title), Array(sections.map(\.title).reversed()))
+        XCTAssertEqual(ascending.flatMap(\.items).map(\.id), Array(items.map(\.id).reversed()))
         XCTAssertEqual(sections.count, 3)
         XCTAssertEqual(sections[0].title, "今日")
         XCTAssertEqual(sections[0].items.count, 2)
@@ -178,6 +181,9 @@ final class LinkshelfCoreTests: XCTestCase {
         let page = try await client.fetchItems(token: "test-token", filter: .unread)
         XCTAssertEqual(page.items, [])
         XCTAssertNil(page.nextCursor)
+        XCTAssertFalse(transport.capturedRequests.last?.url?.query?.contains("order=") == true)
+        _ = try await client.fetchItems(token: "test-token", filter: .unread, order: .oldest)
+        XCTAssertTrue(transport.capturedRequests.last?.url?.query?.contains("order=oldest") == true)
         XCTAssertTrue(transport.capturedRequests.last?.url?.query?.contains("filter=unread") == true)
 
         do {

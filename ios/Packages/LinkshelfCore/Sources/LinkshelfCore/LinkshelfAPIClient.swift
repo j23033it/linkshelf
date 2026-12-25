@@ -82,6 +82,7 @@ public struct LinkshelfAPIClient: Sendable {
     public func fetchItems(
         token: String,
         filter: HomeFilter = .all,
+        order: ItemOrder = .newest,
         query: String? = nil,
         tag: String? = nil,
         listID: String? = nil,
@@ -89,6 +90,7 @@ public struct LinkshelfAPIClient: Sendable {
         cursor: String? = nil
     ) async throws -> ItemsPageResponse {
         var queryItems: [URLQueryItem] = []
+        if order == .oldest { queryItems.append(URLQueryItem(name: "order", value: order.rawValue)) }
         if let filterValue = filter.queryValue {
             queryItems.append(URLQueryItem(name: "filter", value: filterValue))
         }
