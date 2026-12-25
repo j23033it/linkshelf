@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class AppPreferences {
     enum Keys {
+        static let itemOrder = "linkshelf.itemOrder"
         static let hapticsEnabled = "linkshelf.hapticsEnabled"
         static let demoModeEnabled = "linkshelf.demoModeEnabled"
         static let developerMenuUnlocked = "linkshelf.developerMenuUnlocked"
@@ -14,6 +15,10 @@ final class AppPreferences {
     }
 
     private let defaults: UserDefaults
+
+    var itemOrder: ItemOrder {
+        didSet { defaults.set(itemOrder.rawValue, forKey: Keys.itemOrder) }
+    }
 
     var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }
@@ -37,6 +42,7 @@ final class AppPreferences {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.itemOrder = ItemOrder(rawValue: defaults.string(forKey: Keys.itemOrder) ?? "") ?? .newest
         if defaults.object(forKey: Keys.hapticsEnabled) == nil {
             self.hapticsEnabled = true
         } else {

@@ -53,11 +53,14 @@ function searchConditions(query: string, values: (string | number)[]) {
 export class LibraryError extends Error {
   constructor(message: string, public status: 400 | 404 | 409 = 400) { super(message); }
 }
-export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; filter?: string; cursor?: string; limit?: number } = {}) {
-  const { q = '', tag, list, status, filter, cursor, limit = 20 } = options;
+export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; filter?: string; order?: string; cursor?: string; limit?: number } = {}) {
+  const { q = '', tag, list, status, filter, order = 'newest', cursor, limit = 20 } = options;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new LibraryError('invalid_limit');
   if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) throw new LibraryError('invalid_search');
   if (status !== undefined && status !== 'failed') throw new LibraryError('invalid_status');
+  if (order !== 'newest' && order !== 'oldest') throw new LibraryError('invalid_order');
+  const oldest = order === 'oldest';
+  const direction = oldest ? 'ASC' : 'DESC';
   if (filter !== undefined && filter !== 'unread' && filter !== 'favorites') throw new LibraryError('invalid_filter');
   const values: (string | number)[] = [], where = searchConditions(q, values);
   if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
@@ -68,13 +71,13 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
   if (cursor !== undefined) {
     let decoded: unknown;
     try { decoded = JSON.parse(atob(cursor)); } catch { throw new LibraryError('invalid_cursor'); }
-    if (!Array.isArray(decoded) || decoded.length !== 2 || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) throw new LibraryError('invalid_cursor');
-    where.push('(i.created_at,i.id)<(?,?)'); values.push(decoded[0], decoded[1]);
+    if (!Array.isArray(decoded) || (oldest ? decoded.length !== 3 || decoded[2] !== 'oldest' : decoded.length !== 2) || !Number.isSafeInteger(decoded[0]) || typeof decoded[1] !== 'string' || decoded[1].length > 200) throw new LibraryError('invalid_cursor');
+    where.push(`(i.created_at,i.id)${oldest ? '>' : '<'}(?,?)`); values.push(decoded[0], decoded[1]);
   }
   const rows = (await db.prepare(`SELECT i.id,i.kind,i.title_summary,i.detail_summary,i.thumbnail_url,i.image_urls,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
     i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.read_at IS NULL) AS has_unread_addenda,${tagsSql} AS tags
-    FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at DESC,i.id DESC LIMIT ${limit + 1}`).bind(...values).all()).results;
+    FROM items i ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.created_at ${direction},i.id ${direction} LIMIT ${limit + 1}`).bind(...values).all()).results;
   const page = rows.slice(0, limit), last = page.at(-1);
   return { items: page.map(row => {
     const { read_at, favorited_at, detail_summary, thumbnail_url, image_urls, ...card } = row;
@@ -89,11 +92,11 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
       if (typeof raw === 'string' && (row.kind !== 'web' || raw.length <= 2048)) { const url = new URL(raw); if (url.protocol === 'https:') thumbnail = url.href; }
     } catch { /* Ignore invalid image URLs. */ }
     return { ...card, hook, thumbnail, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
-  }), next_cursor: rows.length > limit && last ? btoa(JSON.stringify([last.created_at, last.id])) : null };
+  }), next_cursor: rows.length > limit && last ? btoa(JSON.stringify(oldest ? [last.created_at, last.id, 'oldest'] : [last.created_at, last.id])) : null };
 }
 libraryRoutes.get('/items', async c => {
-  const { q, tag, list, status, filter, cursor } = c.req.query();
-  try { return c.json(await listItems(c.env.DB, { q, tag, list, status, filter, cursor })); }
+  const { q, tag, list, status, filter, order, cursor } = c.req.query();
+  try { return c.json(await listItems(c.env.DB, { q, tag, list, status, filter, order, cursor })); }
   catch (error) { if (error instanceof LibraryError) return c.json({ error: error.message }, error.status); throw error; }
 });
 libraryRoutes.delete('/items/:id', async c => {

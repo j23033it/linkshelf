@@ -34,7 +34,7 @@ export async function runProcessingRegression() {
     }
     render(null, root);
     const description = 'AI が振り分けるための長い説明です。Web 開発、データベース、運用に関する記事を集めます。'.repeat(12);
-    render(h(Browse, { url: '/lists', selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
+    render(h(Browse, { url: '/lists', order: 'newest', switching: null, notice: false, changeOrder: noop, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
       cache: new Map(), tags: [], lists: [{ id: 'list', name: 'list', icon: '📁', description, count: 1 }],
       metadataError: '', refreshing: false, refresh: noop, overlay: new Map(), overlayRevision: 0, removed: new Set<string>(), itemsRemoved: noop, refreshCounts: noop }), root);
     await until(() => !!root.querySelector('.list-description'));

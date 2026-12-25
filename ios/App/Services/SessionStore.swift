@@ -14,7 +14,18 @@ final class SessionStore {
     let preferences: AppPreferences
     private let authCoordinator = MobileAuthCoordinator()
 
-    var authState: AuthState
+    private var sessionGeneration = 0
+    private var itemGeneration = 0
+    var showOldestSaveNotice = false
+    var authState: AuthState {
+        didSet {
+            sessionGeneration += 1
+            itemGeneration += 1
+            isLoading = false
+            isLoadingMore = false
+            showOldestSaveNotice = false
+        }
+    }
     var isAuthenticating = false
     var authErrorMessage: String?
 
@@ -49,7 +60,7 @@ final class SessionStore {
             self.authState = .demo
             self.usageStatus = DemoFixtures.sampleAIUsage
             self.aiSettings = DemoFixtures.sampleAISettings
-            self.items = DemoFixtures.sampleItems()
+            self.items = preferences.itemOrder.sorted(DemoFixtures.sampleItems())
             self.lists = DemoFixtures.sampleLists
             self.tags = DemoFixtures.sampleTags
             self.hasLoadedInitialData = true
@@ -114,7 +125,7 @@ final class SessionStore {
         aiSettings = DemoFixtures.sampleAISettings
         lastAITest = nil
         failedItemsCount = 0
-        items = DemoFixtures.sampleItems()
+        items = preferences.itemOrder.sorted(DemoFixtures.sampleItems())
         nextCursor = nil
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
@@ -153,7 +164,7 @@ final class SessionStore {
         aiSettings = DemoFixtures.sampleAISettings
         lastAITest = nil
         failedItemsCount = 0
-        items = DemoFixtures.sampleItems()
+        items = preferences.itemOrder.sorted(DemoFixtures.sampleItems())
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
         deletedItemIDs = []
@@ -199,7 +210,27 @@ final class SessionStore {
         await refreshAll(filter: filter, query: query)
     }
 
+    func changeOrder(_ order: ItemOrder) async {
+        guard order != preferences.itemOrder else { return }
+        preferences.itemOrder = order
+        showOldestSaveNotice = false
+        nextCursor = nil
+        if isDemoMode {
+            items = order.sorted(items)
+            return
+        }
+        items = []
+        await reloadItems(filter: activeFilter, query: activeQuery)
+    }
+
+    private func beginItemRequest() -> Int {
+        itemGeneration += 1
+        isLoadingMore = false
+        return itemGeneration
+    }
+
     func refreshAll(filter: HomeFilter, query: String) async {
+        if filter != activeFilter || query != activeQuery { nextCursor = nil }
         activeFilter = filter
         activeQuery = query
         if authState == .demo {
@@ -210,36 +241,43 @@ final class SessionStore {
             return
         }
 
+        let request = beginItemRequest()
+        let order = preferences.itemOrder
         isLoading = true
         loadErrorMessage = nil
-        defer { isLoading = false }
+        defer { if request == itemGeneration { isLoading = false } }
 
+        let session = sessionGeneration
         let client = makeClient()
         do {
             async let statusTask: Void = refreshStatus(includeFailedPage: true)
-            async let itemsTask = client.fetchItems(token: token, filter: filter, query: query)
+            async let itemsTask = client.fetchItems(token: token, filter: filter, order: order, query: query)
             async let listsTask = client.fetchLists(token: token)
             async let tagsTask = client.fetchTags(token: token)
             let (page, fetchedLists, fetchedTags) = try await (itemsTask, listsTask, tagsTask)
             await statusTask
-            guard isSignedIn, !Task.isCancelled else { return }
-            items = page.items.filter { !deletedItemIDs.contains($0.id) }
-            nextCursor = page.nextCursor
+            guard session == sessionGeneration, !Task.isCancelled else { return }
             lists = fetchedLists
             tags = fetchedTags
+            guard request == itemGeneration, !Task.isCancelled else { return }
+            items = page.items.filter { !deletedItemIDs.contains($0.id) }
+            nextCursor = page.nextCursor
             hasLoadedInitialData = true
         } catch let error as LinkshelfAPIError {
+            guard request == itemGeneration, !Task.isCancelled else { return }
             if error == .unauthorized {
                 handleUnauthorized()
             } else {
                 loadErrorMessage = error.localizedMessage
             }
         } catch {
+            guard request == itemGeneration, !Task.isCancelled else { return }
             loadErrorMessage = "データの読み込みに失敗しました。"
         }
     }
 
     func reloadItems(filter: HomeFilter, query: String) async {
+        if filter != activeFilter || query != activeQuery { nextCursor = nil }
         activeFilter = filter
         activeQuery = query
         if authState == .demo {
@@ -250,22 +288,27 @@ final class SessionStore {
             return
         }
 
+        let request = beginItemRequest()
+        let order = preferences.itemOrder
         isLoading = true
         loadErrorMessage = nil
-        defer { isLoading = false }
+        defer { if request == itemGeneration { isLoading = false } }
 
         do {
-            let page = try await makeClient().fetchItems(token: token, filter: filter, query: query)
+            let page = try await makeClient().fetchItems(token: token, filter: filter, order: order, query: query)
+            guard request == itemGeneration, !Task.isCancelled else { return }
             items = page.items.filter { !deletedItemIDs.contains($0.id) }
             nextCursor = page.nextCursor
             hasLoadedInitialData = true
         } catch let error as LinkshelfAPIError {
+            guard request == itemGeneration, !Task.isCancelled else { return }
             if error == .unauthorized {
                 handleUnauthorized()
             } else {
                 loadErrorMessage = error.localizedMessage
             }
         } catch {
+            guard request == itemGeneration, !Task.isCancelled else { return }
             loadErrorMessage = "一覧の読み込みに失敗しました。"
         }
     }
@@ -280,20 +323,24 @@ final class SessionStore {
             return
         }
 
+        let request = beginItemRequest()
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if request == itemGeneration { isLoadingMore = false } }
 
         do {
             let page = try await makeClient().fetchItems(
                 token: token,
                 filter: activeFilter,
+                order: preferences.itemOrder,
                 query: activeQuery,
                 cursor: cursor
             )
+            guard request == itemGeneration, !Task.isCancelled else { return }
             let existingIDs = Set(items.map(\.id))
             items.append(contentsOf: page.items.filter { !existingIDs.contains($0.id) && !deletedItemIDs.contains($0.id) })
             nextCursor = page.nextCursor
         } catch let error as LinkshelfAPIError {
+            guard request == itemGeneration, !Task.isCancelled else { return }
             if error == .unauthorized {
                 handleUnauthorized()
             }
@@ -308,9 +355,13 @@ final class SessionStore {
         guard isSignedIn, let token = KeychainStore.loadToken() else {
             throw LinkshelfAPIError.unauthorized
         }
+        let session = sessionGeneration
         do {
-            return try await operation(makeClient(), token)
+            let value = try await operation(makeClient(), token)
+            guard session == sessionGeneration else { throw CancellationError() }
+            return value
         } catch LinkshelfAPIError.unauthorized {
+            guard session == sessionGeneration else { throw CancellationError() }
             handleUnauthorized()
             throw LinkshelfAPIError.unauthorized
         }
@@ -354,7 +405,7 @@ final class SessionStore {
             return ItemsPageResponse(items: matches, nextCursor: nil)
         }
         return try await authenticated {
-            try await $0.fetchItems(token: $1, query: query, tag: tag, listID: listID, cursor: cursor)
+            try await $0.fetchItems(token: $1, order: self.preferences.itemOrder, query: query, tag: tag, listID: listID, cursor: cursor)
         }
     }
 
@@ -435,11 +486,12 @@ final class SessionStore {
 
     private func refreshStatus(includeFailedPage: Bool = false) async {
         guard isSignedIn else { return }
+        let session = sessionGeneration
         async let usage = try? authenticated { try await $0.fetchAIUsageStatus(token: $1) }
         var page: ItemsPageResponse?
         if includeFailedPage { page = try? await fetchFailedItems(cursor: nil) }
         let status = await usage
-        guard isSignedIn, !Task.isCancelled else { return }
+        guard session == sessionGeneration, isSignedIn, !Task.isCancelled else { return }
         if let status { usageStatus = status }
         if let count = status?.failedItems ?? page?.items.count { failedItemsCount = count }
     }
@@ -523,14 +575,19 @@ final class SessionStore {
             let id = existing?.id ?? UUID().uuidString
             if existing == nil {
                 demoMembership[id] = []
-                items.insert(ItemSummary(id: id, kind: .web, titleSummary: nil, sourceTitle: url, author: nil,
+                items.append(ItemSummary(id: id, kind: .web, titleSummary: nil, sourceTitle: url, author: nil,
                                          canonicalURL: url, createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-                                         status: .pending, fetchStatus: .pending), at: 0)
+                                         status: .pending, fetchStatus: .pending))
+                items = preferences.itemOrder.sorted(items)
+                showOldestSaveNotice = preferences.itemOrder == .oldest
             }
             return SaveItemResponse(ok: true, id: id, duplicate: existing != nil, canonicalURL: url)
         }
         let result = try await authenticated { try await $0.saveItem(token: $1, url: url) }
-        if !result.duplicate { await refreshAll(filter: activeFilter, query: activeQuery) }
+        if !result.duplicate {
+            showOldestSaveNotice = preferences.itemOrder == .oldest
+            await refreshAll(filter: activeFilter, query: activeQuery)
+        }
         return result
     }
 

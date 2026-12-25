@@ -35,6 +35,44 @@ type Page = { items: { id: string; read: boolean; favorite: boolean; tags: { nam
 const page = async (path = '/items') => (await request(path)).json() as Promise<Page>;
 
 describe('library APIs', () => {
+  it('walks tied pages in reverse and rejects mismatched cursors', async () => {
+    const ids = Array.from({ length: 43 }, (_, i) => String(i).padStart(2, '0'));
+    for (const id of ids) await insert(id, Math.floor(Number(id) / 7));
+    expect(await page()).toEqual(await page('/items?order=newest'));
+    for (const order of ['oldest', 'newest']) {
+      const path = '/items?order=' + order;
+      let result = await page(path);
+      const token = encodeURIComponent(result.next_cursor!);
+      const wrong = await request('/items?order=' + (order === 'oldest' ? 'newest' : 'oldest') + '&cursor=' + token);
+      expect(wrong.status).toBe(400);
+      expect(await wrong.json()).toEqual({ error: 'invalid_cursor' });
+      const all = [...result.items];
+      for (let i = 0; i < 2; i++) {
+        result = await page(path + '&cursor=' + encodeURIComponent(result.next_cursor!));
+        all.push(...result.items);
+      }
+      expect(result.next_cursor).toBeNull();
+      expect(all.map(item => item.id)).toEqual(order === 'oldest' ? ids : [...ids].reverse());
+    }
+    for (const value of ['', 'asc']) {
+      const response = await request('/items?order=' + value);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_order' });
+    }
+  });
+
+  it('orders filtered and searched items by oldest save first', async () => {
+    await insert('a', 2); await insert('b', 1); await insert('c', 3, 'other');
+    await request('/items/c/read', 'POST');
+    await env.DB.prepare("INSERT INTO lists(id,name,created_at) VALUES('l','test',100)").run();
+    for (const id of ['a', 'b']) {
+      await request('/items/' + id + '/favorite', 'PUT', { favorite: true });
+      await request('/items/' + id + '/classification', 'PUT', { tags: ['test'], list_ids: ['l'] });
+    }
+    for (const query of ['filter=unread', 'filter=favorites', 'tag=test', 'list=l', 'q=日本語', 'q=開発'])
+      expect((await page('/items?order=oldest&' + query)).items.map(item => item.id)).toEqual(['b', 'a']);
+  });
+
   it('paginates 20 items with stable timestamp ties, even with intervening insert/delete', async () => {
     for (let i = 0; i < 43; i++) await insert(String(i).padStart(2, '0'));
     const first = await page(); expect(first.items).toHaveLength(20); expect(first.items[0].id).toBe('42');
@@ -213,6 +251,9 @@ describe('library APIs', () => {
     const token = encodeURIComponent(btoa(JSON.stringify([100, 'z'])));
     const cursor = await actualPlan('/items?cursor=' + token, 100, 'z');
     expect(cursor).toContain('SEARCH i USING INDEX items_created_at_id'); expect(cursor).not.toContain('TEMP B-TREE');
+    const oldest = await actualPlan('/items?order=oldest&cursor=' + encodeURIComponent(btoa('[100,"z","oldest"]')), 100, 'z');
+    expect(oldest).toContain('SEARCH i USING INDEX items_created_at_id');
+    expect(oldest).not.toContain('TEMP B-TREE');
     const tag = await actualPlan('/items?tag=rare&cursor=' + token, 'rare', 100, 'z');
     expect(tag).toContain('SEARCH it USING COVERING INDEX item_tags_tag_id'); expect(tag).not.toMatch(/SCAN i(?: |$)/);
     const list = await actualPlan('/items?list=rare&cursor=' + token, 'rare', 100, 'z');

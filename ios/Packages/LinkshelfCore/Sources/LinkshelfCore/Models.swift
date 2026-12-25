@@ -178,6 +178,20 @@ public struct ItemsPageResponse: Codable, Sendable, Equatable {
     }
 }
 
+public enum ItemOrder: String, CaseIterable, Sendable {
+    case newest, oldest
+
+    public var title: String { self == .newest ? "新しい順" : "古い順" }
+
+    public func sorted(_ items: [ItemSummary]) -> [ItemSummary] {
+        items.sorted {
+            let lhs = ($0.createdAtMs, $0.id)
+            let rhs = ($1.createdAtMs, $1.id)
+            return self == .oldest ? lhs < rhs : lhs > rhs
+        }
+    }
+}
+
 public enum HomeFilter: String, CaseIterable, Sendable {
     case all
     case unread

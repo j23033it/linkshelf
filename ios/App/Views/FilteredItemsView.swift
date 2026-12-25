@@ -24,7 +24,14 @@ struct FilteredItemsView: View {
     @State private var loading = false
     @State private var failure: String?
     @State private var generation = 0
-    @State private var loadedQuery: String?
+    private struct Criteria: Equatable {
+        let query: String
+        let order: ItemOrder
+    }
+    private var criteria: Criteria {
+        Criteria(query: query, order: failed ? .newest : session.preferences.itemOrder)
+    }
+    @State private var loadedCriteria: Criteria?
     @State private var loadedRevision = 0
 
     init(session: SessionStore, tag: TagSummary) {
@@ -79,10 +86,12 @@ struct FilteredItemsView: View {
                 ContentUnavailableView(failed ? "失敗したアイテムはありません。" : "アイテムはありません", systemImage: "bookmark")
             }
         }
+        .id(criteria.order)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(ItemSearch(enabled: !failed, query: $query))
         .toolbar {
+            if !failed { ItemOrderMenu(session: session) }
             if list != nil {
                 Button("リストを編集", systemImage: "ellipsis.circle") { editing = true }
             }
@@ -90,9 +99,11 @@ struct FilteredItemsView: View {
         .sheet(isPresented: $editing, onDismiss: { if deleted { dismiss() } }) {
             ListEditorSheetView(session: session, list: currentList) { deleted = true }
         }
-        .task(id: query) {
-            if loadedQuery != query {
-                loadedQuery = nil
+        .task(id: criteria) {
+            if loadedCriteria != criteria {
+                generation += 1
+                loading = false
+                loadedCriteria = nil
                 rows = []
                 cursor = nil
                 failure = nil
@@ -100,7 +111,7 @@ struct FilteredItemsView: View {
             if !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             }
-            if loadedQuery != query || loadedRevision != session.classificationRevision || failed { await load() }
+            if loadedCriteria != criteria || loadedRevision != session.classificationRevision || failed { await load() }
         }
         .refreshable {
             HapticEngine.shared.impactMedium(enabled: session.preferences.hapticsEnabled)
@@ -112,10 +123,10 @@ struct FilteredItemsView: View {
     }
 
     private func load(more: Bool = false, expected: String? = nil) async {
-        if more && (loading || cursor == nil || (expected != nil && expected != cursor)) { return }
+        if more && (loadedCriteria != criteria || loading || cursor == nil || (expected != nil && expected != cursor)) { return }
         generation += 1
         let request = generation
-        let term = query
+        let requested = criteria
         loading = true
         failure = nil
         if !more { cursor = nil }
@@ -125,17 +136,17 @@ struct FilteredItemsView: View {
             if failed {
                 page = try await session.fetchFailedItems(cursor: cursor)
             } else {
-                page = try await session.filteredItems(tag: tag?.name, listID: list?.id, query: term, cursor: cursor)
+                page = try await session.filteredItems(tag: tag?.name, listID: list?.id, query: requested.query, cursor: cursor)
             }
-            guard request == generation, term == query, !Task.isCancelled else { return }
+            guard request == generation, requested == criteria, !Task.isCancelled else { return }
             let seen = Set(rows.map(\.id))
             rows = more ? rows + page.items.filter { !seen.contains($0.id) } : page.items
             rows.removeAll { session.deletedItemIDs.contains($0.id) }
             loadedRevision = session.classificationRevision
-            loadedQuery = term
+            loadedCriteria = requested
             cursor = page.nextCursor
         } catch {
-            guard request == generation, term == query, !Task.isCancelled else { return }
+            guard request == generation, requested == criteria, !Task.isCancelled else { return }
             failure = (error as? LinkshelfAPIError)?.localizedMessage ?? "一覧を読み込めませんでした。"
         }
     }

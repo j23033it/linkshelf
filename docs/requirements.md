@@ -131,7 +131,7 @@
 
 | ID | 内容 |
 |---|---|
-| F-30 | ホーム：保存日時の新しい順に一覧表示。各行はタイトル要約・種別（X / Web）・ドメインまたは投稿者・タグ・保存日 |
+| F-30 | ホーム（すべて・未読・お気に入り）、タグ別・リスト別、検索結果で保存日時の新しい順（既定）と古い順を切り替え、端末ごとに共通の設定を記憶する。失敗一覧・MCP・エクスポートは従来どおり。各行はタイトル要約・種別（X / Web）・ドメインまたは投稿者・タグ・保存日 |
 | F-31 | AI 処理前のアイテムは、元のタイトル（または本文の先頭）を仮に表示し、「処理待ち」と分かるようにする |
 | F-32 | 詳細画面：詳細要約、タグ、元のタイトル・投稿者、引用元、保存日、元ページへのリンク |
 | F-33 | X のアイテム：iPhone では「X アプリで開く」だけを置く。PC では「ブラウザで開く」を置く。ウェブページはどの端末でも「ブラウザで開く」 |
@@ -151,7 +151,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 
 **段階 4 の実装契約**
 
-- `GET /api/items`：セッション認証。新しい順に 20 件、`created_at` と `id` のカーソルでページ送り。`tag` / `list` で絞り込み、`q` で検索。`filter=unread|favorites` で未読・お気に入りの絞り込み（他の値は 400 `invalid_filter`。tag / list / q / status / cursor と併用可、並び順は `created_at DESC, id DESC` のまま）。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags, read, favorite, hook, thumbnail` だけ。`hook` は要約の hook、なければ要点の 1 つ目、どちらもなければ null。`thumbnail` は Web は `thumbnail_url`、X は `image_urls` の先頭、`https:` 以外は null。`content_text` と `detail_summary` は返さない
+- `GET /api/items`：セッション認証。1 ページ 20 件。`order=newest|oldest`（省略時は `newest`、空文字を含む他の値は 400 `invalid_order`）。`created_at`、同時刻なら `id` の順に、新しい順は降順、古い順は昇順。カーソルはそれぞれ `[created_at, id]`、`[created_at, id, "oldest"]` の JSON を Base64 化し、順番が違えば 400 `invalid_cursor`。`tag` / `list` で絞り込み、`q` で検索。`filter=unread|favorites` で未読・お気に入りの絞り込み（他の値は 400 `invalid_filter`。tag / list / q / status / cursor と併用可、指定の並び順を維持）。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags, read, favorite, hook, thumbnail` だけ。`hook` は要約の hook、なければ要点の 1 つ目、どちらもなければ null。`thumbnail` は Web は `thumbnail_url`、X は `image_urls` の先頭、`https:` 以外は null。`content_text` と `detail_summary` は返さない
 - `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary, hook?, quote_translations?}`）、`quoted_content`、`linked_content`（本文を除く `{url, title, site}` のみ）、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない。存在しない ID は 404 を返し、統合により消えた側の ID（`item_redirects` に存在）は 404 `{error:'not_found', merged_into}` を返す。`addenda`（該当アイテムの全追記、古い順、各要素に `unread`）と表示済み追記 ID のウォーターマークを返す。`POST /api/items/:id/read` にウォーターマークを渡した場合はその追記のみを既読化し、未読の追記が残っている間はアイテム本体を未読のまま維持する。一覧カードは `has_unread_addenda` を返す。MCP のアイテム取得も追記を返す。検索（FTS および 1〜2 文字の LIKE、UI と MCP 共通）の対象に追記テキストを含める。`/api/export` の各アイテム出力に追記一覧を含める
 - 既読・未読・お気に入り API：`POST /api/items/:id/read`（既読化。画面で詳細を開いたときに 1 回だけ自動送信。失敗時も画面エラーなし）、`DELETE /api/items/:id/read`（未読化。詳細の ⋯ メニューから実行）、`PUT /api/items/:id/favorite`（`{favorite: boolean}` で登録・解除。JSON として読めない本文は 400 `invalid_json`、形式が不正な入力は 400 `invalid_favorite`、存在しない ID は 404）。AI 呼び出しや外部通信は発生しない
 - 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする（リンク先 `linked_content` の本文は検索対象に含めない）。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
