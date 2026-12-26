@@ -10,8 +10,10 @@ import { useRouter } from './router';
 import './style.css';
 import { onVisible } from './reads';
 import { browseKey, readOrder, writeOrder, type ItemOrder } from './order';
+import type { Navigation } from './reading';
 
 export function App() {
+  const [navigation, setNavigation] = useState<Navigation | null>(null);
   const [order, setOrder] = useState<ItemOrder>(() => readOrder());
   const [notice, setNotice] = useState(false);
   const switching = useRef<{ search: string } | null>(null);
@@ -71,8 +73,8 @@ export function App() {
   const collections = base === '/tags' || base === '/lists';
   return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
     <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
-    {settings ? <Settings key={base} refresh={refresh} /> : <Browse key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
-    {!settings && (id ? <Detail key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse setNavigation={setNavigation} key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
+    {!settings && (id ? <Detail navigation={navigation?.id === id ? navigation : null} key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
     {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
     {saving && <SaveSheet close={back} saved={() => { setNotice(order === 'oldest'); changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
   </div>;

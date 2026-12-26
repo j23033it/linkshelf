@@ -1,5 +1,7 @@
 // Provisional Japanese UI copy: keep all screen text here for the copy editor.
 export const strings = {
+  next: '次へ', images: '画像', showImages: (n: number) => `すべて表示（${n} 枚）`,
+  enlarge: (i: number, n: number) => `画像 ${i} / ${n} を拡大`,
   today: '今日', yesterday: '昨日', cardDateHeading: (year: number | null, month: number, day: number, weekday: string) => `${year === null ? '' : year + '年'}${month}月${day}日（${weekday}）`,
   aiUnknownUsageFields: '未確認の使用量項目', aiTestFailed: '接続テストに失敗しました。',
   aiTestReason: '理由コード', aiTestHttpStatus: 'AI の HTTP 状態', aiTestDuration: '所要時間', aiTestNoHttpResponse: '応答なし',
