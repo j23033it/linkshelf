@@ -211,16 +211,18 @@ struct SettingsView: View {
                         Toggle("開発用サーバーを使う", isOn: Binding(
                             get: { session.preferences.useCustomServer },
                             set: {
+                                let previous = session.preferences.serverEnvironment.baseURL
                                 session.preferences.useCustomServer = $0
-                                session.syncSharedSession()
+                                if previous != session.preferences.serverEnvironment.baseURL { session.serverDidChange() }
                             }
                         ))
                         if session.preferences.useCustomServer {
                             TextField("http://localhost:5173", text: Binding(
                                 get: { session.preferences.customServerURLString },
                                 set: {
+                                    let previous = session.preferences.serverEnvironment.baseURL
                                     session.preferences.customServerURLString = $0
-                                    session.syncSharedSession()
+                                    if previous != session.preferences.serverEnvironment.baseURL { session.serverDidChange() }
                                 }
                             ))
                             .textInputAutocapitalization(.never)

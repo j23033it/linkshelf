@@ -14,12 +14,18 @@ final class SessionStore {
     let preferences: AppPreferences
     private let authCoordinator = MobileAuthCoordinator()
 
-    private var sessionGeneration = 0
+    private(set) var sessionGeneration = 0
+    private var resurfaceRequest = 0
+    private var resurface: ResurfaceResponse?
+    private var hiddenDay: String?
+    private var openedDays: [String: String] = [:]
+    private(set) var cardChanges = CardChanges()
+    private var resurfaceRevision = 0
     private var itemGeneration = 0
     var showOldestSaveNotice = false
     var authState: AuthState {
         didSet {
-            sessionGeneration += 1
+            resetSuggestions()
             itemGeneration += 1
             isLoading = false
             isLoadingMore = false
@@ -64,6 +70,7 @@ final class SessionStore {
             self.lists = DemoFixtures.sampleLists
             self.tags = DemoFixtures.sampleTags
             self.hasLoadedInitialData = true
+            loadDemoSuggestions()
         } else if KeychainStore.loadToken() != nil {
             self.authState = .signedIn
             syncSharedSession()
@@ -131,6 +138,7 @@ final class SessionStore {
         tags = DemoFixtures.sampleTags
         deletedItemIDs = []
         hasLoadedInitialData = true
+        loadDemoSuggestions()
         SharedSessionStore.clear()
         HapticEngine.shared.selection(enabled: preferences.hapticsEnabled)
     }
@@ -168,6 +176,8 @@ final class SessionStore {
         lists = DemoFixtures.sampleLists
         tags = DemoFixtures.sampleTags
         deletedItemIDs = []
+        resetSuggestions()
+        loadDemoSuggestions()
         HapticEngine.shared.success(enabled: preferences.hapticsEnabled)
     }
 
@@ -241,6 +251,7 @@ final class SessionStore {
             return
         }
 
+        refreshResurface(token: token)
         let request = beginItemRequest()
         let order = preferences.itemOrder
         isLoading = true
@@ -367,6 +378,81 @@ final class SessionStore {
         }
     }
 
+    private func resetSuggestions() {
+        sessionGeneration += 1
+        resurfaceRequest += 1
+        resurface = nil
+        hiddenDay = nil
+        openedDays = [:]
+        cardChanges = CardChanges()
+        resurfaceRevision = 0
+    }
+
+    func serverDidChange() {
+        resetSuggestions()
+        itemGeneration += 1
+        isLoading = false
+        isLoadingMore = false
+        if isDemoMode { loadDemoSuggestions() }
+        syncSharedSession()
+    }
+
+    private func loadDemoSuggestions() {
+        resurfaceRevision = cardChanges.revision
+        resurface = ResurfaceResponse(day: ResurfaceResponse.jstDay(), item: items.first { $0.id == "demo-4" })
+    }
+
+    var resurfacedItem: ItemSummary? {
+        guard let item = resurface?.visibleItem(hiddenDay: hiddenDay, deletedIDs: deletedItemIDs) else { return nil }
+        return cardChanges.applying(to: item, since: resurfaceRevision)
+    }
+
+    func hideResurface() {
+        guard let day = resurface?.day else { return }
+        hiddenDay = day
+        if isSignedIn { preferences.hiddenResurfaceDay = day }
+    }
+
+    func openedArticle(_ id: String) {
+        // The detail can arrive before the day's card.
+        openedDays[id] = ResurfaceResponse.jstDay()
+        if resurface?.item?.id == id { hideResurface() }
+    }
+
+    func refreshResurfaceIfNeeded() {
+        guard isSignedIn, let day = resurface?.day, day != ResurfaceResponse.jstDay(),
+              let token = KeychainStore.loadToken() else { return }
+        refreshResurface(token: token)
+    }
+
+    private func refreshResurface(token: String) {
+        resurfaceRequest += 1
+        let request = resurfaceRequest
+        let client = makeClient()
+        // Independent of refreshAll's lifetime and loading indicator.
+        Task {
+            do {
+                guard request == resurfaceRequest, isSignedIn else { return }
+                let snapshot = cardChanges.revision
+                let response = try await client.fetchResurface(token: token)
+                guard request == resurfaceRequest, isSignedIn else { return }
+                resurfaceRevision = snapshot
+                resurface = response
+                hiddenDay = preferences.hiddenResurfaceDay
+                if let item = response.item, openedDays[item.id] == response.day { hideResurface() }
+            } catch LinkshelfAPIError.unauthorized {
+                if request == resurfaceRequest { handleUnauthorized() }
+            } catch { /* Keep the previous card. */ }
+        }
+    }
+
+    func relatedItems(for id: String) async throws -> [ItemSummary] {
+        if isDemoMode {
+            return items.filter { $0.id != id && $0.status == .done }
+        }
+        return try await authenticated { try await $0.fetchRelated(token: $1, itemID: id) }
+    }
+
     func detail(for id: String) async throws -> ItemDetail {
         if isDemoMode {
             guard let item = items.first(where: { $0.id == id }) else { throw LinkshelfAPIError.notFound }
@@ -423,6 +509,7 @@ final class SessionStore {
             if read && watermark != nil { items[index].hasUnreadAddenda = false }
             items[index].read = read && !items[index].hasUnreadAddenda
         }
+        cardChanges.setRead(items.first { $0.id == id }?.read ?? read, id: id)
     }
 
     func setFavorite(_ favorite: Bool, id: String) async throws -> Bool {
@@ -436,6 +523,7 @@ final class SessionStore {
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].favorite = value
         }
+        cardChanges.setFavorite(value, id: id)
         return value
     }
 

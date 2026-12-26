@@ -24,6 +24,74 @@ private final class StubTransport: HTTPTransport, @unchecked Sendable {
 }
 
 final class LinkshelfCoreTests: XCTestCase {
+    func testRelatedAndResurfaceRequests() async throws {
+        let card = #"{"id":"b","kind":"web","canonical_url":"https://example.com","created_at":100,"status":"done","favorite":true}"#
+        for empty in [false, true] {
+            let transport = StubTransport { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
+                let json: String
+                switch request.url?.path {
+                case "/api/items/a/related":
+                    json = empty ? #"{"items":[]}"# : #"{"items":[\#(card)]}"#
+                case "/api/resurface":
+                    json = empty ? #"{"day":"2026-12-26","item":null}"# : #"{"day":"2026-12-26","item":\#(card)}"#
+                default:
+                    XCTFail("Unexpected path")
+                    throw LinkshelfAPIError.invalidResponse
+                }
+                return (Data(json.utf8), 200)
+            }
+            let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+            let related = try await client.fetchRelated(token: "session", itemID: "a")
+            let response = try await client.fetchResurface(token: "session")
+            XCTAssertEqual(transport.capturedRequests.map { $0.url!.path }, ["/api/items/a/related", "/api/resurface"])
+            XCTAssertEqual(related.map(\.id), empty ? [] : ["b"])
+            XCTAssertEqual(response.day, "2026-12-26")
+            XCTAssertEqual(response.item, related.first)
+            if !empty { XCTAssertEqual(response.item?.favorite, true) }
+        }
+    }
+
+    func testCardChangesOnlyOverrideOlderSnapshots() {
+        let items = DemoFixtures.sampleItems()
+        var card = items[0]
+        card.read = false
+        card.hasUnreadAddenda = true
+        card.favorite = true
+
+        var changes = CardChanges()
+        let before = changes.revision
+        changes.setRead(true, id: card.id)
+        let afterRead = changes.revision
+        changes.setFavorite(false, id: card.id)
+
+        let older = changes.applying(to: card, since: before)
+        XCTAssertTrue(older.read)
+        XCTAssertFalse(older.hasUnreadAddenda)
+        XCTAssertFalse(older.favorite)
+
+        let newer = changes.applying(to: card, since: afterRead)
+        XCTAssertFalse(newer.read)
+        XCTAssertTrue(newer.hasUnreadAddenda)
+        XCTAssertFalse(newer.favorite)
+        XCTAssertEqual(changes.applying(to: card, since: changes.revision), card)
+        XCTAssertEqual(changes.applying(to: items[1], since: before), items[1])
+    }
+
+    func testResurfaceVisibilityAndJSTMidnight() throws {
+        let midnight = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-31T15:00:00Z"))
+        XCTAssertEqual(ResurfaceResponse.jstDay(at: midnight.addingTimeInterval(-1)), "2026-12-31")
+        XCTAssertEqual(ResurfaceResponse.jstDay(at: midnight), "2027-01-01")
+        let item = try XCTUnwrap(DemoFixtures.sampleItems().first)
+        let response = ResurfaceResponse(day: "2027-01-01", item: item)
+        XCTAssertEqual(response.visibleItem(hiddenDay: nil, deletedIDs: []), item)
+        XCTAssertEqual(response.visibleItem(hiddenDay: "2026-12-31", deletedIDs: []), item)
+        XCTAssertNil(response.visibleItem(hiddenDay: response.day, deletedIDs: []))
+        XCTAssertNil(response.visibleItem(hiddenDay: nil, deletedIDs: [item.id]))
+        XCTAssertNil(ResurfaceResponse(day: response.day, item: nil).visibleItem(hiddenDay: nil, deletedIDs: []))
+    }
+
     func testValidateBaseURLAcceptsProductionAndLocalhost() {
         XCTAssertEqual(
             LinkshelfConfig.validateBaseURL("https://linkshelf.0030514.xyz/"),

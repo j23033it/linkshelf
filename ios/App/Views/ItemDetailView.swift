@@ -9,6 +9,9 @@ struct ItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var detail: ItemDetail?
+    @State private var related: [ItemSummary] = []
+    @State private var relatedRevision = 0
+    @State private var relatedSession: Int?
     @State private var favorite = false
     @State private var read = false
     @State private var busy = false
@@ -38,6 +41,7 @@ struct ItemDetailView: View {
                                     .padding(.top, 8).textSelection(.enabled)
                             }
                         }
+                        relatedSection
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
@@ -262,11 +266,44 @@ struct ItemDetailView: View {
         Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
     }
 
+    @ViewBuilder
+    private var relatedSection: some View {
+        let cards = related.filter { !session.deletedItemIDs.contains($0.id) }
+        if relatedSession == session.sessionGeneration, !cards.isEmpty {
+            let counts = Dictionary(uniqueKeysWithValues: session.tags.map { ($0.name, $0.count) })
+            Divider()
+            Text("関連記事").font(.headline)
+            ForEach(cards) { card in
+                NavigationLink {
+                    ItemDetailView(session: session, itemID: card.id)
+                } label: {
+                    ItemRowCard(item: session.cardChanges.applying(to: card, since: relatedRevision),
+                                paused: session.usageStatus?.aiPaused == true,
+                                visibleTags: DateSectionFormatter.visibleTags(for: card.tags, counts: counts))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("related-\(card.id)")
+            }
+        }
+    }
+
     private func load() async {
         failure = nil
         do {
+            let generation = session.sessionGeneration
             let item = try await session.detail(for: itemID)
-            guard !Task.isCancelled, detail == nil else { return }
+            guard generation == session.sessionGeneration, !Task.isCancelled, detail == nil else { return }
+            if itemID != item.id { session.openedArticle(itemID) }
+            session.openedArticle(item.id)
+            relatedSession = generation
+            Task {
+                let snapshot = session.cardChanges.revision
+                guard generation == session.sessionGeneration,
+                      let cards = try? await session.relatedItems(for: item.id),
+                      generation == session.sessionGeneration else { return }
+                relatedRevision = snapshot
+                related = Array(cards.prefix(3))
+            }
             detail = item
             favorite = item.favoritedAtMs != nil
             read = item.readAtMs != nil

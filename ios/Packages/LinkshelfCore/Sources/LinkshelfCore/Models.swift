@@ -163,6 +163,58 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct CardChanges: Sendable {
+    public private(set) var revision = 0
+    private var reads: [String: (revision: Int, value: Bool)] = [:]
+    private var favorites: [String: (revision: Int, value: Bool)] = [:]
+
+    public init() {}
+
+    public mutating func setRead(_ read: Bool, id: String) {
+        revision += 1
+        reads[id] = (revision, read)
+    }
+
+    public mutating func setFavorite(_ favorite: Bool, id: String) {
+        revision += 1
+        favorites[id] = (revision, favorite)
+    }
+
+    public func applying(to item: ItemSummary, since snapshot: Int) -> ItemSummary {
+        var card = item
+        if let change = reads[item.id], change.revision > snapshot {
+            card.read = change.value
+            if change.value { card.hasUnreadAddenda = false }
+        }
+        if let change = favorites[item.id], change.revision > snapshot {
+            card.favorite = change.value
+        }
+        return card
+    }
+}
+
+public struct ResurfaceResponse: Decodable, Sendable, Equatable {
+    public let day: String
+    public let item: ItemSummary?
+
+    public init(day: String, item: ItemSummary?) {
+        self.day = day
+        self.item = item
+    }
+
+    public static func jstDay(at date: Date = Date()) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+    }
+
+    public func visibleItem(hiddenDay: String?, deletedIDs: Set<String>) -> ItemSummary? {
+        guard hiddenDay != day, let item, !deletedIDs.contains(item.id) else { return nil }
+        return item
+    }
+}
+
 public struct ItemsPageResponse: Codable, Sendable, Equatable {
     public let items: [ItemSummary]
     public let nextCursor: String?
