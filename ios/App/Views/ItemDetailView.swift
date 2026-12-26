@@ -10,6 +10,7 @@ struct ItemDetailView: View {
     @Environment(\.openURL) private var openURL
     @State private var detail: ItemDetail?
     @State private var related: [ItemSummary] = []
+    @State private var relatedRevision = 0
     @State private var relatedSession: Int?
     @State private var favorite = false
     @State private var read = false
@@ -276,7 +277,8 @@ struct ItemDetailView: View {
                 NavigationLink {
                     ItemDetailView(session: session, itemID: card.id)
                 } label: {
-                    ItemRowCard(item: session.updatedCard(card), paused: session.usageStatus?.aiPaused == true,
+                    ItemRowCard(item: session.cardChanges.applying(to: card, since: relatedRevision),
+                                paused: session.usageStatus?.aiPaused == true,
                                 visibleTags: DateSectionFormatter.visibleTags(for: card.tags, counts: counts))
                 }
                 .buttonStyle(.plain)
@@ -295,9 +297,11 @@ struct ItemDetailView: View {
             session.openedArticle(item.id)
             relatedSession = generation
             Task {
+                let snapshot = session.cardChanges.revision
                 guard generation == session.sessionGeneration,
                       let cards = try? await session.relatedItems(for: item.id),
                       generation == session.sessionGeneration else { return }
+                relatedRevision = snapshot
                 related = Array(cards.prefix(3))
             }
             detail = item

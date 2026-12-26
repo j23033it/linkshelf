@@ -19,8 +19,8 @@ final class SessionStore {
     private var resurface: ResurfaceResponse?
     private var hiddenDay: String?
     private var openedDays: [String: String] = [:]
-    private var readChanges: [String: Bool] = [:]
-    private var favoriteChanges: [String: Bool] = [:]
+    private(set) var cardChanges = CardChanges()
+    private var resurfaceRevision = 0
     private var itemGeneration = 0
     var showOldestSaveNotice = false
     var authState: AuthState {
@@ -384,8 +384,8 @@ final class SessionStore {
         resurface = nil
         hiddenDay = nil
         openedDays = [:]
-        readChanges = [:]
-        favoriteChanges = [:]
+        cardChanges = CardChanges()
+        resurfaceRevision = 0
     }
 
     func serverDidChange() {
@@ -398,22 +398,13 @@ final class SessionStore {
     }
 
     private func loadDemoSuggestions() {
+        resurfaceRevision = cardChanges.revision
         resurface = ResurfaceResponse(day: ResurfaceResponse.jstDay(), item: items.first { $0.id == "demo-4" })
     }
 
     var resurfacedItem: ItemSummary? {
         guard let item = resurface?.visibleItem(hiddenDay: hiddenDay, deletedIDs: deletedItemIDs) else { return nil }
-        return updatedCard(item)
-    }
-
-    func updatedCard(_ item: ItemSummary) -> ItemSummary {
-        var card = item
-        if let read = readChanges[item.id] {
-            card.read = read
-            if read { card.hasUnreadAddenda = false }
-        }
-        if let favorite = favoriteChanges[item.id] { card.favorite = favorite }
-        return card
+        return cardChanges.applying(to: item, since: resurfaceRevision)
     }
 
     func hideResurface() {
@@ -442,8 +433,10 @@ final class SessionStore {
         Task {
             do {
                 guard request == resurfaceRequest, isSignedIn else { return }
+                let snapshot = cardChanges.revision
                 let response = try await client.fetchResurface(token: token)
                 guard request == resurfaceRequest, isSignedIn else { return }
+                resurfaceRevision = snapshot
                 resurface = response
                 hiddenDay = preferences.hiddenResurfaceDay
                 if let item = response.item, openedDays[item.id] == response.day { hideResurface() }
@@ -516,7 +509,7 @@ final class SessionStore {
             if read && watermark != nil { items[index].hasUnreadAddenda = false }
             items[index].read = read && !items[index].hasUnreadAddenda
         }
-        readChanges[id] = items.first { $0.id == id }?.read ?? read
+        cardChanges.setRead(items.first { $0.id == id }?.read ?? read, id: id)
     }
 
     func setFavorite(_ favorite: Bool, id: String) async throws -> Bool {
@@ -530,7 +523,7 @@ final class SessionStore {
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].favorite = value
         }
-        favoriteChanges[id] = value
+        cardChanges.setFavorite(value, id: id)
         return value
     }
 

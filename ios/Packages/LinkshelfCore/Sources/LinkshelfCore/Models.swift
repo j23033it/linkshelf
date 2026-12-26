@@ -163,6 +163,36 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct CardChanges: Sendable {
+    public private(set) var revision = 0
+    private var reads: [String: (revision: Int, value: Bool)] = [:]
+    private var favorites: [String: (revision: Int, value: Bool)] = [:]
+
+    public init() {}
+
+    public mutating func setRead(_ read: Bool, id: String) {
+        revision += 1
+        reads[id] = (revision, read)
+    }
+
+    public mutating func setFavorite(_ favorite: Bool, id: String) {
+        revision += 1
+        favorites[id] = (revision, favorite)
+    }
+
+    public func applying(to item: ItemSummary, since snapshot: Int) -> ItemSummary {
+        var card = item
+        if let change = reads[item.id], change.revision > snapshot {
+            card.read = change.value
+            if change.value { card.hasUnreadAddenda = false }
+        }
+        if let change = favorites[item.id], change.revision > snapshot {
+            card.favorite = change.value
+        }
+        return card
+    }
+}
+
 public struct ResurfaceResponse: Decodable, Sendable, Equatable {
     public let day: String
     public let item: ItemSummary?
