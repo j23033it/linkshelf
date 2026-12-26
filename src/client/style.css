@@ -69,6 +69,12 @@ p.muted { margin: 8px 0; line-height: 1.65; }
 .page-heading.with-menu h1 { flex: 1; }
 .page-heading .icon-button { border: 0; color: var(--muted); }
 .sheet fieldset > .danger { display: block; margin-top: 8px; }
+.browse:has(.resurface-slot) { overflow-anchor: none; }
+.resurface-slot { display: flow-root; }
+.resurface > div { display: flex; align-items: center; justify-content: space-between; }
+.resurface h2 { font-size: 13px; color: var(--accent); margin: 0; }
+.resurface .icon-button { border: 0; color: var(--muted); }
+.resurface .item-card { background: var(--accent-soft); margin: 0; }
 .item-list { min-width: 0; }
 .item-card { display: flex; gap: 12px; align-items: center; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px; }
 .card-content { flex: 1; min-width: 0; }

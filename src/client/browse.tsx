@@ -5,6 +5,7 @@ import { strings as s } from './strings';
 import type { Navigate } from './router';
 import { isStale } from './reads';
 import { browseKey, itemParams, type ItemOrder } from './order';
+import { adjustedScroll } from './resurface';
 import { neighbours, refreshPages, survivingAnchor, type Navigation } from './reading';
 
 type Page = { items: CardItem[]; next_cursor: string | null };
@@ -118,7 +119,7 @@ export function ListEditor({ list, close, changed, listDeleted, itemsDeleted, co
   </Modal>;
 }
 
-export function Browse({ setNavigation, order, changeOrder, switching, notice, url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh, overlay, overlayRevision, removed, itemsRemoved, refreshCounts }: { setNavigation?: (value: Navigation | null) => void; order: ItemOrder; changeOrder: (order: ItemOrder, search: string) => void; switching: { search: string } | null; notice: boolean; url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void; overlay: ItemOverlay; overlayRevision: number; removed: Set<string>; itemsRemoved: (ids: string[]) => void; refreshCounts: () => void }) {
+export function Browse({ featured, dismiss, setNavigation, order, changeOrder, switching, notice, url, selected, usage, navigate, revision, changed, cache, tags, lists, metadataError, refreshing, refresh, overlay, overlayRevision, removed, itemsRemoved, refreshCounts }: { featured?: CardItem | null; dismiss?: () => void; setNavigation?: (value: Navigation | null) => void; order: ItemOrder; changeOrder: (order: ItemOrder, search: string) => void; switching: { search: string } | null; notice: boolean; url: string; selected: string | null; usage: Usage | null; navigate: Navigate; revision: number; changed: () => void; cache: BrowseCache; tags: Tag[]; lists: List[]; metadataError: string; refreshing: boolean; refresh: () => void; overlay: ItemOverlay; overlayRevision: number; removed: Set<string>; itemsRemoved: (ids: string[]) => void; refreshCounts: () => void }) {
   const path = new URL(url, location.origin), isTags = path.pathname === '/tags', isLists = path.pathname === '/lists', isSearch = path.pathname === '/search', isFailed = path.pathname === '/failed', isHome = path.pathname === '/';
   const rawFilter = isHome ? path.searchParams.get('filter') : null;
   const filter = rawFilter === 'unread' || rawFilter === 'favorites' ? rawFilter : null;
@@ -141,6 +142,34 @@ export function Browse({ setNavigation, order, changeOrder, switching, notice, u
   const lastScroll = useRef(saved?.scroll ?? 0), previousSelected = useRef(selected);
   const anchor = useRef<{ ids: string[]; index: number; offset: number } | null>(null);
   const restore = useRef(false), moved = useRef<string | null>(null);
+  const slot = useRef<HTMLDivElement>(null), slotHeight = useRef<number | null>(null);
+  const openedFeatured = useRef<string | null>(null);
+  const suggestion = featured && !removed.has(featured.id) ? overlayItems([featured], overlay)[0] : null;
+  function openItem(id: string, daily = false) {
+    capture();
+    openedFeatured.current = daily ? id : null;
+    navigate('/items/' + id, url, selected !== null);
+  }
+  // A hidden phone pane measures zero. Keep the last visible height until it returns.
+  function adjustSlot() {
+    const element = pane.current;
+    if (!element || !slot.current || paneHidden(element)) return;
+    const height = slot.current.getBoundingClientRect().height;
+    if (height !== slotHeight.current && !restore.current) {
+      // The browser may already have clamped scrollTop to the shorter page.
+      const before = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+        ? Math.max(lastScroll.current, element.scrollTop) : element.scrollTop;
+      element.scrollTop = adjustedScroll(before, slotHeight.current, height);
+      lastScroll.current = element.scrollTop;
+    }
+    slotHeight.current = height;
+  }
+  useLayoutEffect(() => {
+    if (!slot.current) return;
+    const observer = new ResizeObserver(adjustSlot);
+    observer.observe(slot.current);
+    return () => observer.disconnect();
+  }, []);
   function capture() {
     const element = pane.current;
     if (!element || paneHidden(element)) return;
@@ -148,7 +177,7 @@ export function Browse({ setNavigation, order, changeOrder, switching, notice, u
     anchor.current = null;
     if (element.scrollTop <= 0) return;
     const top = element.getBoundingClientRect().top;
-    const cards = [...element.querySelectorAll<HTMLElement>('.item-card')];
+    const cards = [...element.querySelectorAll<HTMLElement>('.item-list .item-card')];
     const index = cards.findIndex(card => card.getBoundingClientRect().bottom > top);
     if (index >= 0) anchor.current = { ids: cards.map(card => card.dataset.id!), index, offset: cards[index].getBoundingClientRect().top - top };
   }
@@ -184,7 +213,8 @@ export function Browse({ setNavigation, order, changeOrder, switching, notice, u
     if (!element || paneHidden(element)) return;
     const target = scrollToRestore(previous, selected, element.scrollTop, lastScroll.current);
     if (target !== null) element.scrollTop = target;
-    const cards = [...element.querySelectorAll<HTMLElement>('.item-card')];
+    adjustSlot();
+    const cards = [...element.querySelectorAll<HTMLElement>('.item-list .item-card')];
     if (restore.current) {
       restore.current = false;
       const savedAnchor = anchor.current;
@@ -194,15 +224,16 @@ export function Browse({ setNavigation, order, changeOrder, switching, notice, u
         if (card) element.scrollTop += card.getBoundingClientRect().top - element.getBoundingClientRect().top - savedAnchor.offset;
       } else element.scrollTop = lastScroll.current;
     }
-    const focus = previous !== selected ? selected ?? moved.current : null;
+    const focus = previous !== selected && (!selected || selected !== openedFeatured.current) ? selected ?? moved.current : null;
     const card = focus && cards.find(card => card.dataset.id === focus);
     if (card) {
       const bounds = card.getBoundingClientRect(), viewport = element.getBoundingClientRect();
       if (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) card.scrollIntoView({ block: 'nearest' });
     }
+    if (selected !== openedFeatured.current) openedFeatured.current = null;
     if (!selected) moved.current = null;
     capture();
-  }, [selected, items]);
+  }, [selected, items, featured]);
   function suggestTags() {
     if (!confirm(s.confirmTagSuggest)) return;
     setSkippedSuggestions(0);
@@ -318,7 +349,11 @@ export function Browse({ setNavigation, order, changeOrder, switching, notice, u
     <ErrorMessage error={reader.error || metadataError || resume.error || retryAddendum.error} />
     {isTags && <>{skippedSuggestions > 0 && <p role="status">{s.tagSuggestionSkipped(skippedSuggestions)}</p>}<ErrorMessage error={suggestAction.error || applySuggestAction.error} /><label class="sr-only" for="tag-search">{s.tagSearch}</label><input id="tag-search" type="search" placeholder={s.tagSearch} value={tagQuery} onInput={e => setTagQuery(e.currentTarget.value)} /><div class="segments" role="group" aria-label={s.sort}>{(['count', 'name'] as const).map(value => <button aria-pressed={sort === value} onClick={() => setSort(value)}>{value === 'count' ? s.byCount : s.byName}</button>)}</div><div class="rows">{filteredTags.map(tag => <a class="collection-row" href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}><span>{tag.name}</span><span class="muted">{tag.count} ›</span></a>)}</div>{loaded && !filteredTags.length && <p class="empty">{s.noResults}</p>}{suggestions && !suggestions.merges.length && !suggestions.renames.length && <p class="muted" role="status">{s.noTagSuggestions}</p>}</>}
     {isLists && <><div class="rows">{lists.map(list => <div class="list-row" key={list.id}><a class="collection-row" href={'/lists/' + list.id} onClick={e => { e.preventDefault(); navigate('/lists/' + list.id); }} onContextMenu={e => { e.preventDefault(); setEditing(list); }}><div><span>{list.icon} {list.name}</span><small class="list-description">{list.description}</small></div><span class="muted">{list.count} ›</span></a><button class="icon-button" aria-label={`${s.editList}: ${list.name}`} onClick={() => setEditing(list)}><Icon name="more" /></button></div>)}</div><p class="muted">{s.listHint}</p></>}
-    {!isLists && !isTags && <><div class="item-list">{overlayItems(visible, overlay).map((item, index, all) => <div key={item.id}>{(index === 0 || new Date(item.created_at).toDateString() !== new Date(all[index - 1].created_at).toDateString()) && <h2 class="date-heading">{dayLabel(item.created_at)}</h2>}<ItemCard item={item} tags={tags} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => { capture(); navigate('/items/' + item.id, url, selected !== null); }} />{isFailed && item.error === 'addendum_failed' && <div class="addendum-failure"><p>{s.errors.addendum_failed}</p><button disabled={retryAddendum.busy} onClick={() => { if (confirm(s.confirmResummarize)) void retryAddendum.run(async () => { await api('/api/items/' + item.id + '/resummarize', 'POST'); changed(); }); }}>{s.resummarize}</button></div>}</div>)}</div>
+    {url === '/' && <div ref={slot} class="resurface-slot">{suggestion && <section class="resurface">
+      <div><h2>{s.resurface}</h2><button class="icon-button" aria-label={s.dismissResurface} onClick={dismiss}><Icon name="close" /></button></div>
+      <ItemCard item={suggestion} tags={tags} selected={selected === suggestion.id} paused={!!usage?.ai_paused} open={() => openItem(suggestion.id, true)} />
+    </section>}</div>}
+    {!isLists && !isTags && <><div class="item-list">{overlayItems(visible, overlay).map((item, index, all) => <div key={item.id}>{(index === 0 || new Date(item.created_at).toDateString() !== new Date(all[index - 1].created_at).toDateString()) && <h2 class="date-heading">{dayLabel(item.created_at)}</h2>}<ItemCard item={item} tags={tags} selected={selected === item.id} paused={!!usage?.ai_paused} open={() => openItem(item.id)} />{isFailed && item.error === 'addendum_failed' && <div class="addendum-failure"><p>{s.errors.addendum_failed}</p><button disabled={retryAddendum.busy} onClick={() => { if (confirm(s.confirmResummarize)) void retryAddendum.run(async () => { await api('/api/items/' + item.id + '/resummarize', 'POST'); changed(); }); }}>{s.resummarize}</button></div>}</div>)}</div>
       {(loading || !loaded) && !reader.error && <p class="empty" role="status">{s.loading}</p>}
       {loaded && !visible.length && !next && !reader.error && <div class="empty"><Icon name={isSearch ? 'search' : 'home'} /><p>{isFailed ? s.noFailedItems : isSearch ? search.trim() ? s.noResults : s.searchStart : filter === 'unread' ? s.noUnread : filter === 'favorites' ? s.noFavorites : s.empty}</p>{!isSearch && !isFailed && !filter && <p class="muted">{s.emptyHint}</p>}</div>}
       {next && <div ref={sentinel} class="load-more"><button disabled={loading} onClick={() => void load(next)}>{loading ? s.loading : s.loadMore}</button></div>}

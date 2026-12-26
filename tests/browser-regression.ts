@@ -22,6 +22,8 @@ export async function runBrowserRegression() {
     created_at: 100, status: 'done', error: null, fetch_status: 'done', fetch_error: null, tags: [], lists: [], published_at: null,
     read_at: 1, favorited_at: null, addenda: [], linked_content: [], content_text: 'body', detail_summary: { points: ['point'], summary: 'summary' }, quoted_content: [], thread_partial: false });
   let slow = true, saved = false, failMetadata = '', metadataAttempts = 0, release!: () => void;
+  const storageKey = 'linkshelf.resurfaceDay', stored = localStorage.getItem(storageKey);
+  let daily = '', candidate = 'other-18', failExtras = false, holdRelated = false, releaseRelated: (() => void) | undefined;
   let hidden = false, paged = false, inserted = false;
   try {
     render(null, root); history.replaceState({}, '', '/');
@@ -34,6 +36,16 @@ export async function runBrowserRegression() {
     window.fetch = async (input, init) => {
       const path = String(input), method = init?.method ?? 'GET'; calls.push(method + ' ' + path);
       const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/api/resurface') return failExtras ? json({}, 500) : json({ day: daily, item: daily ? item(candidate) : null });
+      if (path.endsWith('/related')) {
+        if (failExtras) return json({}, 500);
+        if (holdRelated) {
+          holdRelated = false;
+          await new Promise<void>(resolve => { releaseRelated = resolve; });
+          return json({ items: [item('stale')] });
+        }
+        return json({ items: daily ? [item('related-' + path.split('/')[3])] : [] });
+      }
       if (path === '/api/auth/status') return json({ authenticated: true, setupRequired: false });
       if (path === '/api/settings/ai/usage') return json({ ai_paused: false });
       if (path === '/api/tags' || path === '/api/lists') {
@@ -111,7 +123,7 @@ export async function runBrowserRegression() {
     }
     render(null, root); history.replaceState({}, '', '/'); paged = true; failMetadata = '';
     render(h(App, {}), root);
-    const cards = () => root.querySelectorAll<HTMLElement>('.item-card');
+    const cards = () => root.querySelectorAll<HTMLElement>('.item-list .item-card');
     if (innerWidth >= 1024) {
       await until(() => cards().length === 20, 'initial desktop page');
       cards()[0].click();
@@ -167,8 +179,74 @@ export async function runBrowserRegression() {
     click(s.next);
     await until(() => root.querySelector('.detail-content h1')?.textContent === '1', 'last page detail');
     check(!!root.querySelector('.next-item:disabled'), 'next is disabled at the real end');
+    function remount() {
+      render(null, root); history.replaceState({}, '', '/'); render(h(App, {}), root);
+    }
+    const featured = () => root.querySelector<HTMLElement>('.resurface .item-card');
+    const related = () => root.querySelector<HTMLElement>('.related .item-card');
+    const title = () => root.querySelector('.detail-content h1')?.textContent;
+    paged = false; localStorage.removeItem(storageKey); remount();
+    await until(() => cards().length === 30, 'recommendation fixtures');
+    const home = root.querySelector<HTMLElement>('.browse')!;
+    home.scrollTop = 720; await pause();
+    const offset = cards()[9].getBoundingClientRect().top;
+    daily = '2026-12-25';
+    root.querySelector<HTMLButtonElement>('.page-heading button')!.click();
+    await until(() => !!featured() && !!root.querySelector('.page-heading button:enabled'), 'daily arrival');
+    await pause();
+    check(Math.abs(cards()[9].getBoundingClientRect().top - offset) < 2, 'daily arrival keeps list position');
+    check(featured()!.dataset.id === cards()[19].dataset.id && cards().length === 30, 'daily duplicate stays outside list');
+    root.querySelector<HTMLButtonElement>('.resurface button')!.click(); await pause();
+    check(!featured() && Math.abs(cards()[9].getBoundingClientRect().top - offset) < 2, 'daily dismissal keeps list position');
+    remount(); await until(() => cards().length === 30, 'reload after dismissal'); await pause();
+    check(!featured() && localStorage.getItem(storageKey) === daily, 'dismissal persists after reload');
+    daily = '2026-12-26'; remount(); await until(() => !!featured() && cards().length === 30, 'new day');
+    featured()!.click();
+    await until(() => title() === 'other-18' && !!related(), 'daily detail');
+    if (innerWidth >= 1024) {
+      const requests = count('/api/resurface');
+      candidate = 'other-17';
+      root.querySelector<HTMLButtonElement>('.page-heading button')!.click();
+      await until(() => count('/api/resurface') > requests && !!root.querySelector('.page-heading button:enabled'), 'refresh while selected');
+      check(featured()?.dataset.id === 'other-18' && root.querySelector<HTMLElement>('.browse')!.scrollTop === 0,
+        'desktop retains selected daily card through refresh without scrolling to duplicate');
+    }
+    history.back(); await until(() => !root.querySelector('.detail-pane'), 'back from daily');
+    check(!featured(), 'opening hides daily on return');
+    daily = '2026-12-27'; candidate = 'other-18'; remount();
+    await until(() => !!featured() && cards().length === 30, 'daily duplicate ready');
+    const scrolled = root.querySelector<HTMLElement>('.browse')!;
+    scrolled.scrollTop = 700; await pause();
+    const duplicate = cards()[19];
+    scrolled.scrollTop += duplicate.getBoundingClientRect().top - scrolled.getBoundingClientRect().top - 80;
+    await pause();
+    const duplicateTop = duplicate.getBoundingClientRect().top;
+    duplicate.click(); await until(() => title() === candidate, 'open normal duplicate');
+    history.back(); await until(() => !root.querySelector('.detail-pane'), 'back from duplicate');
+    check(!featured() && Math.abs(duplicate.getBoundingClientRect().top - duplicateTop) < 2, 'normal duplicate hides daily and retains position');
+    daily = '2026-12-28'; remount();
+    await until(() => !!featured() && cards().length === 30, 'daily at bottom');
+    const bottom = root.querySelector<HTMLElement>('.browse')!;
+    bottom.scrollTop = bottom.scrollHeight; await pause();
+    const lastTop = cards()[29].getBoundingClientRect().top;
+    root.querySelector<HTMLButtonElement>('.resurface button')!.click(); await pause();
+    check(Math.abs(cards()[29].getBoundingClientRect().top - lastTop) < 2, 'dismissal at bottom compensates only once');
+    holdRelated = true; cards()[0].click();
+    await until(() => title() === 'new' && !!releaseRelated, 'detail independent of slow related');
+    click(s.next); await until(() => related()?.dataset.id === 'related-other-0', 'next recommendations');
+    releaseRelated!(); await pause();
+    check(related()?.dataset.id === 'related-other-0', 'stale related response ignored');
+    related()!.click(); await until(() => title() === 'related-other-0', 'related detail');
+    history.back(); await until(() => title() === 'other-0' && !!root.querySelector('.next-item:enabled'), 'back from related');
+    click(s.next); await until(() => title() === 'other-1', 'original next');
+    history.back(); await until(() => !root.querySelector('.detail-pane'), 'back to home');
+    check(location.pathname === '/', 'related pushes history and preserves original next');
+    failExtras = true; remount(); await until(() => cards().length === 30, 'home despite failure');
+    cards()[0].click(); await until(() => title() === 'new', 'detail despite failure'); await pause();
+    check(!featured() && !related() && !root.querySelector('[role=alert]'), 'optional endpoints fail silently');
     return results;
   } finally {
+    if (stored === null) localStorage.removeItem(storageKey); else localStorage.setItem(storageKey, stored);
     render(null, root); window.fetch = originalFetch; window.confirm = originalConfirm; Date.now = originalNow;
     Object.defineProperty(HTMLImageElement.prototype, 'src', imageSource);
     if (originalUA) Object.defineProperty(navigator, 'userAgent', originalUA); else Reflect.deleteProperty(navigator, 'userAgent');
