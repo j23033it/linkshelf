@@ -1,5 +1,6 @@
 // Provisional Japanese UI copy: keep all screen text here for the copy editor.
 export const strings = {
+  related: '関連記事', resurface: 'しばらく読んでいない記事', dismissResurface: '今日は表示しない',
   next: '次へ', images: '画像', showImages: (n: number) => `すべて表示（${n} 枚）`,
   enlarge: (i: number, n: number) => `画像 ${i} / ${n} を拡大`,
   today: '今日', yesterday: '昨日', cardDateHeading: (year: number | null, month: number, day: number, weekday: string) => `${year === null ? '' : year + '年'}${month}月${day}日（${weekday}）`,

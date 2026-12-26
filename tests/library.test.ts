@@ -1,3 +1,4 @@
+import { relatedItems, resurface } from '../src/server/library';
 import { env } from 'cloudflare:workers';
 import { createExecutionContext } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -442,5 +443,75 @@ describe('deleting every item in a list', () => {
     expect(large.queries).toBe(small.queries);
     // Session read and the guarded delete.
     expect(large.queries).toBeLessThanOrEqual(4); expect(large.maxBinds).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('Web recommendations', () => {
+  it('requires login and returns empty results without candidates', async () => {
+    for (const path of ['/items/missing/related', '/resurface']) {
+      expect((await request(path, 'GET', undefined, false)).status).toBe(401);
+    }
+    await insert('untagged');
+    for (const id of ['missing', 'untagged']) {
+      const response = await request('/items/' + id + '/related');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ items: [] });
+    }
+    expect(await (await request('/resurface')).json()).toMatchObject({ item: null });
+  });
+
+  async function seedTags(tags: Record<string, string>) {
+    await env.DB.prepare(`WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<100)
+      INSERT INTO items(id,url,canonical_url,kind,source,created_at)
+      SELECT printf('%03d',n),'https://example.org/'||n,'https://example.org/'||n,'web','web',n FROM nums`).run();
+    for (const [name, condition] of Object.entries(tags)) {
+      await env.DB.prepare('INSERT INTO tags(id,name) VALUES(?,?)').bind(name, name).run();
+      await env.DB.prepare(`INSERT INTO item_tags(item_id,tag_id) SELECT id,? FROM items WHERE ${condition}`).bind(name).run();
+    }
+  }
+
+  it('ranks rare tags first, limits to three and breaks ties by time then id in one linear query', async () => {
+    await seedTags({ all: '1', tenth: 'created_at<=10', rare: 'created_at<=2' });
+    await env.DB.prepare("UPDATE items SET created_at=20 WHERE id IN ('006','007')").run();
+    const count = countingDb(env.DB);
+    const result = await relatedItems(count.db, '001');
+    expect(result.items).toMatchObject([{ id: '002' }, { id: '007' }, { id: '006' }]);
+    expect(count.state.queries).toBe(1);
+    expect(count.state.rowsRead).toBeGreaterThan(0);
+    expect(count.state.rowsRead).toBeLessThan(3000);
+  });
+
+  it('combines two broad tags but excludes single broad matches and self', async () => {
+    await seedTags({ a: 'created_at<=25', b: 'created_at<=2 OR created_at BETWEEN 26 AND 48' });
+    expect((await page('/items/001/related')).items.map(item => item.id)).toEqual(['002']);
+  });
+
+  const day = 86_400_000, now = Date.parse('2026-12-25T15:00:00Z');
+  async function candidate(id: string, age: number, read: number | null = null) {
+    await insert(id, now - age);
+    await env.DB.prepare("UPDATE items SET status='done',read_at=? WHERE id=?").bind(read, id).run();
+  }
+  it('prefers unread, includes exact cutoffs, skips pending and uses the JST date', async () => {
+    await insert('pending');
+    await candidate('unread', 14 * day);
+    await candidate('read', 40 * day, now - 30 * day);
+    expect(await resurface(env.DB, now - 1)).toEqual({ day: '2026-12-25', item: null });
+    const count = countingDb(env.DB);
+    expect(await resurface(count.db, now)).toMatchObject({ day: '2026-12-26', item: { id: 'unread' } });
+    expect(count.state.queries).toBe(1);
+    await env.DB.prepare("UPDATE items SET read_at=? WHERE id='unread'").bind(now).run();
+    expect(await resurface(env.DB, now)).toMatchObject({ item: { id: 'read' } });
+  });
+
+  it('uses the first id past the pivot, stays stable and wraps around', async () => {
+    for (const id of ['00000001','00000002','00000003','ffffffff']) await candidate(id, 20 * day);
+    const pick = () => resurface(env.DB, now);
+    expect(await pick()).toMatchObject({ item: { id: 'ffffffff' } });
+    await env.DB.prepare("UPDATE items SET read_at=? WHERE id='00000002'").bind(now).run();
+    expect(await pick()).toMatchObject({ item: { id: 'ffffffff' } });
+    await env.DB.prepare("DELETE FROM items WHERE id='00000003'").run();
+    expect(await pick()).toMatchObject({ item: { id: 'ffffffff' } });
+    await env.DB.prepare("DELETE FROM items WHERE id='ffffffff'").run();
+    expect(await pick()).toMatchObject({ item: { id: '00000001' } });
   });
 });

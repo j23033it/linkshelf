@@ -1,9 +1,9 @@
 import { useLayoutEffect, useEffect, useRef, useState } from 'preact/hooks';
-import { api, ApiError, date, domain, errorMessage, safeUrl, useAction, type Item, type List } from './api';
+import { api, ApiError, date, domain, errorMessage, safeUrl, useAction, type CardItem, type Tag, type Item, type List } from './api';
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
-import type { ItemPatch } from './browse';
+import { ItemCard, overlayItems, withoutRemoved, type ItemOverlay, type ItemPatch } from './browse';
 import { autoReadOnce, changeClock, type AutoRead } from './reads';
 import { Images } from './images';
 import type { Navigation } from './reading';
@@ -39,8 +39,17 @@ function Classification({ item, close, changed, lists }: { item: Item; lists: Li
   </fieldset><ErrorMessage error={action.error} /></form></Modal>;
 }
 
-export function Detail({ navigation, id, back, navigate, changed, removed, revision, lists, patched }: { navigation?: Navigation | null; id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
+export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, paused = false, navigation, id, back, navigate, changed, removed, revision, lists, patched }: { from?: string | null; overlay?: ItemOverlay; deleted?: Set<string>; tags?: Tag[]; paused?: boolean; navigation?: Navigation | null; id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
+  const [related, setRelated] = useState<CardItem[]>([]);
+  useEffect(() => {
+    let current = true;
+    void api<{ items: CardItem[] }>('/api/items/' + id + '/related').then(data => {
+      if (current && Array.isArray(data.items)) setRelated(data.items);
+    }).catch(() => { /* Optional section. */ });
+    return () => { current = false; };
+  }, [id]);
+  const recommendations = overlayItems(withoutRemoved(related, deleted), overlay);
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
   const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
   const openedAddenda = useRef<{ id: string; ids: Set<string> } | null>(null);
@@ -160,6 +169,9 @@ export function Detail({ navigation, id, back, navigate, changed, removed, revis
           {item.linked_content?.length > 0 && <><h2>{s.linkedPages}</h2>{item.linked_content.map(page => <div class="quote" key={page.url}><strong>{page.title || page.url}</strong>{page.site && <p>{page.site}</p>}<a href={safeUrl(page.url) ?? undefined} target="_blank" rel="noopener noreferrer">{page.url} ↗</a></div>)}</>}
           {item.source_title && item.title_summary && <div class="source-title"><h2>{s.sourceTitle}</h2><p>{item.source_title}</p></div>}
           {item.content_text && <details class="original-text"><summary>{s.originalText}</summary><p>{item.content_text}</p></details>}
+          {recommendations.length > 0 && <section class="related"><h2>{s.related}</h2>
+            {recommendations.map(card => <ItemCard key={card.id} item={card} tags={tags} paused={paused} selected={false} open={() => navigate('/items/' + card.id, from ?? '/')} />)}
+          </section>}
         </>}
       </div>
     </div>

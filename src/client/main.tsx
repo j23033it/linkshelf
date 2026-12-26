@@ -1,6 +1,7 @@
+import { dailyCard, hiddenDay, hideDay, resurfaceKey, type Resurface } from './resurface';
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, useAction, useRead, type List, type Tag, type Usage } from './api';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { api, useAction, useRead, type CardItem, type List, type Tag, type Usage } from './api';
 import { strings as s } from './strings';
 import { Auth, MobileAuth, Settings, type AuthStatus } from './account';
 import { Browse, expireFiltered, libraryNeedsFetch, recordPatch, removeItems, type BrowseCache, type ItemOverlay, type ItemPatch } from './browse';
@@ -36,10 +37,30 @@ export function App() {
   const mobileAuth = route.url === '/auth/mobile' || route.url.startsWith('/auth/mobile?');
   const base = detail || saving ? route.from ?? '/' : route.url, settings = base === '/settings';
   const id = detail ? route.url.slice(7).split('?')[0] : null;
+  const daily = useRead();
+  const [resurface, setResurface] = useState<Resurface | null>(null);
+  const [hidden, setHidden] = useState(hiddenDay), [opened, setOpened] = useState<CardItem | null>(null);
+  function dismiss(card: CardItem | null) {
+    if (!resurface) return;
+    hideDay(resurface.day);
+    setHidden(resurface.day);
+    setOpened(card);
+  }
+  useLayoutEffect(() => {
+    if (opened && id !== opened.id) setOpened(null);
+    if (id && id === resurface?.item?.id && hidden !== resurface.day) dismiss(resurface.item);
+  }, [id, resurface]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === resurfaceKey) setHidden(event.newValue); };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+  const featured = dailyCard(resurface, hidden, opened, id);
   const tabs = [{ path: '/', name: s.home, icon: 'home' }, { path: '/lists', name: s.lists, icon: 'lists' }, { path: '/tags', name: s.tags, icon: 'tags' }, { path: '/settings', name: s.settings, icon: 'settings' }];
   const active = (path: string) => path === '/' ? base === '/' || base.startsWith('/?') : base.startsWith(path);
   const patched = (patch: ItemPatch) => {
     recordPatch(overlay.current, patch);
+    setOpened(card => card?.id === patch.id ? { ...card, ...patch.values } : card);
     expireFiltered(cache.current);
     setOverlayRevision(value => value + 1);
   };
@@ -50,13 +71,19 @@ export function App() {
     setRemovedRevision(value => value + 1);
     refreshCounts();
   };
-  async function refresh() { const next = await api<AuthStatus>('/api/auth/status'); setStatus(next); if (!next.authenticated) { cache.current.clear(); overlay.current.clear(); setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0; } }
+  function clearLibrary() {
+    library.cancel(); daily.cancel(); setResurface(null); setOpened(null);
+    cache.current.clear(); overlay.current.clear(); removed.current.clear();
+    setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0;
+  }
+  async function refresh() { const next = await api<AuthStatus>('/api/auth/status'); setStatus(next); if (!next.authenticated) clearLibrary(); }
   const changed = () => { for (const entry of cache.current.values()) entry.updatedAt = 0; setRevision(value => value + 1); };
-  useEffect(() => { void action.run(refresh); const expired = () => { cache.current.clear(); overlay.current.clear(); setStatus({ authenticated: false, setupRequired: false }); }; window.addEventListener('session-expired', expired); return () => window.removeEventListener('session-expired', expired); }, []);
+  useEffect(() => { void action.run(refresh); const expired = () => { clearLibrary(); setStatus({ authenticated: false, setupRequired: false }); }; window.addEventListener('session-expired', expired); return () => window.removeEventListener('session-expired', expired); }, []);
   useEffect(() => {
     if (!status?.authenticated) { library.cancel(); return; }
     if (!libraryNeedsFetch(shared.current, revision, metaRevision, refreshedAt.current)) return;
     shared.current = { revision, meta: metaRevision }; refreshedAt.current = Date.now();
+    void daily.run(() => api<Resurface>('/api/resurface'), setResurface);
     void library.run(async () => {
       const [usage, tags, lists] = await Promise.all([api<Usage>('/api/settings/ai/usage'), api<Tag[]>('/api/tags'), api<List[]>('/api/lists')]);
       return { usage, tags, lists };
@@ -73,8 +100,8 @@ export function App() {
   const collections = base === '/tags' || base === '/lists';
   return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
     <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
-    {settings ? <Settings key={base} refresh={refresh} /> : <Browse setNavigation={setNavigation} key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
-    {!settings && (id ? <Detail navigation={navigation?.id === id ? navigation : null} key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse featured={base === '/' ? featured : null} dismiss={() => dismiss(null)} setNavigation={setNavigation} key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
+    {!settings && (id ? <Detail from={route.from} tags={tags} paused={!!usage?.ai_paused} overlay={overlay.current} deleted={removed.current} navigation={navigation?.id === id ? navigation : null} key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
     {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
     {saving && <SaveSheet close={back} saved={() => { setNotice(order === 'oldest'); changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
   </div>;
