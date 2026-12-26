@@ -134,7 +134,7 @@
 | F-30 | ホーム（すべて・未読・お気に入り）、タグ別・リスト別、検索結果で保存日時の新しい順（既定）と古い順を切り替え、端末ごとに共通の設定を記憶する。失敗一覧・MCP・エクスポートは従来どおり。各行はタイトル要約・種別（X / Web）・ドメインまたは投稿者・タグ・保存日 |
 | F-31 | AI 処理前のアイテムは、元のタイトル（または本文の先頭）を仮に表示し、「処理待ち」と分かるようにする |
 | F-32 | 詳細画面：詳細要約、タグ、元のタイトル・投稿者、引用元、保存日、元ページへのリンク |
-| F-33 | X のアイテム：iPhone では「X アプリで開く」だけを置く。PC では「ブラウザで開く」を置く。ウェブページはどの端末でも「ブラウザで開く」 |
+| F-33 | X のアイテム：iPhone では元ページへのリンクに「X アプリで開く」を使う。PC では「ブラウザで開く」を置く。ウェブページはどの端末でも「ブラウザで開く」 |
 | F-34 | タグでの絞り込み、キーワード検索（タイトル・要約・本文） |
 | F-35 | アイテムの削除、タグの手動編集 |
 | F-36 | **リスト**：リストにアイテムを入れて整理する。1 つのアイテムを複数のリストに入れられる。**アイテムをどのリストに入れるかは AI が決める**（F-20 の呼び出しで、各リストの説明を基準に 0 個以上選ぶ） |
@@ -147,12 +147,16 @@
 | — | お気に入り：詳細の ★ ボタンで登録・解除（`PUT /api/items/:id/favorite`）。ホームでお気に入りアイテムのみに絞り込める（2026-10-28 決定） |
 | — | アーカイブ機能は作らない（既読とお気に入りは作る。2026-10-28 決定） |
 
+- Web の一覧更新では先頭から直前の末尾（保存日時・同時刻は ID、表示順に比較）まで最大 10 ページを順に取得し、一括で置き換える。上限では最後のカーソルから続きを読める。失敗時は元の一覧とカーソルを保持し、エラーを表示して自動再試行しない。先頭以外では最初に見えていたカードの位置を復元し、消えた場合は後続、なければ直前のカードを使う。詳細の裏で更新した場合も同様。
+- Web の詳細は要約・追記の後、引用元の前に画像を表示する。要約の状態にかかわらず、画像は `image_urls` の HTTPS URL 参照のみとし、重複や読み込み失敗を除く。D1・R2 に追加保存しない。最初の 4 枚から全件表示、拡大、左右の移動ができる。
+- Web の詳細では「次へ」または J、前へは K で、開いた一覧の表示順に移動する。履歴を置き換えて一度で一覧に戻れるようにする。未読一覧などで現在の記事が消えても、元の位置の前後に残る記事へ移動する。末尾では次ページを一度先読みし、失敗時のみ手動で再試行する。読み込み中と最終記事では「次へ」を無効にし、一覧にない直接アクセスでは隠す。
+
 F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone 実機（PWA の standalone）では未検証。公開前に確認する。
 
 **段階 4 の実装契約**
 
 - `GET /api/items`：セッション認証。1 ページ 20 件。`order=newest|oldest`（省略時は `newest`、空文字を含む他の値は 400 `invalid_order`）。`created_at`、同時刻なら `id` の順に、新しい順は降順、古い順は昇順。カーソルはそれぞれ `[created_at, id]`、`[created_at, id, "oldest"]` の JSON を Base64 化し、順番が違えば 400 `invalid_cursor`。`tag` / `list` で絞り込み、`q` で検索。`filter=unread|favorites` で未読・お気に入りの絞り込み（他の値は 400 `invalid_filter`。tag / list / q / status / cursor と併用可、指定の並び順を維持）。`status=failed` で AI 要約失敗（`items.status='failed'`）または本文取得失敗（`items.fetch_status='failed'`）のアイテムだけを返す（`failed` 以外の値は 400）。返すのはカード用の `id, kind, title_summary, source_title（本文先頭または URL の仮タイトル）, author, canonical_url, created_at, status, error, fetch_status, fetch_error, tags, read, favorite, hook, thumbnail` だけ。`hook` は要約の hook、なければ要点の 1 つ目、どちらもなければ null。`thumbnail` は Web は `thumbnail_url`、X は `image_urls` の先頭、`https:` 以外は null。`content_text` と `detail_summary` は返さない
-- `GET /api/items/:id`：詳細用に `url`、`content_text`、`detail_summary`（JSON を復号した `{points, summary, hook?, quote_translations?}`）、`quoted_content`、`linked_content`（本文を除く `{url, title, site}` のみ）、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない。存在しない ID は 404 を返し、統合により消えた側の ID（`item_redirects` に存在）は 404 `{error:'not_found', merged_into}` を返す。`addenda`（該当アイテムの全追記、古い順、各要素に `unread`）と表示済み追記 ID のウォーターマークを返す。`POST /api/items/:id/read` にウォーターマークを渡した場合はその追記のみを既読化し、未読の追記が残っている間はアイテム本体を未読のまま維持する。一覧カードは `has_unread_addenda` を返す。MCP のアイテム取得も追記を返す。検索（FTS および 1〜2 文字の LIKE、UI と MCP 共通）の対象に追記テキストを含める。`/api/export` の各アイテム出力に追記一覧を含める
+- `GET /api/items/:id`：詳細用に `url`、`image_urls`、`content_text`、`detail_summary`（JSON を復号した `{points, summary, hook?, quote_translations?}`）、`quoted_content`、`linked_content`（本文を除く `{url, title, site}` のみ）、`thread_partial`、`fetch_status` / `fetch_error`、タグ・リスト、`published_at`、`read_at`、`favorited_at` を返す。この GET では既読化を行わない。存在しない ID は 404 を返し、統合により消えた側の ID（`item_redirects` に存在）は 404 `{error:'not_found', merged_into}` を返す。`addenda`（該当アイテムの全追記、古い順、各要素に `unread`）と表示済み追記 ID のウォーターマークを返す。`POST /api/items/:id/read` にウォーターマークを渡した場合はその追記のみを既読化し、未読の追記が残っている間はアイテム本体を未読のまま維持する。一覧カードは `has_unread_addenda` を返す。MCP のアイテム取得も追記を返す。検索（FTS および 1〜2 文字の LIKE、UI と MCP 共通）の対象に追記テキストを含める。`/api/export` の各アイテム出力に追記一覧を含める
 - 既読・未読・お気に入り API：`POST /api/items/:id/read`（既読化。画面で詳細を開いたときに 1 回だけ自動送信。失敗時も画面エラーなし）、`DELETE /api/items/:id/read`（未読化。詳細の ⋯ メニューから実行）、`PUT /api/items/:id/favorite`（`{favorite: boolean}` で登録・解除。JSON として読めない本文は 400 `invalid_json`、形式が不正な入力は 400 `invalid_favorite`、存在しない ID は 404）。AI 呼び出しや外部通信は発生しない
 - 検索：`title_summary`・`detail_summary`・`source_title`・`content_text`・`quoted_content` を対象にする（リンク先 `linked_content` の本文は検索対象に含めない）。3 文字以上の語は FTS5 trigram の `MATCH`、1〜2 文字の語は `LIKE`（`\` を `ESCAPE`）で扱う。語はダブルクォートで囲み、内部の `"` は `""` にして FTS の演算子（`AND` / `OR` / `NEAR` / `*` / 括弧）を文字として扱う。空白区切りの全語を含むものを返す。`q` は 300 文字・12 語まで
 - 削除・タグ・リストの手動修正：`DELETE /api/items/:id`、`PUT /api/items/:id/classification`（`{tags, list_ids}`）。手動修正は `items.tags_manual` / `items.lists_manual` を立て、以後の再要約では AI がタグ・リストを変更しない（明示的に外した分類も戻らない）。再び AI に任せる操作は段階 4 では用意しない。手動で入れたリストは `added_by='user'`
@@ -174,7 +178,7 @@ F-33 の iPhone 用リンクは `https://x.com/i/status/{ID}` を使う。iPhone
 | F-43 | 保存したキーは画面に再表示しない（末尾 4 文字だけ表示） |
 | F-44 | Web・iOS ともに 1 日の処理件数上限（F-29、既定 100 件）と費用上限は表示のみ。単価・上限の編集欄は設けず、既存の設定 API と検証は維持する |
 | F-45 | iOS ショートカット・Chrome 拡張・MCP で使う API トークンを用途ごとに発行・再発行できる。トークンに有効期限は設けず、再発行するまで使い続けられる（一度設定すれば再認証を求めない） |
-| F-46 | 費用の上限と、直近の使用量（件数・トークン数・推定費用）を設定画面で確認できる。停止中は再開ボタンを表示する |
+| F-46 | 費用の上限と、直近の使用量（件数・トークン数・推定費用）と、今週の推定費用（日本時間の月曜 0 時から日曜終了までの当週分、確保中を含む）を設定画面で確認できる。停止中は再開ボタンを表示する |
 
 ### 4.6 AI 呼び出しの共通仕様と暴走防止
 

@@ -162,7 +162,10 @@ export async function settleUsage(
 }
 
 export async function usageStatus(db: D1Database, now = Date.now()) {
-  const [hour, day, today, settings, unknownUsage, failed] = await Promise.all([
+  const dayStart = japanDayStart(now);
+  const weekday = new Date(dayStart + 9 * 3600000).getUTCDay();
+  const weekStart = dayStart - ((weekday + 6) % 7) * 86400000;
+  const [hour, day, weekCost, today, settings, unknownUsage, failed] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
@@ -171,20 +174,22 @@ export async function usageStatus(db: D1Database, now = Date.now()) {
       COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,COALESCE(SUM(unknown_tokens),0) AS unknown_tokens,
       COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(estimated_cost),0) AS estimated_cost,
       COALESCE(SUM(state='reserved'),0) AS reservations FROM ai_usage WHERE created_at>? OR state='reserved'`).bind(now - 86400000).first(),
+    db.prepare(`SELECT COALESCE(SUM(estimated_cost),0) AS cost FROM ai_usage
+      WHERE created_at BETWEEN ? AND ?`).bind(weekStart, now).first<number>('cost'),
     db.prepare(`SELECT COUNT(DISTINCT operation_id) AS processed
-      FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(japanDayStart(now)).first<{ processed: number }>(),
+      FROM ai_usage WHERE created_at>=? AND purpose='summary'`).bind(dayStart).first<{ processed: number }>(),
     getSettings(db),
     db.prepare(`SELECT unknown_usage_paths FROM ai_usage WHERE error='usage_unrecognized'
       ORDER BY created_at DESC,rowid DESC LIMIT 1`).first<{ unknown_usage_paths: string | null }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM items WHERE status='failed' OR fetch_status='failed'`).first<{ n: number }>(),
   ]);
   return {
-    hour, day, today: today?.processed ?? 0, today_limited: today?.processed ?? 0,
+    hour, day, week_cost: weekCost, today: today?.processed ?? 0, today_limited: today?.processed ?? 0,
     failed_items: failed?.n ?? 0,
     daily_limit: settings?.daily_limit ?? 0, daily_limit_reached: (today?.processed ?? 0) >= (settings?.daily_limit ?? 0),
     ai_paused: !!settings?.ai_paused, pause_reason: settings?.ai_pause_reason ?? null,
     unknown_usage_paths: unknownUsage?.unknown_usage_paths ? safeUsagePaths(JSON.parse(unknownUsage.unknown_usage_paths)) : [],
     cost_limit_1h: settings?.cost_limit_1h ?? 0, cost_limit_24h: settings?.cost_limit_24h ?? 0,
-    next_day_at: japanDayStart(now) + 86400000,
+    next_day_at: dayStart + 86400000,
   };
 }

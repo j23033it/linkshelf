@@ -3,10 +3,10 @@
 export function latestRead(state: (busy: boolean, error?: unknown) => void) {
   let generation = 0;
   return {
-    async run<T>(request: () => Promise<T>, apply: (value: T) => void) {
+    async run<T>(request: (current: () => boolean) => Promise<T>, apply: (value: T) => void) {
       const version = ++generation;
       state(true);
-      try { const value = await request(); if (version === generation) { apply(value); state(false); } }
+      try { const value = await request(() => version === generation); if (version === generation) { apply(value); state(false); } }
       catch (error) { if (version === generation) state(false, error); }
     },
     cancel() { generation++; },

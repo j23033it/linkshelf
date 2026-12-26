@@ -15,6 +15,7 @@ vi.mock('preact/hooks', async importOriginal => ({
   },
   useRef: (current: unknown) => ({ current }),
   useEffect: () => {},
+  useLayoutEffect: () => {},
 }));
 
 describe('detail processing errors', () => {

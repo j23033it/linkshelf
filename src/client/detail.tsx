@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError, date, domain, errorMessage, safeUrl, useAction, type Item, type List } from './api';
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
 import type { ItemPatch } from './browse';
 import { autoReadOnce, changeClock, type AutoRead } from './reads';
+import { Images } from './images';
+import type { Navigation } from './reading';
 
 export function itemErrorMessage(code: string | null | undefined, phase: 'fetch' | 'ai') {
   if (!code) return '';
@@ -37,7 +39,7 @@ function Classification({ item, close, changed, lists }: { item: Item; lists: Li
   </fieldset><ErrorMessage error={action.error} /></form></Modal>;
 }
 
-export function Detail({ id, back, navigate, changed, removed, revision, lists, patched }: { id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
+export function Detail({ navigation, id, back, navigate, changed, removed, revision, lists, patched }: { navigation?: Navigation | null; id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0);
   const action = useAction(), pane = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), menu = useRef<HTMLDetailsElement>(null);
@@ -76,6 +78,19 @@ export function Detail({ id, back, navigate, changed, removed, revision, lists, 
     document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, []);
+  useLayoutEffect(() => {
+    if (!navigation) return;
+    function keydown(event: KeyboardEvent) {
+      const target = event.target;
+      if (event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        menu.current?.open || document.querySelector('dialog[open]') ||
+        (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')))) return;
+      const key = event.key.toLowerCase();
+      if (key === 'j' || key === 'k') navigation?.move(key === 'j' ? 1 : -1);
+    }
+    document.addEventListener('keydown', keydown);
+    return () => document.removeEventListener('keydown', keydown);
+  }, [navigation]);
   const closeMenu = () => menu.current?.removeAttribute('open');
   // Use the x.com universal link (F-33). iPhone hardware in standalone PWA
   // mode is unverified; confirm app opening before publication.
@@ -129,6 +144,7 @@ export function Detail({ id, back, navigate, changed, removed, revision, lists, 
           {item.detail_summary ? <><h2>{s.points}</h2><ul class="points">{item.detail_summary.points.map((point, index) => <li key={index}>{point}</li>)}</ul><h2>{s.summary}</h2><p class="summary-text">{item.detail_summary.summary}</p></>
             : !item.detail_summary && item.status !== 'processing' && item.fetch_status === 'done' && <><p class="muted summary-empty">{s.summaryPending}</p><p class="muted">{s.pendingHint}</p></>}
           {item.addenda.length > 0 && <section><h2>{s.addendaTitle}</h2>{item.addenda.map(entry => <div class="quote" key={entry.id}><strong>{s.addendumSource(entry.author || domain(entry.source_url))} {openedAddenda.current?.ids.has(entry.id) && <span class="badge">{s.addendumNew}</span>}</strong><p>{entry.text}</p><a href={safeUrl(entry.source_url) ?? undefined} target="_blank" rel="noopener noreferrer">{s.quoteLink} ↗</a> <time class="muted" dateTime={new Date(entry.created_at).toISOString()}>{date(entry.created_at, true)}</time></div>)}</section>}
+          <Images key={item.id} urls={item.image_urls} />
           {item.quoted_content.length > 0 && <><h2>{s.quotes}</h2>{item.quoted_content.map(quote => {
             const translation = item.detail_summary?.quote_translations?.find(entry => entry.id === quote.post_id);
             return <blockquote class="quote" key={quote.post_id}>
@@ -147,7 +163,9 @@ export function Detail({ id, back, navigate, changed, removed, revision, lists, 
         </>}
       </div>
     </div>
-    {item && link && <div class="detail-bottom"><a class={`open-button ${xApp ? 'x-button' : 'primary'}`} href={link} target="_blank" rel="noopener noreferrer">{xApp ? s.openX : s.openBrowser}<Icon name="arrow" /></a></div>}
+    {(navigation || (item && link)) && <div class="detail-bottom"><div class="detail-buttons">{item && link && <a class={`open-button ${xApp ? 'x-button' : 'primary'}`} href={link} target="_blank" rel="noopener noreferrer">{xApp ? s.openX : s.openBrowser}<Icon name="arrow" /></a>}
+      {navigation && <button class="next-item" disabled={navigation.disabled} onClick={() => navigation.move(1)}>{s.next}</button>}
+    </div></div>}
     {editing && item && <Classification item={item} lists={lists} close={() => setEditing(false)} changed={changed} />}
   </article>;
 }
