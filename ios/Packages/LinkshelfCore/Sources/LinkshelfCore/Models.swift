@@ -779,6 +779,7 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
     public var today: Int
     public var dailyLimit: Int
     public var failedItems: Int?
+    public var weekCost: Double?
     public var hour: AIWindowUsage?
     public var day: AIWindowUsage?
     public var unknownUsagePaths: [String]
@@ -814,6 +815,7 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         case failedItems = "failed_items"
         case hour
         case day
+        case weekCost = "week_cost"
         case unknownUsagePaths = "unknown_usage_paths"
     }
 
@@ -826,6 +828,7 @@ public struct AIUsageStatus: Codable, Equatable, Sendable {
         dailyLimit = try box.decode(Int.self, forKey: .dailyLimit)
         failedItems = try box.decodeIfPresent(Int.self, forKey: .failedItems)
         // Legacy responses can contain incomplete windows. Never display missing costs as zero.
+        weekCost = try box.decodeIfPresent(Double.self, forKey: .weekCost)
         hour = try? box.decode(AIWindowUsage.self, forKey: .hour)
         day = try? box.decode(AIWindowUsage.self, forKey: .day)
         unknownUsagePaths = try box.decodeIfPresent([String].self, forKey: .unknownUsagePaths) ?? []

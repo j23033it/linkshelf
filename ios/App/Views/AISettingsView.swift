@@ -110,6 +110,9 @@ struct AISettingsView: View {
     @ViewBuilder private func meters(_ settings: AISettingsResponse, _ usage: AIUsageStatus) -> some View {
         costMeter("直近 1 時間", usage.hour, settings.costLimit1h)
         costMeter("直近 24 時間", usage.day, settings.costLimit24h)
+        if let cost = usage.weekCost {
+            LabeledContent("今週の推定費用（月〜日）", value: String(format: "$%.4f", cost))
+        }
         meter("今日の処理件数", Double(usage.today), Double(usage.dailyLimit), "\(usage.today) / \(usage.dailyLimit)")
     }
 
