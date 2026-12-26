@@ -11,6 +11,18 @@ import { dedupeKey } from '../src/shared/url';
 import { mockQueue } from './queue-mock';
 
 afterEach(() => vi.restoreAllMocks());
+it('集計週を日本時間の月曜0時に切り替え、当週の確保分も含める', async () => {
+  const monday = Date.parse('2026-12-28T00:00:00+09:00');
+  const next = monday + 7 * 86400000;
+  for (const [time, cost] of [[monday - 1, 1], [monday, 2], [next - 1, 4]] as const) {
+    await env.DB.prepare(`INSERT INTO ai_usage(id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,state)
+      VALUES(?,'openai','test',1,1,?,?,'reserved')`).bind(String(time), cost, time).run();
+  }
+  expect((await usageStatus(env.DB, monday)).week_cost).toBe(2);
+  expect((await usageStatus(env.DB, next - 1)).week_cost).toBe(6);
+  expect((await usageStatus(env.DB, next)).week_cost).toBe(0);
+});
+
 const secret = btoa('z'.repeat(32));
 const bindings: Bindings = { ...env, JOBS: mockQueue(), RP_ID: 'localhost', APP_ORIGIN: 'http://localhost:5173', SETUP_SECRET: '',
   ENCRYPTION_KEY: secret, CF_AIG_TOKEN: 'fixture-token', CF_ACCOUNT_ID: 'fixture-account', AI_GATEWAY_ID: 'fixture-gateway' };

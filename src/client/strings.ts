@@ -66,7 +66,7 @@ export const strings = {
   aiModeMediumHint: 'Gemini Helium（medium）でじっくり考えて要約します。時間と費用は増えます。',
   aiKey: 'Gemini API キー', saveAiKey: 'キーを保存', aiTest: '接続テスト',
   aiTestHint: 'API キーを保存してからテストしてください。AI を呼び出すため、少額の費用が発生します。', aiTestPassed: '接続を確認しました。',
-  aiUsage: '使用量（確保中の費用を含む）', aiHour: '直近 1 時間', aiDay: '直近 24 時間', aiCalls: '回', aiToday: '今日の処理件数',
+  aiUsage: '使用量（確保中の費用を含む）', aiHour: '直近 1 時間', aiDay: '直近 24 時間', aiWeekCost: '今週の推定費用（月〜日）', aiCalls: '回', aiToday: '今日の処理件数',
   aiTokenUsage: 'トークン（入力 / キャッシュ入力の内数 / 書き込みの内数 / 出力 / 未知の追加分）',
   aiPaused: 'AI 処理は停止中です。', aiRunning: 'AI 処理は稼働中です。', aiDailyReached: '今日の処理件数が上限に達しました。続きは明日処理します。',
   aiResume: '再開', aiResumeHint: '再開しました。費用の枠に空きがない場合は、次の処理前に再び停止します。',

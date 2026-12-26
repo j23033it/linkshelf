@@ -22,6 +22,7 @@ type WindowUsage = {
 };
 
 type Usage = {
+  week_cost?: number | null;
   hour: WindowUsage;
   day: WindowUsage;
   today: number;
@@ -154,6 +155,9 @@ export function AiSettings({ request }: { request: Request }) {
         }}>{s.aiResume}</button>}
         <Meter label={s.aiHour} value={usage.hour.estimated_cost} limit={settings.cost_limit_1h} />
         <Meter label={s.aiDay} value={usage.day.estimated_cost} limit={settings.cost_limit_24h} />
+        {usage.week_cost != null && <div class="usage-row">
+          <div><span>{s.aiWeekCost}</span><span class="muted">${usage.week_cost.toFixed(4)}</span></div>
+        </div>}
         <Meter label={s.aiToday} value={usage.today} limit={usage.daily_limit} money={false} />
         <details class="settings-details">
           <summary>{s.aiTokenUsage}</summary>
