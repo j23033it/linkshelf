@@ -79,7 +79,7 @@ public enum DemoFixtures {
                 sourceTitle: "AI APIコスト制御設計",
                 author: nil,
                 canonicalURL: "https://example.com/articles/ai-cost-guardrails",
-                createdAtMs: nowMs - 3 * dayMs,
+                createdAtMs: nowMs - 31 * dayMs,
                 status: .done,
                 tags: [
                     ItemTagRef(id: "t-ai", name: "AI"),

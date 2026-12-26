@@ -22,7 +22,14 @@ final class LinkshelfUITests: XCTestCase {
 
         let homeTab = app.tabBars.buttons["ホーム"]
         XCTAssertTrue(homeTab.waitForExistence(timeout: 10))
+        let card = app.buttons["resurface-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
         attachScreenshot(named: "01-home")
+        card.tap()
+        XCTAssertTrue(app.buttons["ブラウザで開く"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["save-url-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
 
         let save = app.buttons["save-url-button"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
@@ -57,11 +64,25 @@ final class LinkshelfUITests: XCTestCase {
 
         homeTab.tap()
         let first = app.descendants(matching: .any)["item-demo-1"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        if !first.isHittable { app.swipeUp() }
+        XCTAssertTrue(first.isHittable)
         first.tap()
         XCTAssertTrue(app.staticTexts["要点"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["X アプリで開く"].waitForExistence(timeout: 5))
         attachScreenshot(named: "04-detail")
+
+        let related = app.descendants(matching: .any)["related-demo-2"]
+        for _ in 0..<4 {
+            if related.isHittable && app.staticTexts["関連記事"].isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(related.isHittable)
+        XCTAssertTrue(app.staticTexts["関連記事"].isHittable)
+        attachScreenshot(named: "09-related")
+        related.tap()
+        XCTAssertTrue(app.buttons["ブラウザで開く"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["X アプリで開く"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -95,7 +116,10 @@ final class LinkshelfUITests: XCTestCase {
 
         selectOrder("古い順", captureMenu: true)
         attachScreenshot(named: "08-home-oldest")
+        XCTAssertTrue(app.buttons["resurface-card"].exists)
+        app.buttons["今日は表示しない"].tap()
         selectOrder("新しい順")
+        XCTAssertFalse(app.buttons["resurface-card"].exists)
     }
 
     @MainActor

@@ -163,6 +163,28 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct ResurfaceResponse: Decodable, Sendable, Equatable {
+    public let day: String
+    public let item: ItemSummary?
+
+    public init(day: String, item: ItemSummary?) {
+        self.day = day
+        self.item = item
+    }
+
+    public static func jstDay(at date: Date = Date()) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+    }
+
+    public func visibleItem(hiddenDay: String?, deletedIDs: Set<String>) -> ItemSummary? {
+        guard hiddenDay != day, let item, !deletedIDs.contains(item.id) else { return nil }
+        return item
+    }
+}
+
 public struct ItemsPageResponse: Codable, Sendable, Equatable {
     public let items: [ItemSummary]
     public let nextCursor: String?

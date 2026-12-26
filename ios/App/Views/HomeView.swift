@@ -88,6 +88,10 @@ struct HomeView: View {
                     }
                 }
 
+                if filter == .all, searchText.isEmpty, let item = session.resurfacedItem {
+                    resurfaceSection(item)
+                }
+
                 if session.isLoading && sections.isEmpty {
                     Section {
                         HStack {
@@ -177,6 +181,8 @@ struct HomeView: View {
                     Task {
                         await session.refreshAll(filter: filter, query: searchText)
                     }
+                } else {
+                    session.refreshResurfaceIfNeeded()
                 }
             }
             .searchable(text: $searchText, prompt: "タイトル・タグを検索")
@@ -205,6 +211,32 @@ struct HomeView: View {
             }
             .task {
                 await session.loadInitialIfNeeded(filter: filter, query: searchText)
+            }
+        }
+    }
+
+    private func resurfaceSection(_ item: ItemSummary) -> some View {
+        Section {
+            Button {
+                destinationID = item.id
+            } label: {
+                ItemRowCard(item: item, paused: session.usageStatus?.aiPaused == true,
+                            visibleTags: DateSectionFormatter.visibleTags(for: item.tags, counts: tagCounts))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("resurface-card")
+        } header: {
+            HStack {
+                Text("しばらく読んでいない記事")
+                Spacer()
+                Button {
+                    HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
+                    session.hideResurface()
+                } label: {
+                    Image(systemName: "xmark").padding(6)
+                }
+                .accessibilityLabel("今日は表示しない")
             }
         }
     }
@@ -261,7 +293,7 @@ struct HomeView: View {
     }
 }
 
-private struct ItemRowCard: View {
+struct ItemRowCard: View {
     let item: ItemSummary
     let paused: Bool
     let visibleTags: [ItemTagRef]

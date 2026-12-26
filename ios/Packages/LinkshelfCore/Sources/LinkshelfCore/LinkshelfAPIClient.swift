@@ -111,6 +111,16 @@ public struct LinkshelfAPIClient: Sendable {
         return try decode(ItemsPageResponse.self, from: data)
     }
 
+    public func fetchRelated(token: String, itemID: String) async throws -> [ItemSummary] {
+        let data = try await send(path: "/api/items/\(encodePathSegment(itemID))/related", method: "GET", token: token)
+        return try decode(ItemsPageResponse.self, from: data).items
+    }
+
+    public func fetchResurface(token: String) async throws -> ResurfaceResponse {
+        let data = try await send(path: "/api/resurface", method: "GET", token: token)
+        return try decode(ResurfaceResponse.self, from: data)
+    }
+
     public func fetchLists(token: String) async throws -> [ListSummary] {
         let data = try await send(path: "/api/lists", method: "GET", token: token)
         return try decode([ListSummary].self, from: data)

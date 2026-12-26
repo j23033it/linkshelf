@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class AppPreferences {
     enum Keys {
+        static let hiddenResurfaceDay = "linkshelf.hiddenResurfaceDay."
         static let itemOrder = "linkshelf.itemOrder"
         static let hapticsEnabled = "linkshelf.hapticsEnabled"
         static let demoModeEnabled = "linkshelf.demoModeEnabled"
@@ -15,6 +16,11 @@ final class AppPreferences {
     }
 
     private let defaults: UserDefaults
+
+    var hiddenResurfaceDay: String? {
+        get { defaults.string(forKey: Keys.hiddenResurfaceDay + serverEnvironment.baseURL.absoluteString) }
+        set { defaults.set(newValue, forKey: Keys.hiddenResurfaceDay + serverEnvironment.baseURL.absoluteString) }
+    }
 
     var itemOrder: ItemOrder {
         didSet { defaults.set(itemOrder.rawValue, forKey: Keys.itemOrder) }
