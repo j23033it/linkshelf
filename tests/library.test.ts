@@ -251,9 +251,9 @@ describe('library APIs', () => {
     };
     const token = encodeURIComponent(btoa(JSON.stringify([100, 'z'])));
     const cursor = await actualPlan('/items?cursor=' + token, 100, 'z');
-    expect(cursor).toContain('SEARCH i USING INDEX items_created_at_id'); expect(cursor).not.toContain('TEMP B-TREE');
+    expect(cursor).toContain('SEARCH i USING INDEX items_home_created_at'); expect(cursor).not.toContain('TEMP B-TREE');
     const oldest = await actualPlan('/items?order=oldest&cursor=' + encodeURIComponent(btoa('[100,"z","oldest"]')), 100, 'z');
-    expect(oldest).toContain('SEARCH i USING INDEX items_created_at_id');
+    expect(oldest).toContain('SEARCH i USING INDEX items_home_created_at');
     expect(oldest).not.toContain('TEMP B-TREE');
     const tag = await actualPlan('/items?tag=rare&cursor=' + token, 'rare', 100, 'z');
     expect(tag).toContain('SEARCH it USING COVERING INDEX item_tags_tag_id'); expect(tag).not.toMatch(/SCAN i(?: |$)/);
@@ -514,4 +514,55 @@ describe('Web recommendations', () => {
     await env.DB.prepare("DELETE FROM items WHERE id='ffffffff'").run();
     expect(await pick()).toMatchObject({ item: { id: '00000001' } });
   });
+});
+
+it('archives atomically and keeps archived items accessible outside home', async () => {
+  await insert('a', 1, 'archiveword');
+  await env.DB.prepare("UPDATE items SET status='done',favorited_at=2").run();
+  await env.DB.prepare("INSERT INTO lists(id,name,created_at) VALUES('l','test',100)").run();
+  await request('/items/a/classification', 'PUT', { tags: ['test'], list_ids: ['l'] });
+  await env.DB.prepare("INSERT INTO item_addenda(id,item_id,text,source_url,created_at) VALUES('x','a','text','https://example.com',1)").run();
+  const archive = (body: unknown) => request('/items/a/archive', 'PUT', body);
+  for (const body of [{}, { archived: 1 }, { archived: true, extra: true }, { archived: true, restore_unread: true }, { archived: false, restore_unread: null }]) {
+    const response = await archive(body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_archive' });
+  }
+  for (const archived of [true, false]) expect((await request('/items/missing/archive', 'PUT', { archived })).status).toBe(404);
+  const state = await (await archive({ archived: true })).json() as { archived_at: number; read_at: number };
+  expect(state).toMatchObject({ archived: true, read: true, archived_at: expect.any(Number), read_at: expect.any(Number) });
+  expect(await (await archive({ archived: true })).json()).toEqual(state);
+  expect(await env.DB.prepare('SELECT read_at FROM item_addenda').first('read_at')).toBe(state.read_at);
+  expect(await (await request('/items/a')).json()).toMatchObject({ archived_at: state.archived_at });
+  expect(await (await request('/export')).json()).toMatchObject({ items: [{ archived_at: state.archived_at }] });
+  await request('/items/a/read', 'DELETE');
+  expect(await (await request('/resurface')).json()).toMatchObject({ item: null });
+  for (const suffix of ['', '?filter=unread', '?q=%20']) expect((await page('/items' + suffix)).items).toEqual([]);
+  await env.DB.prepare("UPDATE items SET status='failed'").run();
+  for (const query of ['filter=favorites', 'tag=test', 'list=l', 'q=archiveword', 'status=failed'])
+    expect((await page('/items?' + query)).items).toMatchObject([{ id: 'a', archived: true }]);
+  expect(await (await archive({ archived: false })).json()).toMatchObject({ archived: false, archived_at: null, read: false, read_at: null });
+  expect((await page('/items?filter=unread')).items).toMatchObject([{ id: 'a', archived: false }]);
+});
+
+it('reports malformed archive JSON through the common handler', async () => {
+  const response = await app.request(origin + '/api/items/a/archive', {
+    method: 'PUT', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: '{',
+  }, { ...env, JOBS: jobs, APP_ORIGIN: origin }, createExecutionContext());
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: 'invalid_json' });
+});
+
+it('undo restores only addenda marked read by archiving', async () => {
+  await insert('a');
+  await env.DB.prepare(`INSERT INTO item_addenda(id,item_id,text,source_url,created_at,read_at) VALUES
+    ('x','a','new','https://example.com/x',2,NULL),('y','a','old','https://example.com/y',1,3)`).run();
+  const archive = (body: unknown) => request('/items/a/archive', 'PUT', body);
+  expect(await (await archive({ archived: true })).json()).toMatchObject({ read: true, has_unread_addenda: false });
+  const restore = () => archive({ archived: false, restore_unread: true });
+  for (let i = 0; i < 2; i++) {
+    expect(await (await restore()).json()).toEqual({ ok: true, archived: false, archived_at: null, read: false, read_at: null, has_unread_addenda: true });
+    expect(await env.DB.prepare('SELECT archived_at,read_at FROM items WHERE id=?').bind('a').first()).toEqual({ archived_at: null, read_at: null });
+    expect(await env.DB.prepare('SELECT read_at FROM item_addenda ORDER BY id').raw()).toEqual([[null], [3]]);
+  }
 });

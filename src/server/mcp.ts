@@ -30,14 +30,14 @@ function tool(name: string, description: string, properties: Record<string, Sche
 }
 const cut = (value: unknown, max: number) => typeof value === 'string' ? [...value].slice(0, max).join('') : null;
 function card(row: Record<string, unknown>) {
-  return { id: row.id, kind: row.kind, title: cut(row.title_summary ?? row.source_title, 500), author: cut(row.author, 200),
+  return { id: row.id, kind: row.kind, archived: typeof row.archived === 'boolean' ? row.archived : row.archived_at !== null, title: cut(row.title_summary ?? row.source_title, 500), author: cut(row.author, 200),
     url: cut(row.canonical_url, 2048), created_at: row.created_at, status: row.status,
     tags: (row.tags as { id: string; name: string }[]).slice(0, 20).map(t => ({ id: t.id, name: cut(t.name, 64) })) };
 }
 export const mcpTools: Tool[] = [
   tool('items_list', 'List/search bookmarks with optional literal query, tag name and list ID. No full page body. Cursor pages contain at most 20 items.',
     { ...page, q: str(300, 0), tag: str(64), list: id }, [], async (env, args) => {
-      const result = await listItems(env.DB, args);
+      const result = await listItems(env.DB, { ...args, includeArchived: true });
       return { ...result, items: result.items.map(card) };
     }),
   tool('items_get', 'Read one bookmark. body_limit defaults to 0 (no body), maximum 8000 Unicode characters; body_truncated reports omitted text. Quotes are omitted.',
@@ -48,7 +48,7 @@ export const mcpTools: Tool[] = [
         return mergedInto ? { error: 'not_found', merged_into: mergedInto } : { error: 'not_found' };
       }
       const summary = row.detail_summary as { points?: unknown[]; summary?: unknown } | null;
-      return { ...card(row), source_title: cut(row.source_title, 500), read_at: row.read_at, favorited_at: row.favorited_at,
+      return { ...card(row), source_title: cut(row.source_title, 500), read_at: row.read_at, archived_at: row.archived_at, favorited_at: row.favorited_at,
         detail_summary: summary ? { points: (summary.points ?? []).slice(0, 5).map(v => cut(v, 300)), summary: cut(summary.summary, 3000) } : null,
         lists: (row.lists as { id: string; name: string }[]).slice(0, 100).map(l => ({ id: l.id, name: cut(l.name, 100) })),
         addenda: (row.addenda as { text: string; source_url: string; author: string | null; created_at: number }[]).map(({ text, source_url, author, created_at }) => ({ text, source_url, author, created_at })),

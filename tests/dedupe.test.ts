@@ -500,3 +500,11 @@ it('fails closed when the relation safety limit is reached', async () => {
   expect(warn).toHaveBeenCalledWith('dedupe_sweep_relation_limit: 2000');
   vi.restoreAllMocks();
 });
+
+it.each([null, 22])('keeps the archive timestamp only if every copy is archived (%s)', async timestamp => {
+  await item('keep', 'https://example.com/keep', { status: 'done', created: 10 });
+  await item('lose', 'https://example.com/lose', { created: 20 });
+  await env.DB.prepare("UPDATE items SET archived_at=CASE WHEN id='keep' THEN 11 ELSE ? END").bind(timestamp).run();
+  expect(await mergeItems(env.DB, ['keep', 'lose'])).toMatchObject({ kept: 'keep' });
+  expect(await env.DB.prepare("SELECT archived_at FROM items WHERE id='keep'").first('archived_at')).toBe(timestamp ? 11 : null);
+});

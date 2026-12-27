@@ -206,6 +206,7 @@ export async function applyAddendum(db: D1Database, itemId: string, originalTarg
         SELECT ?4,?3,n.canonical_url,n.author,?5,?6,NULL FROM items n WHERE n.id=?1 AND ?7=1 AND ${guard}`)
         .bind(...args, addendumId, result.addendum, now, Number(result.new_info)),
       db.prepare(`UPDATE items SET read_at=CASE WHEN ?4=1 THEN NULL ELSE read_at END,
+        archived_at=CASE WHEN ?4=1 THEN NULL ELSE archived_at END,
         favorited_at=COALESCE(favorited_at,(SELECT favorited_at FROM items WHERE id=?1)),
         tags_manual=MAX(tags_manual,(SELECT tags_manual FROM items WHERE id=?1)),
         lists_manual=MAX(lists_manual,(SELECT lists_manual FROM items WHERE id=?1)) WHERE id=?3 AND ${guard}`).bind(...args, Number(result.new_info)),

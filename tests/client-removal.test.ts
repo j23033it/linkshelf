@@ -6,7 +6,7 @@ import type { CardItem } from '../src/client/api';
 function card(id: string): CardItem {
   return { id, kind: 'web', title_summary: id, source_title: null, author: null,
     canonical_url: 'https://example.com/' + id, created_at: 1, status: 'done', error: null,
-    fetch_status: 'done', fetch_error: null, read: false, favorite: false, has_unread_addenda: false, tags: [] };
+    fetch_status: 'done', fetch_error: null, read: false, favorite: false, archived: false, has_unread_addenda: false, tags: [] };
 }
 const cards = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => card('i' + (from + i)));
 const ids = (items: CardItem[]) => items.map(item => item.id);

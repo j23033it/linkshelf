@@ -1,10 +1,10 @@
 import { dailyCard, hiddenDay, hideDay, resurfaceKey, type Resurface } from './resurface';
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api, useAction, useRead, type CardItem, type List, type Tag, type Usage } from './api';
+import { api, errorMessage, useAction, useRead, type CardItem, type List, type Tag, type Usage } from './api';
 import { strings as s } from './strings';
 import { Auth, MobileAuth, Settings, type AuthStatus } from './account';
-import { Browse, expireFiltered, libraryNeedsFetch, recordPatch, removeItems, type BrowseCache, type ItemOverlay, type ItemPatch } from './browse';
+import { Browse, expireArchived, expireFiltered, type ArchiveAction, type ArchiveEvent, libraryNeedsFetch, recordPatch, removeItems, type BrowseCache, type ItemOverlay, type ItemPatch } from './browse';
 import { Detail, SaveSheet } from './detail';
 import { ErrorMessage, Icon } from './ui';
 import { useRouter } from './router';
@@ -58,20 +58,85 @@ export function App() {
   const featured = dailyCard(resurface, hidden, opened, id);
   const tabs = [{ path: '/', name: s.home, icon: 'home' }, { path: '/lists', name: s.lists, icon: 'lists' }, { path: '/tags', name: s.tags, icon: 'tags' }, { path: '/settings', name: s.settings, icon: 'settings' }];
   const active = (path: string) => path === '/' ? base === '/' || base.startsWith('/?') : base.startsWith(path);
+  const [archiveEvent, setArchiveEvent] = useState<ArchiveEvent | null>(null);
+  const pending = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState(new Set<string>());
+  const [quickError, setQuickError] = useState<{ message: string } | null>(null);
+  useEffect(() => {
+    if (!quickError) return;
+    const timer = setTimeout(() => setQuickError(null), 6000);
+    return () => clearTimeout(timer);
+  }, [quickError]);
+  async function runQuick(id: string, task: (current: () => boolean) => Promise<void>) {
+    const active = pending.current;
+    if (active.has(id)) return;
+    active.add(id);
+    setBusyIds(new Set(active));
+    const current = () => active === pending.current && !removed.current.has(id);
+    try { await task(current); }
+    catch (error) { if (current()) setQuickError({ message: errorMessage(error) }); }
+    finally {
+      active.delete(id);
+      if (active === pending.current) setBusyIds(new Set(active));
+    }
+  }
+  type Change = { id: string; archived: boolean; wasUnread: boolean };
+  const [toast, setToast] = useState<Change | null>(null);
+  const [update, setUpdate] = useState<{ id: string; archived_at?: number | null; read_at?: number | null; favorited_at?: number | null } | null>(null);
+  const toastBusy = !!toast && busyIds.has(toast.id);
+  useEffect(() => {
+    if (!toast || toastBusy || quickError) return;
+    const timer = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [toast, toastBusy, quickError]);
   const patched = (patch: ItemPatch) => {
     recordPatch(overlay.current, patch);
     setOpened(card => card?.id === patch.id ? { ...card, ...patch.values } : card);
+    setResurface(current => current?.item?.id === patch.id ? { ...current, item: { ...current.item, ...patch.values } } : current);
     expireFiltered(cache.current);
+    const { archived } = patch.values;
+    if (archived !== undefined) {
+      expireArchived(cache.current);
+      setArchiveEvent(previous => ({ seq: (previous?.seq ?? 0) + 1, id: patch.id, archived }));
+    }
     setOverlayRevision(value => value + 1);
   };
+  async function saveArchive(id: string, archived: boolean, current: () => boolean, restoreUnread = false) {
+    const result = await api<{ archived: boolean; archived_at: number | null; read: boolean; read_at: number | null; has_unread_addenda: boolean }>(
+      '/api/items/' + id + '/archive', 'PUT', { archived, ...(restoreUnread && { restore_unread: true }) });
+    if (!current()) return;
+    setUpdate({ id, archived_at: result.archived_at, read_at: result.read_at });
+    patched({ id, values: { archived: result.archived, read: result.read, has_unread_addenda: result.has_unread_addenda } });
+  }
+  const archive: ArchiveAction = (id, archived, wasUnread, done) => void runQuick(id, async current => {
+    await saveArchive(id, archived, current);
+    if (!current()) return;
+    setToast({ id, archived, wasUnread });
+    done?.();
+  });
+  const undo = (change: Change) => void runQuick(change.id, async current => {
+    const { id, archived, wasUnread } = change;
+    setQuickError(null);
+    await saveArchive(id, !archived, current, archived && wasUnread);
+    setToast(value => value === change ? null : value);
+  });
+  const star = (item: CardItem) => void runQuick(item.id, async current => {
+    const result = await api<{ favorited_at: number | null }>('/api/items/' + item.id + '/favorite', 'PUT', { favorite: !item.favorite });
+    if (!current()) return;
+    setUpdate({ id: item.id, favorited_at: result.favorited_at });
+    patched({ id: item.id, values: { favorite: result.favorited_at !== null } });
+  });
   // Tag and list counts and usage only; the loaded lists stay as they are.
   const refreshCounts = () => setMetaRevision(value => value + 1);
   const itemsRemoved = (ids: string[]) => {
+    setToast(value => value && ids.includes(value.id) ? null : value);
     removeItems(cache.current, overlay.current, removed.current, ids);
     setRemovedRevision(value => value + 1);
     refreshCounts();
   };
   function clearLibrary() {
+    pending.current = new Set(); setBusyIds(new Set()); setQuickError(null);
+    setToast(null); setUpdate(null);
     library.cancel(); daily.cancel(); setResurface(null); setOpened(null);
     cache.current.clear(); overlay.current.clear(); removed.current.clear();
     setUsage(null); setTags([]); setLists([]); refreshedAt.current = 0;
@@ -100,9 +165,16 @@ export function App() {
   const collections = base === '/tags' || base === '/lists';
   return <div class={`app-shell ${detail ? 'with-detail' : ''} ${saving ? 'with-sheet' : ''} ${settings ? 'settings-mode' : ''}`}>
     <aside class="sidebar"><a class="brand" href="/" onClick={e => { e.preventDefault(); navigate('/'); }}>{s.appName}</a><nav aria-label={s.appName}>{tabs.slice(0, 3).map(tab => link(tab.path, tab.name, tab.icon))}{link('/search', s.search, 'search')}{link('/settings', s.settings, 'settings')}</nav><button class="sidebar-save" onClick={() => navigate('/save', base)}><Icon name="add" />{s.saveUrl}</button>{tags.length > 0 && <><h2>{s.frequentTags}</h2><div class="sidebar-tags">{tags.slice(0, 8).map(tag => <a href={'/tags/' + encodeURIComponent(tag.name)} onClick={e => { e.preventDefault(); navigate('/tags/' + encodeURIComponent(tag.name)); }}>#{tag.name}</a>)}</div></>}</aside>
-    {settings ? <Settings key={base} refresh={refresh} /> : <Browse featured={base === '/' ? featured : null} dismiss={() => dismiss(null)} setNavigation={setNavigation} key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
-    {!settings && (id ? <Detail from={route.from} tags={tags} paused={!!usage?.ai_paused} overlay={overlay.current} deleted={removed.current} navigation={navigation?.id === id ? navigation : null} key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
+    {settings ? <Settings key={base} refresh={refresh} /> : <Browse archive={archive} archiveRevision={archiveEvent?.seq ?? 0} archiveEvent={archiveEvent} star={star} busyIds={busyIds} featured={base === '/' ? featured : null} dismiss={() => dismiss(null)} setNavigation={setNavigation} key={browseKey(base, order)} order={order} changeOrder={changeOrder} switching={switching.current} notice={notice} url={base} selected={id} usage={usage} navigate={navigate} revision={revision} changed={changed} cache={cache.current} tags={tags} lists={lists} metadataError={library.error} refreshing={library.busy} refresh={changed} overlay={overlay.current} overlayRevision={overlayRevision} removed={removed.current} itemsRemoved={itemsRemoved} refreshCounts={refreshCounts} />}
+    {!settings && (id ? <Detail archive={archive} update={update} actionBusy={busyIds.has(id)} from={route.from} tags={tags} paused={!!usage?.ai_paused} overlay={overlay.current} deleted={removed.current} navigation={navigation?.id === id ? navigation : null} key={id} id={id} back={back} navigate={navigate} changed={changed} removed={itemsRemoved} revision={revision} lists={lists} patched={patched} /> : <aside class="detail-placeholder"><Icon name={collections ? 'tags' : 'home'} /><p>{collections ? s.classificationHint : s.detailPrompt}</p></aside>)}
     {!detail && !saving && <div class="mobile-nav"><div class="nav-fade" /><nav class="tabbar" aria-label={s.appName}>{tabs.map(tab => link(tab.path, tab.name, tab.icon))}</nav><a class="search-button" aria-current={active('/search') ? 'page' : undefined} aria-label={s.search} href="/search" onClick={e => { e.preventDefault(); navigate('/search'); }}><Icon name="search" /></a><button class="fab" aria-label={s.saveUrl} onClick={() => navigate('/save', base)}><Icon name="add" /></button></div>}
+    {quickError && <div class={`toast${toast ? ' above-undo' : ''}`} role="alert">
+      {quickError.message}<button aria-label={s.close} onClick={() => setQuickError(null)}>×</button>
+    </div>}
+    {toast && <div class="toast" role="status">
+      {toast.archived ? s.archivedToast : s.unarchivedToast}
+      <button disabled={toastBusy} onClick={() => undo(toast)}>{s.undo}</button>
+    </div>}
     {saving && <SaveSheet close={back} saved={() => { setNotice(order === 'oldest'); changed(); navigate('/', null, true); }} open={id => navigate('/items/' + id, base, true)} />}
   </div>;
 }

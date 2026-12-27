@@ -1,7 +1,7 @@
 // Duplicate-item merge plan for the Worker sweep.
 export type MergeCandidate = { id: string; status: string; created_at: number };
 export type MergeItemRow = MergeCandidate & {
-  canonical_url: string; favorited_at: number | null; read_at: number | null;
+  canonical_url: string; favorited_at: number | null; read_at: number | null; archived_at: number | null;
   tags_manual: number; lists_manual: number; ai_claim_id: string | null; fetch_status: string; error: string | null;
 };
 export type SqlStatement = { sql: string; binds: (string | number | null)[] };
@@ -90,6 +90,8 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
           (SELECT MIN(favorited_at) FROM items WHERE id IN ${group})),
         read_at=CASE WHEN EXISTS(SELECT 1 FROM items WHERE id IN ${group} AND read_at IS NULL)
           THEN NULL ELSE (SELECT read_at FROM items WHERE id=?) END,
+        archived_at=CASE WHEN EXISTS(SELECT 1 FROM items WHERE id IN ${group} AND archived_at IS NULL)
+          THEN NULL ELSE (SELECT archived_at FROM items WHERE id=?) END,
         tags_manual=(SELECT MAX(tags_manual) FROM items WHERE id IN ${group}),
         lists_manual=(SELECT MAX(lists_manual) FROM items WHERE id IN ${group}),
         quote_judged=(SELECT MAX(quote_judged) FROM items WHERE id IN ${group}),
@@ -99,7 +101,7 @@ export function buildMergeStatements(ids: string[], rows: MergeItemRow[], keeper
         ai_runs=CASE WHEN status!='done' THEN (SELECT MAX(ai_runs) FROM items WHERE id IN ${group}) ELSE ai_runs END,
         dedupe_key=?
         WHERE id=? AND ${eligible}`,
-      binds: [groupIds, keeper.id, groupIds, groupIds, keeper.id, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds,
+      binds: [groupIds, keeper.id, groupIds, groupIds, keeper.id, groupIds, keeper.id, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds, groupIds,
         dedupe_key, keeper.id, groupIds, keeper.id, keeper.status],
     },
     {

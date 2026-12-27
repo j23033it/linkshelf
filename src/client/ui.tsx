@@ -8,6 +8,8 @@ export function Icon({ name }: { name: string }) {
     settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3l-1 3-3 1-2 3 2 2-1 4 3 2 2-1 3 4 3-1 1-3 3-1 2-3-2-2 1-4-3-2-2 1-3-4z',
     search: 'M21 21l-5-5M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14', add: 'M12 5v14M5 12h14', back: 'm15 5-7 7 7 7',
     more: 'M5 12h.01M12 12h.01M19 12h.01', close: 'm6 6 12 12M18 6 6 18', arrow: 'M7 17 17 7M7 7h10v10',
+    archive: 'M3 4h18v4H3zM5 8v12h14V8M9 12h6',
+    unarchive: 'M3 4h18v4H3zM5 8v12h14V8M12 17v-6m-3 3 3-3 3 3',
     star: 'm12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3-5.8 3 1.1-6.5L3.6 9.8l6.5-.9z' };
   return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.home} /></svg>;
 }

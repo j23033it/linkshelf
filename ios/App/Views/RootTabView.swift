@@ -51,6 +51,31 @@ struct RootTabView: View {
                         }
                         .tag(MainTab.settings)
                 }
+                .overlay(alignment: .bottom) {
+                    if let toast = session.archiveToast {
+                        HStack(spacing: 10) {
+                            Text(toast.errorMessage ?? toast.message)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button(toast.errorMessage == nil ? "元に戻す" : "再試行") { Task { await session.undoArchiveToast() } }
+                                .fontWeight(.semibold)
+                                .padding(.vertical, 12)
+                                .fixedSize()
+                            Button { session.dismissArchiveToast() } label: {
+                                Image(systemName: "xmark").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("閉じる")
+                        }
+                        .font(.subheadline)
+                        .padding(.horizontal, 18)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+                        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, session.activeDetailCount > 0 ? 144 : 64)
+                        .id(toast.id)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: session.archiveToast?.id)
                 .onChange(of: selectedTab) { _, _ in
                     HapticEngine.shared.selection(enabled: session.preferences.hapticsEnabled)
                 }

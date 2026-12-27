@@ -311,3 +311,10 @@ it('rejects MCP resummary of a judged done survivor', async () => {
   expect(await env.DB.prepare("SELECT status FROM items WHERE id='judged'").first('status')).toBe('done');
   expect(jobs.send).not.toHaveBeenCalled();
 });
+
+it('lists and reads archived items', async () => {
+  await item('a');
+  await env.DB.prepare('UPDATE items SET archived_at=42').run();
+  expect((await call('items_list', {})).data.items).toMatchObject([{ id: 'a', archived: true }]);
+  expect((await call('items_get', { id: 'a' })).data).toMatchObject({ archived: true, archived_at: 42 });
+});

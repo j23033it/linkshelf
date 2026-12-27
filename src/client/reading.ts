@@ -43,4 +43,4 @@ export function survivingAnchor(ids: string[], index: number, remaining: Set<str
   return ids.slice(index).find(id => remaining.has(id)) ?? ids.slice(0, index).reverse().find(id => remaining.has(id));
 }
 
-export type Navigation = { id: string; disabled: boolean; move: (step: 1 | -1) => void };
+export type Navigation = { id: string; hasNext?: boolean; disabled: boolean; move: (step: 1 | -1) => void };

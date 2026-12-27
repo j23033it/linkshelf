@@ -33,7 +33,7 @@ import { strings as s } from '../src/client/strings';
 function card(id: string, created_at: number): CardItem {
   return { id, created_at, kind: 'web', title_summary: id, source_title: null, author: null,
     canonical_url: 'https://example.com/' + id, status: 'done', error: null, fetch_status: 'done',
-    fetch_error: null, read: false, favorite: false, has_unread_addenda: false, tags: [] };
+    fetch_error: null, read: false, favorite: false, archived: false, has_unread_addenda: false, tags: [] };
 }
 type NodeProps = { children?: unknown; onClick?: () => void; item?: CardItem };
 function nodes(value: unknown): VNode<NodeProps>[] {
@@ -54,7 +54,7 @@ it('groups search results by day across page boundaries without dates on cards',
   const noop = () => {};
   const render = () => {
     hooks.index = 0;
-    return nodes(Browse({ url, order: 'newest', switching: null, notice: false, changeOrder: noop, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
+    return nodes(Browse({ url, order: 'newest', archive: () => {}, star: () => {}, busyIds: new Set<string>(), archiveRevision: 0, switching: null, notice: false, changeOrder: noop, selected: null, usage: null, navigate: noop, revision: 0, changed: noop,
       cache, tags: [], lists: [], metadataError: '', refreshing: false, refresh: noop, overlay: new Map(), overlayRevision: 0, removed: new Set(), itemsRemoved: noop, refreshCounts: noop }));
   };
   const before = render();

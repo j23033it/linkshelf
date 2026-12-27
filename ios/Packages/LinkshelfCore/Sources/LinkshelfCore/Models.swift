@@ -53,6 +53,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
     public var favorite: Bool
     public let hook: String?
     public let thumbnail: String?
+    public var archived: Bool
     public var hasUnreadAddenda: Bool
 
     public init(
@@ -72,6 +73,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         favorite: Bool = false,
         hook: String? = nil,
         thumbnail: String? = nil,
+        archived: Bool = false,
         hasUnreadAddenda: Bool = false
     ) {
         self.id = id
@@ -90,6 +92,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         self.favorite = favorite
         self.hook = hook
         self.thumbnail = thumbnail
+        self.archived = archived
         self.hasUnreadAddenda = hasUnreadAddenda
     }
 
@@ -110,6 +113,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         case favorite
         case hook
         case thumbnail
+        case archived
         case hasUnreadAddenda = "has_unread_addenda"
     }
 
@@ -131,6 +135,7 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
         favorite = try container.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         hook = try container.decodeIfPresent(String.self, forKey: .hook)
         thumbnail = try container.decodeIfPresent(String.self, forKey: .thumbnail)
+        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         hasUnreadAddenda = try container.decodeIfPresent(Bool.self, forKey: .hasUnreadAddenda) ?? false
     }
 
@@ -165,14 +170,37 @@ public struct ItemSummary: Identifiable, Codable, Sendable, Equatable {
 
 public struct CardChanges: Sendable {
     public private(set) var revision = 0
+    private var archives: [String: (revision: Int, value: Bool)] = [:]
+    private var addenda: [String: (revision: Int, value: Bool)] = [:]
     private var reads: [String: (revision: Int, value: Bool)] = [:]
     private var favorites: [String: (revision: Int, value: Bool)] = [:]
 
     public init() {}
 
+    public mutating func setArchived(_ archived: Bool, id: String, read: Bool? = nil,
+                                     hasUnreadAddenda: Bool? = nil) {
+        revision += 1
+        archives[id] = (revision, archived)
+        if let read { reads[id] = (revision, read) }
+        else if archived { reads[id] = (revision, true) }
+        if let hasUnreadAddenda { addenda[id] = (revision, hasUnreadAddenda) }
+        else if archived || read == true { addenda[id] = (revision, false) }
+    }
+
+    public func archiveChange(for id: String, since snapshot: Int) -> Bool? {
+        guard let change = archives[id], change.revision > snapshot else { return nil }
+        return change.value
+    }
+
+    public func readChange(for id: String, since snapshot: Int) -> Bool? {
+        guard let change = reads[id], change.revision > snapshot else { return nil }
+        return change.value
+    }
+
     public mutating func setRead(_ read: Bool, id: String) {
         revision += 1
         reads[id] = (revision, read)
+        if read { addenda[id] = (revision, false) }
     }
 
     public mutating func setFavorite(_ favorite: Bool, id: String) {
@@ -182,9 +210,10 @@ public struct CardChanges: Sendable {
 
     public func applying(to item: ItemSummary, since snapshot: Int) -> ItemSummary {
         var card = item
+        if let archived = archiveChange(for: item.id, since: snapshot) { card.archived = archived }
+        if let change = addenda[item.id], change.revision > snapshot { card.hasUnreadAddenda = change.value }
         if let change = reads[item.id], change.revision > snapshot {
             card.read = change.value
-            if change.value { card.hasUnreadAddenda = false }
         }
         if let change = favorites[item.id], change.revision > snapshot {
             card.favorite = change.value
@@ -267,8 +296,8 @@ public enum HomeFilter: String, CaseIterable, Sendable {
 
     public func matches(_ item: ItemSummary) -> Bool {
         switch self {
-        case .all: return true
-        case .unread: return !item.read
+        case .all: return !item.archived
+        case .unread: return !item.archived && !item.read
         case .favorites: return item.favorite
         }
     }
@@ -444,6 +473,7 @@ public struct ItemDetail: Identifiable, Codable, Sendable, Equatable {
     public let publishedAtMs: Int64?
     public let fetchStatus: FetchStatus
     public let fetchError: String?
+    public let archivedAtMs: Int64?
     public let readAtMs: Int64?
     public let favoritedAtMs: Int64?
     public let tags: [ItemTagRef]
@@ -471,6 +501,7 @@ public struct ItemDetail: Identifiable, Codable, Sendable, Equatable {
         case publishedAtMs = "published_at"
         case fetchStatus = "fetch_status"
         case fetchError = "fetch_error"
+        case archivedAtMs = "archived_at"
         case readAtMs = "read_at"
         case favoritedAtMs = "favorited_at"
         case tags
@@ -502,6 +533,33 @@ public struct AddendaWatermarkPoint: Codable, Sendable, Equatable {
         var values = encoder.unkeyedContainer()
         try values.encode(createdAtMs)
         try values.encode(id)
+    }
+}
+
+public struct ArchiveUpdateResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let archived: Bool
+    public let archivedAtMs: Int64?
+    public let read: Bool
+    public let readAtMs: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, archived, read
+        case hasUnreadAddenda = "has_unread_addenda"
+        case archivedAtMs = "archived_at"
+        case readAtMs = "read_at"
+    }
+
+    public let hasUnreadAddenda: Bool
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try values.decode(Bool.self, forKey: .ok)
+        archived = try values.decode(Bool.self, forKey: .archived)
+        archivedAtMs = try values.decodeIfPresent(Int64.self, forKey: .archivedAtMs)
+        read = try values.decode(Bool.self, forKey: .read)
+        readAtMs = try values.decodeIfPresent(Int64.self, forKey: .readAtMs)
+        hasUnreadAddenda = try values.decodeIfPresent(Bool.self, forKey: .hasUnreadAddenda) ?? false
     }
 }
 
@@ -544,6 +602,7 @@ public enum ErrorStrings {
         case "invalid_search": return "検索キーワードは 300 文字・12 語以内で入力してください。"
         case "invalid_cursor": return "ページの情報を更新できませんでした。一覧を再読み込みしてください。"
         case "invalid_filter": return "絞り込みの指定に誤りがあります。一覧を開き直してください。"
+        case "invalid_archive": return "アーカイブの指定に誤りがあります。画面を開き直してください。"
         case "invalid_favorite": return "お気に入りの指定に誤りがあります。画面を開き直してください。"
         case "invalid_list": return "入力内容に誤りがあります。リストの名前・アイコン・説明を確認してください。"
         case "list_limit": return "リストが上限（100 個）に達しました。不要なリストを削除してください。"

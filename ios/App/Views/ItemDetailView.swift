@@ -6,12 +6,15 @@ import SwiftUI
 struct ItemDetailView: View {
     let session: SessionStore
     let itemID: String
+    var dismissOnArchive = false
+    var sourceCard: ItemSummary? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var detail: ItemDetail?
     @State private var related: [ItemSummary] = []
     @State private var relatedRevision = 0
     @State private var relatedSession: Int?
+    @State private var archived = false
     @State private var favorite = false
     @State private var read = false
     @State private var busy = false
@@ -84,7 +87,14 @@ struct ItemDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { session.activeDetailCount += 1 }
+        .onDisappear { session.activeDetailCount = max(0, session.activeDetailCount - 1) }
         .task { if detail == nil { await load() } }
+        .onChange(of: session.cardChanges.revision) { previous, _ in
+            guard let detail else { return }
+            if let value = session.cardChanges.archiveChange(for: detail.id, since: previous) { archived = value }
+            if let value = session.cardChanges.readChange(for: detail.id, since: previous) { read = value }
+        }
         .alert("操作できませんでした", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
         )) {
@@ -99,7 +109,10 @@ struct ItemDetailView: View {
         } label: { Image(systemName: favorite ? "star.fill" : "star") }
         .accessibilityLabel(favorite ? "お気に入りを解除" : "お気に入りに追加")
         .disabled(busy)
+        archiveButton(item)
+            .labelStyle(.iconOnly)
         Menu {
+            archiveButton(item)
             Button("未読にする", systemImage: "envelope.badge") {
                 perform {
                     try await session.setRead(false, id: item.id)
@@ -275,7 +288,8 @@ struct ItemDetailView: View {
             Text("関連記事").font(.headline)
             ForEach(cards) { card in
                 NavigationLink {
-                    ItemDetailView(session: session, itemID: card.id)
+                    ItemDetailView(session: session, itemID: card.id,
+                                   sourceCard: session.cardChanges.applying(to: card, since: relatedRevision))
                 } label: {
                     ItemRowCard(item: session.cardChanges.applying(to: card, since: relatedRevision),
                                 paused: session.usageStatus?.aiPaused == true,
@@ -285,6 +299,23 @@ struct ItemDetailView: View {
                 .accessibilityIdentifier("related-\(card.id)")
             }
         }
+    }
+
+    private func archiveButton(_ item: ItemDetail) -> some View {
+        Button(archived ? "ホームに戻す" : "アーカイブ",
+               systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+            perform {
+                var source = sourceCard?.id == item.id ? sourceCard : nil
+                source?.read = read
+                source?.favorite = favorite
+                if read { source?.hasUnreadAddenda = false }
+                archived = try await session.setArchived(!archived, id: item.id, source: source, wasUnread: !read)
+                if archived {
+                    read = true
+                    if dismissOnArchive { dismiss() }
+                }
+            }
+        }.disabled(busy)
     }
 
     private func load() async {
@@ -305,6 +336,7 @@ struct ItemDetailView: View {
                 related = Array(cards.prefix(3))
             }
             detail = item
+            archived = item.archivedAtMs != nil
             favorite = item.favoritedAtMs != nil
             read = item.readAtMs != nil
             // Keep the original addenda snapshot and never auto-read again on return from a chip.

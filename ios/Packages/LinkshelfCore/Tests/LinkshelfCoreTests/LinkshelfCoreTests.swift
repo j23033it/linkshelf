@@ -24,6 +24,65 @@ private final class StubTransport: HTTPTransport, @unchecked Sendable {
 }
 
 final class LinkshelfCoreTests: XCTestCase {
+    func testArchiveStateAndUndo() throws {
+        let json = #"{"id":"a","kind":"web","canonical_url":"https://example.com","created_at":100,"status":"done","favorite":true,"archived":true,"read":false}"#
+        var card = try JSONDecoder().decode(ItemSummary.self, from: Data(json.utf8))
+        XCTAssertTrue(card.archived)
+        XCTAssertFalse(HomeFilter.all.matches(card))
+        XCTAssertFalse(HomeFilter.unread.matches(card))
+        XCTAssertTrue(HomeFilter.favorites.matches(card))
+        let data = try JSONEncoder().encode(DemoFixtures.sampleDetail(for: card))
+        XCTAssertEqual(try JSONDecoder().decode(ItemDetail.self, from: data).archivedAtMs, 100)
+        card.archived = false
+        card.hasUnreadAddenda = true
+        var changes = CardChanges()
+        changes.setArchived(true, id: card.id)
+        let archived = changes.applying(to: card, since: 0)
+        XCTAssertTrue(archived.archived && archived.read)
+        XCTAssertFalse(archived.hasUnreadAddenda)
+        XCTAssertEqual(changes.applying(to: card, since: changes.revision), card)
+        let revision = changes.revision
+        changes.setArchived(false, id: card.id, read: false, hasUnreadAddenda: true)
+        let restored = changes.applying(to: archived, since: revision)
+        XCTAssertFalse(restored.read)
+        XCTAssertFalse(restored.archived)
+        XCTAssertTrue(HomeFilter.unread.matches(restored))
+        XCTAssertTrue(restored.hasUnreadAddenda)
+    }
+
+    func testArchiveRequest() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.path, "/api/items/a/archive")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer session")
+            let body = try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body, ["archived": true])
+            return (Data(#"{"ok":true,"archived":true,"archived_at":42,"read":true,"read_at":41}"#.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let result = try await client.setArchived(token: "session", itemID: "a", archived: true, restoreUnread: true)
+        XCTAssertTrue(result.ok && result.archived && result.read)
+        XCTAssertEqual(result.archivedAtMs, 42)
+        XCTAssertEqual(result.readAtMs, 41)
+        XCTAssertFalse(result.hasUnreadAddenda)
+    }
+
+    func testUndoArchiveRequest() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.path, "/api/items/a/archive")
+            let body = try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body, ["archived": false, "restore_unread": true])
+            let json = #"{"ok":true,"archived":false,"archived_at":null,"read":false,"read_at":null,"has_unread_addenda":true}"#
+            return (Data(json.utf8), 200)
+        }
+        let client = LinkshelfAPIClient(baseURL: LinkshelfConfig.productionBaseURL, transport: transport)
+        let result = try await client.setArchived(token: "session", itemID: "a", archived: false, restoreUnread: true)
+        XCTAssertFalse(result.archived)
+        XCTAssertFalse(result.read)
+        XCTAssertTrue(result.hasUnreadAddenda)
+    }
+
     func testRelatedAndResurfaceRequests() async throws {
         let card = #"{"id":"b","kind":"web","canonical_url":"https://example.com","created_at":100,"status":"done","favorite":true}"#
         for empty in [false, true] {
@@ -190,6 +249,7 @@ final class LinkshelfCoreTests: XCTestCase {
         """
 
         let item = try JSONDecoder().decode(ItemSummary.self, from: Data(json.utf8))
+        XCTAssertFalse(item.archived)
         XCTAssertEqual(item.id, "abc-123")
         XCTAssertEqual(item.kind, .web)
         XCTAssertEqual(item.displayTitle, "テスト記事の要約タイトル")
@@ -277,6 +337,7 @@ final class LinkshelfCoreTests: XCTestCase {
         }
         """
         let item = try JSONDecoder().decode(ItemDetail.self, from: Data(json.utf8))
+        XCTAssertNil(item.archivedAtMs)
         XCTAssertEqual(item.contentText, "<b>本文</b>")
         XCTAssertEqual(item.detailSummary?.points, ["要点"])
         XCTAssertEqual(item.lists.first?.addedBy, "user")

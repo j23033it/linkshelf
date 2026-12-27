@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readOrder, writeOrder, browseKey, itemParams } from '../src/client/order';
 
-import { dayLabel, cardTags, overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
+import { archiveNeedsRefetch, expireArchived, dayLabel, cardTags, overlayItems, reconcileOverlay, overlayNeedsRefetch, recordPatch, storeBrowse, type BrowseCache, type ItemOverlay } from '../src/client/browse';
 import { isStale } from '../src/client/reads';
 import type { CardItem } from '../src/client/api';
 
@@ -22,7 +22,7 @@ it('keeps order local and tolerates unavailable storage', () => {
 function card(id: string): CardItem {
   return { id, kind: 'web', title_summary: id, source_title: null, author: null,
     canonical_url: 'https://example.com/' + id, created_at: 1, status: 'done', error: null,
-    fetch_status: 'done', fetch_error: null, read: false, favorite: false, has_unread_addenda: false, tags: [] };
+    fetch_status: 'done', fetch_error: null, read: false, favorite: false, archived: false, has_unread_addenda: false, tags: [] };
 }
 const page = (items: CardItem[]) => ({ items, next: null, scroll: 0 });
 const entry = (items: CardItem[], updatedAt: number) => ({ items, next_cursor: null, scroll: 0, updatedAt });
@@ -108,4 +108,39 @@ it('formats local day headings and sorts up to two tags by count', () => {
   expect(dayLabel(new Date(2025, 9, 3).getTime(), now)).toContain('2025年');
   const item = { ...card('a'), tags: [{id:'a',name:'A'}, {id:'b',name:'B'}, {id:'c',name:'C'}] };
   expect(cardTags(item, [{id:'a',name:'A',count:3},{id:'b',name:'B',count:1}]).map(tag => tag.name)).toEqual(['B','A']);
+});
+
+it('ignores an older off-page restoration when another item is archived', () => {
+  const overlay: ItemOverlay = new Map();
+  const restored = { seq: 1, id: 'old', archived: false };
+  const archived = { seq: 2, id: 'current', archived: true };
+  for (const event of [restored, archived]) {
+    recordPatch(overlay, { id: event.id, values: { archived: event.archived } });
+  }
+  const items = overlayItems([card('current')], overlay);
+  expect(overlay.get('old')?.archived).toBe(false);
+  expect(archiveNeedsRefetch(restored, items)).toBe(true);
+  expect(archiveNeedsRefetch(restored, [card('old')])).toBe(false);
+  expect(archiveNeedsRefetch(archived, items)).toBe(false);
+  expect(archiveNeedsRefetch(archived, [])).toBe(false);
+});
+
+it('expires both home orders and overlays archive and undo', () => {
+  const cache: BrowseCache = new Map(), overlay: ItemOverlay = new Map();
+  for (const key of ['oldest:/', 'newest:/?filter=unread', 'newest:/?filter=favorites', '/tags/a'])
+    cache.set(key, { items: [], scroll: 0, updatedAt: 8, next_cursor: null });
+  expireArchived(cache);
+  expect([...cache.values()].map(page => page.updatedAt)).toEqual([0, 0, 8, 8]);
+  for (const archived of [true, false]) {
+    recordPatch(overlay, { id: 'a', values: { archived } });
+    expect(overlayItems([card('a')], overlay)[0].archived).toBe(archived);
+  }
+});
+
+it('keeps the archived state in the cached page after another view clears the overlay', () => {
+  const cache: BrowseCache = new Map(), overlay: ItemOverlay = new Map();
+  recordPatch(overlay, { id: 'a', values: { archived: true } });
+  storeBrowse(cache, '/', page([card('a')]), 1000, true, overlay);
+  overlay.clear();
+  expect(overlayItems(cache.get('/')!.items, overlay)[0].archived).toBe(true);
 });

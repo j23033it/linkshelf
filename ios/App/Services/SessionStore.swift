@@ -2,6 +2,17 @@ import Foundation
 import LinkshelfCore
 import Observation
 
+struct ArchiveToast: Identifiable, Equatable {
+    let id = UUID()
+    let itemID: String
+    let archived: Bool
+    let message: String
+    let wasUnread: Bool
+    let snapshotItem: ItemSummary?
+    let hadUnreadAddenda: Bool
+    var errorMessage: String?
+}
+
 enum AuthState: Equatable {
     case signedOut
     case signedIn
@@ -20,6 +31,9 @@ final class SessionStore {
     private var hiddenDay: String?
     private var openedDays: [String: String] = [:]
     private(set) var cardChanges = CardChanges()
+    var activeDetailCount = 0
+    private(set) var archiveToast: ArchiveToast?
+    @ObservationIgnored private var toastTimer: Task<Void, Never>?
     private var resurfaceRevision = 0
     private var itemGeneration = 0
     var showOldestSaveNotice = false
@@ -252,6 +266,7 @@ final class SessionStore {
         }
 
         refreshResurface(token: token)
+        let snapshot = cardChanges.revision
         let request = beginItemRequest()
         let order = preferences.itemOrder
         isLoading = true
@@ -271,7 +286,7 @@ final class SessionStore {
             lists = fetchedLists
             tags = fetchedTags
             guard request == itemGeneration, !Task.isCancelled else { return }
-            items = page.items.filter { !deletedItemIDs.contains($0.id) }
+            items = homeCards(page.items, since: snapshot)
             nextCursor = page.nextCursor
             hasLoadedInitialData = true
         } catch let error as LinkshelfAPIError {
@@ -299,6 +314,7 @@ final class SessionStore {
             return
         }
 
+        let snapshot = cardChanges.revision
         let request = beginItemRequest()
         let order = preferences.itemOrder
         isLoading = true
@@ -308,7 +324,7 @@ final class SessionStore {
         do {
             let page = try await makeClient().fetchItems(token: token, filter: filter, order: order, query: query)
             guard request == itemGeneration, !Task.isCancelled else { return }
-            items = page.items.filter { !deletedItemIDs.contains($0.id) }
+            items = homeCards(page.items, since: snapshot)
             nextCursor = page.nextCursor
             hasLoadedInitialData = true
         } catch let error as LinkshelfAPIError {
@@ -334,6 +350,7 @@ final class SessionStore {
             return
         }
 
+        let snapshot = cardChanges.revision
         let request = beginItemRequest()
         isLoadingMore = true
         defer { if request == itemGeneration { isLoadingMore = false } }
@@ -348,7 +365,7 @@ final class SessionStore {
             )
             guard request == itemGeneration, !Task.isCancelled else { return }
             let existingIDs = Set(items.map(\.id))
-            items.append(contentsOf: page.items.filter { !existingIDs.contains($0.id) && !deletedItemIDs.contains($0.id) })
+            items.append(contentsOf: homeCards(page.items, since: snapshot).filter { !existingIDs.contains($0.id) })
             nextCursor = page.nextCursor
         } catch let error as LinkshelfAPIError {
             guard request == itemGeneration, !Task.isCancelled else { return }
@@ -384,6 +401,8 @@ final class SessionStore {
         resurface = nil
         hiddenDay = nil
         openedDays = [:]
+        toastTimer?.cancel()
+        archiveToast = nil
         cardChanges = CardChanges()
         resurfaceRevision = 0
     }
@@ -404,7 +423,8 @@ final class SessionStore {
 
     var resurfacedItem: ItemSummary? {
         guard let item = resurface?.visibleItem(hiddenDay: hiddenDay, deletedIDs: deletedItemIDs) else { return nil }
-        return cardChanges.applying(to: item, since: resurfaceRevision)
+        let card = cardChanges.applying(to: item, since: resurfaceRevision)
+        return card.archived ? nil : card
     }
 
     func hideResurface() {
@@ -510,6 +530,91 @@ final class SessionStore {
             items[index].read = read && !items[index].hasUnreadAddenda
         }
         cardChanges.setRead(items.first { $0.id == id }?.read ?? read, id: id)
+    }
+
+    var hidesArchived: Bool {
+        activeQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && activeFilter != .favorites
+    }
+
+    private func homeCards(_ cards: [ItemSummary], since revision: Int) -> [ItemSummary] {
+        cards.map { cardChanges.applying(to: $0, since: revision) }
+            .filter { !deletedItemIDs.contains($0.id) && !(hidesArchived && $0.archived) }
+    }
+
+    @discardableResult
+    func setArchived(_ archived: Bool, id: String, restoreUnread: Bool = false,
+                     showToast: Bool = true, source: ItemSummary? = nil,
+                     restoreAddenda: Bool = false, wasUnread: Bool? = nil) async throws -> Bool {
+        let snapshot = source ?? items.first { $0.id == id }
+        let revision = cardChanges.revision
+        var serverRead: Bool? = restoreUnread ? false : nil
+        var unreadAddenda: Bool? = restoreUnread ? restoreAddenda : nil
+        if !isDemoMode {
+            let response = try await authenticated {
+                try await $0.setArchived(token: $1, itemID: id, archived: archived, restoreUnread: restoreUnread)
+            }
+            guard response.ok, response.archived == archived else { throw LinkshelfAPIError.invalidResponse }
+            serverRead = response.read
+            unreadAddenda = response.hasUnreadAddenda
+        }
+        guard !deletedItemIDs.contains(id) else { throw CancellationError() }
+        cardChanges.setArchived(archived, id: id, read: serverRead, hasUnreadAddenda: unreadAddenda)
+        if let current = items.firstIndex(where: { $0.id == id }) {
+            if !isDemoMode && hidesArchived && archived {
+                items.remove(at: current)
+            } else {
+                items[current] = cardChanges.applying(to: items[current], since: revision)
+            }
+        } else if !archived, hidesArchived, !isDemoMode, let snapshot,
+                  activeFilter == .all || restoreUnread || !(serverRead ?? snapshot.read) {
+            let restored = cardChanges.applying(to: snapshot, since: revision)
+            let beyondPage = nextCursor != nil && items.last.map { last in
+                let key = (restored.createdAtMs, restored.id)
+                let boundary = (last.createdAtMs, last.id)
+                return preferences.itemOrder == .newest ? key < boundary : key > boundary
+            } == true
+            if !beyondPage {
+                items.append(restored)
+                items = preferences.itemOrder.sorted(items)
+            }
+        }
+        if showToast {
+            let toast = ArchiveToast(itemID: id, archived: archived,
+                                     message: archived ? "アーカイブしました" : "ホームに戻しました",
+                                     wasUnread: wasUnread ?? (snapshot?.read == false),
+                                     snapshotItem: snapshot, hadUnreadAddenda: snapshot?.hasUnreadAddenda == true)
+            toastTimer?.cancel()
+            archiveToast = toast
+            toastTimer = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(4500)) } catch { return }
+                if self?.archiveToast?.id == toast.id { self?.archiveToast = nil }
+            }
+        }
+        return archived
+    }
+
+    func dismissArchiveToast() {
+        toastTimer?.cancel()
+        archiveToast = nil
+    }
+
+    func undoArchiveToast() async {
+        guard let toast = archiveToast else { return }
+        dismissArchiveToast()
+        let generation = sessionGeneration
+        guard !deletedItemIDs.contains(toast.itemID) else { return }
+        do {
+            try await setArchived(!toast.archived, id: toast.itemID,
+                                  restoreUnread: toast.archived && toast.wasUnread, showToast: false,
+                                  source: toast.snapshotItem, restoreAddenda: toast.hadUnreadAddenda)
+        } catch {
+            guard generation == sessionGeneration, archiveToast == nil,
+                  !deletedItemIDs.contains(toast.itemID) else { return }
+            var retry = toast
+            retry.errorMessage = "元に戻せませんでした。もう一度お試しください。"
+            archiveToast = retry
+            HapticEngine.shared.error(enabled: preferences.hapticsEnabled)
+        }
     }
 
     func setFavorite(_ favorite: Bool, id: String) async throws -> Bool {

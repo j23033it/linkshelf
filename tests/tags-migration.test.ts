@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 describe('0013 tag migration', () => {
   it('keeps every ai_usage row and adds tag suggestion purposes and tag keys', async () => {
     const db = env.LEGACY_DB;
-    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0011') && !m.name.startsWith('0013')));
+    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0022') && !m.name.startsWith('0011') && !m.name.startsWith('0013')));
     await db.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at) VALUES('item','https://example.com/','https://example.com/','web','web',123)`).run();
     await db.prepare(`INSERT INTO ai_usage(id,item_id,provider,model,input_tokens,output_tokens,estimated_cost,created_at,
       operation_id,purpose,state,service_slot) VALUES

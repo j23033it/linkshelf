@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 describe('0008-0021 AI migrations', () => {
   it('migrates legacy settings to Gemini Helium, clears non-Google keys fail-closed, and preserves usage/limits', async () => {
     const db = env.LEGACY_DB;
-    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0008') && !m.name.startsWith('0011') && !m.name.startsWith('0013') && !m.name.startsWith('0021')));
+    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(m => !m.name.startsWith('0022') && !m.name.startsWith('0008') && !m.name.startsWith('0011') && !m.name.startsWith('0013') && !m.name.startsWith('0021')));
     await db.prepare(`UPDATE settings SET ai_provider='deepseek',ai_model='custom-model',ai_api_key_encrypted='fixture-ciphertext',
       ai_api_key_last4='1234',daily_limit=17,cost_limit_1h=0.25,cost_limit_24h=0.75,price_input_per_mtok=1.5,
       price_output_per_mtok=2.5,ai_paused=1,ai_config_version=7,ai_pause_reason='gateway_429',ai_429_streak=2,

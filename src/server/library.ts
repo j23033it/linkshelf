@@ -10,7 +10,7 @@ const text = (v: unknown, max: number, empty = false): v is string => typeof v =
 export const itemFields = `i.id,i.url,i.canonical_url,i.kind,i.source_title,i.author,i.site_name,i.content_text,
   i.quoted_content,i.linked_content,i.thread_post_ids,i.thread_partial,i.image_urls,i.title_summary,i.detail_summary,i.status,i.error,
   i.source,i.created_at,i.processed_at,i.published_at,i.fetch_status,i.fetch_error,i.tags_manual,i.lists_manual,
-  i.read_at,i.favorited_at`;
+  i.read_at,i.archived_at,i.favorited_at`;
 const tagsSql = `(SELECT json_group_array(json_object('id',t.id,'name',t.name)) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)`;
 const listsSql = `(SELECT json_group_array(json_object('id',l.id,'name',l.name,'icon',l.icon,'added_by',li.added_by)) FROM list_items li JOIN lists l ON l.id=li.list_id WHERE li.item_id=i.id)`;
 export function decodeItem(row: Record<string, unknown>): Record<string, unknown> {
@@ -55,9 +55,9 @@ export class LibraryError extends Error {
 }
 const cardColumns = `i.id,i.kind,i.title_summary,i.detail_summary,i.thumbnail_url,i.image_urls,
     COALESCE(NULLIF(i.source_title,''),substr(i.content_text,1,160),i.url) AS source_title,
-    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.favorited_at,EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.read_at IS NULL) AS has_unread_addenda,${tagsSql} AS tags`;
+    i.author,i.canonical_url,i.created_at,i.status,i.error,i.fetch_status,i.fetch_error,i.read_at,i.archived_at,i.favorited_at,EXISTS(SELECT 1 FROM item_addenda a WHERE a.item_id=i.id AND a.read_at IS NULL) AS has_unread_addenda,${tagsSql} AS tags`;
 function toCard(row: Record<string, unknown>) {
-  const { read_at, favorited_at, detail_summary, thumbnail_url, image_urls, ...card } = row;
+  const { read_at, archived_at, favorited_at, detail_summary, thumbnail_url, image_urls, ...card } = row;
   let hook: string | null = null, thumbnail: string | null = null;
   try {
     const summary = JSON.parse(String(detail_summary));
@@ -68,7 +68,7 @@ function toCard(row: Record<string, unknown>) {
     const raw = row.kind === 'web' ? thumbnail_url : row.kind === 'x' ? JSON.parse(String(image_urls))?.[0] : null;
     if (typeof raw === 'string' && (row.kind !== 'web' || raw.length <= 2048)) { const url = new URL(raw); if (url.protocol === 'https:') thumbnail = url.href; }
   } catch { /* Ignore invalid image URLs. */ }
-  return { ...card, hook, thumbnail, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
+  return { ...card, hook, thumbnail, archived: archived_at !== null, read: read_at !== null, favorite: favorited_at !== null, has_unread_addenda: !!row.has_unread_addenda, tags: JSON.parse(String(row.tags)) };
 }
 
 export async function relatedItems(db: D1Database, id: string) {
@@ -93,7 +93,7 @@ export async function resurface(db: D1Database, now = Date.now()) {
   const day = new Date(jst).toISOString().slice(0, 10);
   const pivot = (Math.imul(Math.floor(jst / dayMs), 2654435769) >>> 0).toString(16).padStart(8, '0');
   const row = await db.prepare(`SELECT ${cardColumns} FROM items i WHERE i.id=(
-    SELECT id FROM items WHERE status='done' AND ((read_at IS NULL AND created_at<=?) OR read_at<=?)
+    SELECT id FROM items WHERE status='done' AND archived_at IS NULL AND ((read_at IS NULL AND created_at<=?) OR read_at<=?)
     ORDER BY (read_at IS NOT NULL),(id<?),id LIMIT 1
   )`).bind(now - 14 * dayMs, now - 30 * dayMs, pivot).first();
   return { day, item: row ? toCard(row) : null };
@@ -101,7 +101,7 @@ export async function resurface(db: D1Database, now = Date.now()) {
 libraryRoutes.get('/items/:id/related', async c => c.json(await relatedItems(c.env.DB, c.req.param('id'))));
 libraryRoutes.get('/resurface', async c => c.json(await resurface(c.env.DB)));
 
-export async function listItems(db: D1Database, options: { q?: string; tag?: string; list?: string; status?: string; filter?: string; order?: string; cursor?: string; limit?: number } = {}) {
+export async function listItems(db: D1Database, options: { includeArchived?: boolean; q?: string; tag?: string; list?: string; status?: string; filter?: string; order?: string; cursor?: string; limit?: number } = {}) {
   const { q = '', tag, list, status, filter, order = 'newest', cursor, limit = 20 } = options;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new LibraryError('invalid_limit');
   if (q.length > 300 || q.includes('\0') || q.trim().split(/\s+/u).length > 12) throw new LibraryError('invalid_search');
@@ -111,6 +111,8 @@ export async function listItems(db: D1Database, options: { q?: string; tag?: str
   const direction = oldest ? 'ASC' : 'DESC';
   if (filter !== undefined && filter !== 'unread' && filter !== 'favorites') throw new LibraryError('invalid_filter');
   const values: (string | number)[] = [], where = searchConditions(q, values);
+  if (!options.includeArchived && !q.trim() && tag === undefined && list === undefined && status !== 'failed' && filter !== 'favorites')
+    where.push('i.archived_at IS NULL');
   if (tag !== undefined) { where.push('i.id IN (SELECT it.item_id FROM item_tags it WHERE it.tag_id=(SELECT id FROM tags WHERE name=?))'); values.push(tag); }
   if (list !== undefined) { where.push('i.id IN (SELECT li.item_id FROM list_items li WHERE li.list_id=?)'); values.push(list); }
   if (status === 'failed') where.push(`(i.status='failed' OR i.fetch_status='failed')`);
@@ -159,6 +161,36 @@ libraryRoutes.post('/items/:id/read', async c => {
 libraryRoutes.delete('/items/:id/read', async c => {
   const result = await c.env.DB.prepare('UPDATE items SET read_at=NULL WHERE id=?').bind(c.req.param('id')).run();
   return result.meta.changes ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
+});
+libraryRoutes.put('/items/:id/archive', async c => {
+  const body: unknown = await c.req.json();
+  if (!object(body) || Object.keys(body).some(key => key !== 'archived' && key !== 'restore_unread')
+    || typeof body.archived !== 'boolean' || ('restore_unread' in body && typeof body.restore_unread !== 'boolean')
+    || (body.archived && body.restore_unread === true))
+    return c.json({ error: 'invalid_archive' }, 400);
+  const db = c.env.DB, id = c.req.param('id'), now = Date.now();
+  type State = { archived_at: number | null; read_at: number | null; has_unread_addenda?: number };
+  const returning = `RETURNING archived_at,read_at,EXISTS(
+    SELECT 1 FROM item_addenda a WHERE a.item_id=items.id AND a.read_at IS NULL
+  ) AS has_unread_addenda`;
+  let row: State | null;
+  if (body.archived) {
+    row = (await db.batch<State>([
+      db.prepare('UPDATE item_addenda SET read_at=? WHERE item_id=? AND read_at IS NULL').bind(now, id),
+      db.prepare('UPDATE items SET archived_at=COALESCE(archived_at,?),read_at=COALESCE(read_at,?) WHERE id=? RETURNING archived_at,read_at').bind(now, now, id),
+    ]))[1].results[0];
+  } else if (body.restore_unread) {
+    row = (await db.batch<State>([
+      db.prepare(`UPDATE item_addenda SET read_at=NULL WHERE item_id=? AND read_at=(
+        SELECT archived_at FROM items WHERE id=? AND archived_at IS NOT NULL
+      )`).bind(id, id),
+      db.prepare(`UPDATE items SET archived_at=NULL,read_at=NULL WHERE id=? ${returning}`).bind(id),
+    ]))[1].results[0];
+  } else {
+    row = await db.prepare(`UPDATE items SET archived_at=NULL WHERE id=? ${returning}`).bind(id).first<State>();
+  }
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  return c.json({ ok: true, archived: body.archived, ...row, read: row.read_at !== null, has_unread_addenda: !!row.has_unread_addenda });
 });
 libraryRoutes.put('/items/:id/favorite', async c => {
   const body: unknown = await c.req.json();

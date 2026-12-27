@@ -20,6 +20,7 @@ struct FilteredItemsView: View {
 
     @State private var query = ""
     @State private var rows: [ItemSummary] = []
+    @State private var cardRevision = 0
     @State private var cursor: String?
     @State private var loading = false
     @State private var failure: String?
@@ -63,10 +64,10 @@ struct FilteredItemsView: View {
                 Text("記事を開いてメニューから「再要約」できます。本文未取得のアイテムは再要約できません。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(DateSectionFormatter.groupByDay(rows)) { section in
+            ForEach(DateSectionFormatter.groupByDay(rows.map { session.cardChanges.applying(to: $0, since: cardRevision) })) { section in
                 Section(section.title) {
                     ForEach(section.items) { item in
-                        LibraryRow(session: session, item: item, tagCounts: counts) { updated in
+                        LibraryRow(session: session, item: item, tagCounts: counts, removesRowOnArchive: false) { updated in
                             if let index = rows.firstIndex(where: { $0.id == updated.id }) {
                                 rows[index] = updated
                             }
@@ -127,6 +128,7 @@ struct FilteredItemsView: View {
         generation += 1
         let request = generation
         let requested = criteria
+        let snapshot = session.cardChanges.revision
         loading = true
         failure = nil
         if !more { cursor = nil }
@@ -139,6 +141,7 @@ struct FilteredItemsView: View {
                 page = try await session.filteredItems(tag: tag?.name, listID: list?.id, query: requested.query, cursor: cursor)
             }
             guard request == generation, requested == criteria, !Task.isCancelled else { return }
+            if !more { cardRevision = snapshot }
             let seen = Set(rows.map(\.id))
             rows = more ? rows + page.items.filter { !seen.contains($0.id) } : page.items
             rows.removeAll { session.deletedItemIDs.contains($0.id) }

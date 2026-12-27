@@ -49,7 +49,7 @@ export async function redirectTarget(db: D1Database, id: string) {
 export async function mergeItems(db: D1Database, ids: string[]): Promise<{ kept: string; merged: number } | null> {
   const unique = [...new Set(ids)];
   if (unique.length < 2 || unique.length > MAX_MERGE_COMPONENT) return null;
-  const rows = (await db.prepare(`SELECT id,status,created_at,canonical_url,favorited_at,read_at,tags_manual,
+  const rows = (await db.prepare(`SELECT id,status,created_at,canonical_url,favorited_at,read_at,archived_at,tags_manual,
     ai_claim_id,fetch_status,error,lists_manual FROM items WHERE id IN (SELECT value FROM json_each(?))`)
     .bind(JSON.stringify(unique)).all<MergeItemRow>()).results;
   if (rows.length < 2 || rows.some(mergeBlocked)) return null;

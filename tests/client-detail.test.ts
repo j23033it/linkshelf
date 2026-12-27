@@ -35,11 +35,11 @@ describe('detail processing errors', () => {
   });
 });
 describe('detail response merging', () => {
-  const local = { id: 'a', read_at: 10, favorited_at: 2_000, title_summary: 'before' };
+  const local = { id: 'a', read_at: 10, archived_at: 123, favorited_at: 2_000, title_summary: 'before' };
   const late = { id: 'a', read_at: null, favorited_at: null, title_summary: 'after' };
   it('keeps local read/favorite timestamps when a GET started before the change lands late', () => {
     const merged = mergeItemResponse(late, local, 0, 1);
-    expect(merged).toEqual({ ...late, read_at: 10, favorited_at: 2_000 });
+    expect(merged).toEqual({ ...late, read_at: 10, archived_at: 123, favorited_at: 2_000 });
     expect(merged.title_summary).toBe('after');
   });
   it('uses the response when no change happened or it belongs to another item', () => {
@@ -112,7 +112,7 @@ describe('detail quote translations', () => {
       tags: [], lists: [], addenda: [], quoted_content: [quote], linked_content: [], created_at: 1, detail_summary,
       error: null, fetch_error: null, title_summary: null, source_title: null, author: null, content_text: null,
       thread_partial: false, published_at: null, tags_manual: false, lists_manual: false,
-      read_at: null, favorited_at: null, addenda_watermark: null };
+      read_at: null, favorited_at: null, archived_at: null, addenda_watermark: null };
     vi.stubGlobal('navigator', { userAgent: 'test' });
     const noop = () => {};
     return nodes(Detail({ id: 'x', back: noop, navigate: noop, changed: noop, removed: noop, revision: 0, lists: [], patched: noop }))

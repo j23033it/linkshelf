@@ -163,6 +163,24 @@ public struct LinkshelfAPIClient: Sendable {
         _ = try await send(path: "/api/items/\(encodePathSegment(itemID))/read", method: "DELETE", token: token)
     }
 
+    public func setArchived(token: String, itemID: String, archived: Bool,
+                            restoreUnread: Bool = false) async throws -> ArchiveUpdateResponse {
+        struct Payload: Encodable {
+            let archived: Bool
+            let restore_unread: Bool?
+        }
+        let body = try JSONEncoder().encode(Payload(
+            archived: archived, restore_unread: !archived && restoreUnread ? true : nil
+        ))
+        let data = try await send(
+            path: "/api/items/\(encodePathSegment(itemID))/archive",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+        return try decode(ArchiveUpdateResponse.self, from: data)
+    }
+
     public func setFavorite(token: String, itemID: String, favorite: Bool) async throws -> FavoriteUpdateResponse {
         struct Payload: Encodable { let favorite: Bool }
         let body = try JSONEncoder().encode(Payload(favorite: favorite))

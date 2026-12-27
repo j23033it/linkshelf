@@ -3,7 +3,7 @@ import { api, ApiError, date, domain, errorMessage, safeUrl, useAction, type Car
 import { ErrorMessage, Icon, Modal } from './ui';
 import { strings as s } from './strings';
 import type { Navigate } from './router';
-import { ItemCard, overlayItems, withoutRemoved, type ItemOverlay, type ItemPatch } from './browse';
+import { ItemCard, overlayItems, withoutRemoved, type ArchiveAction, type ItemOverlay, type ItemPatch } from './browse';
 import { autoReadOnce, changeClock, type AutoRead } from './reads';
 import { Images } from './images';
 import type { Navigation } from './reading';
@@ -14,11 +14,11 @@ export function itemErrorMessage(code: string | null | undefined, phase: 'fetch'
   return Object.hasOwn(messages, code) ? messages[code] : phase === 'fetch' ? s.fetchErrorFallback : s.aiErrorFallback;
 }
 
-type ReadTimestamps = { id: string; read_at: number | null; favorited_at: number | null };
+type ReadTimestamps = { archived_at?: number | null; id: string; read_at: number | null; favorited_at: number | null };
 // A GET that started before a local read/favorite change must not bring back the
 // old timestamps; the other fields in its response are still fresh.
 export function mergeItemResponse<T extends ReadTimestamps>(response: T, local: ReadTimestamps | null, startedAt: number, changedAt: number): T {
-  return changedAt === startedAt || local?.id !== response.id ? response : { ...response, read_at: local.read_at, favorited_at: local.favorited_at };
+  return changedAt === startedAt || local?.id !== response.id ? response : { ...response, ...(local.archived_at !== undefined && { archived_at: local.archived_at }), read_at: local.read_at, favorited_at: local.favorited_at };
 }
 
 export function mergedIntoId(error: unknown) {
@@ -39,7 +39,7 @@ function Classification({ item, close, changed, lists }: { item: Item; lists: Li
   </fieldset><ErrorMessage error={action.error} /></form></Modal>;
 }
 
-export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, paused = false, navigation, id, back, navigate, changed, removed, revision, lists, patched }: { from?: string | null; overlay?: ItemOverlay; deleted?: Set<string>; tags?: Tag[]; paused?: boolean; navigation?: Navigation | null; id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
+export function Detail({ archive, actionBusy, update, from, overlay = new Map(), deleted = new Set(), tags, paused = false, navigation, id, back, navigate, changed, removed, revision, lists, patched }: { archive?: ArchiveAction; actionBusy?: boolean; update?: (Partial<ReadTimestamps> & { id: string }) | null; from?: string | null; overlay?: ItemOverlay; deleted?: Set<string>; tags?: Tag[]; paused?: boolean; navigation?: Navigation | null; id: string; back: () => void; navigate: Navigate; changed: () => void; removed: (ids: string[]) => void; revision: number; lists: List[]; patched: (patch: ItemPatch) => void }) {
   const [item, setItem] = useState<Item | null>(null), [editing, setEditing] = useState(false), [notice, setNotice] = useState('');
   const [related, setRelated] = useState<CardItem[]>([]);
   useEffect(() => {
@@ -56,11 +56,26 @@ export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, p
   const autoRead = useRef<AutoRead | null>(null), latest = useRef<Item | null>(null), mutations = useRef(changeClock()).current;
   autoRead.current ??= autoReadOnce((itemId, watermark) => api('/api/items/' + itemId + '/read', 'POST', { watermark }));
   latest.current = item;
+  const previousUpdate = useRef(update);
+  const pendingUpdate = useRef<typeof update>(null);
+  useLayoutEffect(() => {
+    if (previousUpdate.current === update) return;
+    previousUpdate.current = update;
+    if (update?.id !== id) return;
+    if (!latest.current) {
+      pendingUpdate.current = { ...pendingUpdate.current, ...update };
+      return;
+    }
+    mutations.commit();
+    latest.current = { ...latest.current, ...update };
+    setItem(latest.current);
+  }, [update]);
   useEffect(() => {
     let cancelled = false; setLoading(true); setLoadError('');
     const startedAt = mutations.value;
     void api<Item>('/api/items/' + id).then(result => { if (cancelled) return;
-      const merged = mergeItemResponse(result, latest.current, startedAt, mutations.value);
+      const merged = { ...mergeItemResponse(result, latest.current, startedAt, mutations.value), ...pendingUpdate.current };
+      pendingUpdate.current = null;
       if (openedAddenda.current?.id !== merged.id) openedAddenda.current = { id: merged.id, ids: new Set(merged.addenda.filter(a => a.unread).map(a => a.id)) };
       latest.current = merged; setItem(merged); setLoading(false);
       patched({ id: merged.id, values: { read: merged.read_at !== null, favorite: merged.favorited_at !== null } });
@@ -88,18 +103,18 @@ export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, p
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, []);
   useLayoutEffect(() => {
-    if (!navigation) return;
     function keydown(event: KeyboardEvent) {
       const target = event.target;
       if (event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         menu.current?.open || document.querySelector('dialog[open]') ||
         (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')))) return;
       const key = event.key.toLowerCase();
+      if (key === 'e') toggleArchive();
       if (key === 'j' || key === 'k') navigation?.move(key === 'j' ? 1 : -1);
     }
     document.addEventListener('keydown', keydown);
     return () => document.removeEventListener('keydown', keydown);
-  }, [navigation]);
+  });
   const closeMenu = () => menu.current?.removeAttribute('open');
   // Use the x.com universal link (F-33). iPhone hardware in standalone PWA
   // mode is unverified; confirm app opening before publication.
@@ -108,6 +123,15 @@ export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, p
   const link = item ? safeUrl(xApp ? item.canonical_url : item.url) ?? safeUrl(item.canonical_url) : undefined;
   const fetchNote = itemErrorMessage(item?.fetch_error, 'fetch');
   const aiNote = itemErrorMessage(item?.error, 'ai');
+  const archived = item?.archived_at != null;
+  function toggleArchive() {
+    if (!item || action.busy || actionBusy) return;
+    archive?.(id, !archived, item.read_at === null, () => {
+      if (archived || !pane.current || (from && from !== '/' && !from.startsWith('/?filter=unread'))) return;
+      if (window.matchMedia('(min-width: 1024px)').matches && navigation?.hasNext) navigation.move(1);
+      else back();
+    });
+  }
   const favorite = item?.favorited_at != null;
   const toggleFavorite = () => { if (item) void action.run(async () => {
     mutations.begin();
@@ -121,6 +145,7 @@ export function Detail({ from, overlay = new Map(), deleted = new Set(), tags, p
       <div class="detail-toolbar"><button class="icon-button detail-back" aria-label={s.back} onClick={back}><Icon name="back" /></button>
         {item && <div class="detail-actions">
           <button class={`icon-button favorite-button ${favorite ? 'active' : ''}`} aria-label={favorite ? s.removeFavorite : s.addFavorite} aria-pressed={favorite} disabled={action.busy} onClick={toggleFavorite}><Icon name="star" /></button>
+          <button class="icon-button archive-button" aria-label={archived ? s.unarchive : s.archive} title={archived ? s.unarchive : s.archive} aria-pressed={archived} aria-disabled={action.busy || actionBusy} onClick={toggleArchive}><Icon name={archived ? 'unarchive' : 'archive'} /></button>
           <details class="item-menu" ref={menu}><summary aria-label={s.more}><Icon name="more" /></summary><div class="menu">
             <button disabled={action.busy || item.status === 'processing' || item.status === 'pending' || item.fetch_status !== 'done'} onClick={() => { closeMenu(); if (confirm(s.confirmResummarize)) void action.run(async () => { await api('/api/items/' + id + '/resummarize', 'POST'); setNotice(s.resummarizeAccepted); changed(); }); }}>{s.resummarize}</button>
             <button disabled={action.busy} onClick={() => { closeMenu(); setEditing(true); }}>{s.editClassification}</button>

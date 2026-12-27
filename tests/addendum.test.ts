@@ -24,10 +24,12 @@ async function setup(targetStatus = 'done') {
 const response = (data: unknown) => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } });
 it.each([true,false])('absorbs a quote with new_info=%s and respects unread state', async newInfo => {
   const envs = await setup();
+  await env.DB.prepare("UPDATE items SET archived_at=321 WHERE id='t'").run();
   const counting = countingDb(env.DB); envs.DB = counting.db;
   const fetcher = vi.fn<Fetcher>().mockResolvedValue(response({new_info:newInfo,addendum:newInfo?'新しい事実です。':''}));
   expect(await processItem(envs,'n',fetcher)).toBe('done');
   expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(await env.DB.prepare("SELECT archived_at FROM items WHERE id='t'").first('archived_at')).toBe(newInfo ? null : 321);
   expect(await env.DB.prepare("SELECT read_at FROM items WHERE id='t'").first('read_at')).toBe(newInfo?null:123);
   expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM item_addenda WHERE item_id='t'").first('n')).toBe(Number(newInfo));
   expect(await env.DB.prepare("SELECT target_id FROM item_redirects WHERE id='n'").first('target_id')).toBe('t');
@@ -242,7 +244,7 @@ it('inherits a judged loser and its attempt count when merging into an older pen
   await env.DB.prepare(`INSERT INTO items(id,url,canonical_url,kind,source,created_at,status,fetch_status,content_text,dedupe_key) VALUES('b','https://example.com/b','https://example.com/b','web','web',0,'pending','done','同じ内容','web:example.com/b')`).run();
   const count = countingDb(env.DB);
   expect(await mergeItems(count.db,['b','n'])).toMatchObject({kept:'b'});
-  expect(count.state.queries).toBe(2); expect(count.state.maxBinds).toBe(17);
+  expect(count.state.queries).toBe(2); expect(count.state.maxBinds).toBe(19);
   expect(await env.DB.prepare("SELECT quote_judged,quote_pending,quote_target_id,retry_count FROM items WHERE id='b'").first()).toEqual({quote_judged:1,quote_pending:1,quote_target_id:'t',retry_count:2});
   const fetcher = vi.fn<Fetcher>().mockResolvedValue(response({bad:true}));
   expect(await processItem(envs,'b',fetcher)).toBe('failed');

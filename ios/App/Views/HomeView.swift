@@ -24,15 +24,20 @@ struct HomeView: View {
     private var displayedItems: [ItemSummary] {
         if session.isDemoMode {
             return session.items.filter { item in
-                guard filter.matches(item) else { return false }
                 let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if query.isEmpty { return true }
+                if query.isEmpty { return filter.matches(item) }
                 return item.displayTitle.localizedCaseInsensitiveContains(query)
                     || (item.hook?.localizedCaseInsensitiveContains(query) ?? false)
                     || item.tags.contains(where: { $0.name.localizedCaseInsensitiveContains(query) })
             }
         }
         return session.items
+    }
+
+    private var removesRowOnArchive: Bool {
+        session.isDemoMode
+            ? filter != .favorites && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            : session.hidesArchived
     }
 
     private var sections: [DateSection] {
@@ -113,7 +118,8 @@ struct HomeView: View {
                     ForEach(sections) { section in
                         Section(section.title) {
                             ForEach(section.items) { item in
-                                LibraryRow(session: session, item: item, tagCounts: tagCounts)
+                                LibraryRow(session: session, item: item, tagCounts: tagCounts,
+                                           removesRowOnArchive: removesRowOnArchive)
                                     .onAppear {
                                         Task { await session.loadMoreIfNeeded(currentItemID: item.id) }
                                     }
@@ -160,7 +166,7 @@ struct HomeView: View {
                     .id("\(prefillSaveURL)|\(autoSavePrefilled)")
             }
             .navigationDestination(item: $destinationID) { id in
-                ItemDetailView(session: session, itemID: id)
+                ItemDetailView(session: session, itemID: id, dismissOnArchive: removesRowOnArchive)
             }
             .onChange(of: session.pendingSharedInput, initial: true) { _, input in
                 guard let input, !input.isEmpty else { return }
@@ -336,6 +342,16 @@ struct ItemRowCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+
+                    if item.archived {
+                        Text("アーカイブ済み")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                            .fixedSize()
+                    }
 
                     if item.favorite {
                         Image(systemName: "star.fill")
@@ -540,21 +556,30 @@ struct LibraryRow: View {
     let session: SessionStore
     let item: ItemSummary
     let tagCounts: [String: Int]
+    let removesRowOnArchive: Bool
     var update: (ItemSummary) -> Void = { _ in }
     @State private var busy = false
     @State private var confirmDelete = false
-    @State private var deleteError: String?
+    @State private var operationError: String?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        NavigationLink {
-            ItemDetailView(session: session, itemID: item.id)
-        } label: {
-            ItemRowCard(item: item, paused: session.usageStatus?.aiPaused == true, visibleTags: DateSectionFormatter.visibleTags(for: item.tags, counts: tagCounts))
+        SwipeableRow(favorite: item.favorite, archived: item.archived,
+                     removesRowOnArchive: removesRowOnArchive, disabled: busy,
+                     haptics: session.preferences.hapticsEnabled,
+                     onFavorite: { change(favorite: true) }, onArchive: toggleArchive) {
+            NavigationLink {
+                ItemDetailView(session: session, itemID: item.id, dismissOnArchive: removesRowOnArchive, sourceCard: item)
+            } label: {
+                ItemRowCard(item: item, paused: session.usageStatus?.aiPaused == true,
+                            visibleTags: DateSectionFormatter.visibleTags(for: item.tags, counts: tagCounts))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("item-\(item.id)")
         }
-        .accessibilityIdentifier("item-\(item.id)")
-        .swipeActions(edge: .leading) { readButton.tint(.blue) }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) { favoriteButton.tint(.orange) }
+        .listRowInsets(EdgeInsets())
         .contextMenu {
             Button("URL をコピー", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = item.canonicalURL
@@ -564,6 +589,10 @@ struct LibraryRow: View {
                 Button("元ページを開く", systemImage: "arrow.up.right.square") { openURL(url) }
             }
             favoriteButton
+            Button(item.archived ? "ホームに戻す" : "アーカイブ",
+                   systemImage: item.archived ? "tray.and.arrow.up" : "archivebox") {
+                Task { await toggleArchive() }
+            }.disabled(busy)
             readButton
             Divider()
             Button("削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
@@ -572,11 +601,25 @@ struct LibraryRow: View {
         .confirmationDialog("このアイテムを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("削除", role: .destructive) { deleteItem() }
         } message: { Text("すべてのリストとタグからも消え、元に戻せません。") }
-        .alert("削除できませんでした", isPresented: Binding(
-            get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
+        .alert("操作できませんでした", isPresented: Binding(
+            get: { operationError != nil }, set: { if !$0 { operationError = nil } }
         )) {
             Button("閉じる", role: .cancel) {}
-        } message: { Text(deleteError ?? "") }
+        } message: { Text(operationError ?? "") }
+    }
+
+    private func toggleArchive() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let revision = session.cardChanges.revision
+        do {
+            try await session.setArchived(!item.archived, id: item.id, source: item, wasUnread: !item.read)
+            update(session.cardChanges.applying(to: item, since: revision))
+        } catch {
+            HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
+            operationError = (error as? LinkshelfAPIError)?.localizedMessage ?? "時間をおいて再度お試しください。"
+        }
     }
 
     private func deleteItem() {
@@ -589,7 +632,7 @@ struct LibraryRow: View {
                 HapticEngine.shared.success(enabled: session.preferences.hapticsEnabled)
             } catch {
                 HapticEngine.shared.error(enabled: session.preferences.hapticsEnabled)
-                deleteError = (error as? LinkshelfAPIError)?.localizedMessage ?? "時間をおいて再度お試しください。"
+                operationError = (error as? LinkshelfAPIError)?.localizedMessage ?? "時間をおいて再度お試しください。"
             }
         }
     }

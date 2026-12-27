@@ -327,3 +327,14 @@ progress::-moz-progress-bar { background: var(--accent); }
 .image-view button, .image-view span { position: absolute; color: inherit; background: #222c; border-radius: 24px; }
 .image-view button { display: grid; place-items: center; padding: 0; line-height: 1; top: calc(10px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); width: 44px; height: 44px; font-size: 24px; }
 .image-view span { bottom: calc(14px + env(safe-area-inset-bottom)); padding: 5px 12px; }
+
+.item-card-wrap { position: relative; }
+.card-actions { display: none; }
+@media (hover: hover) {
+  .card-actions { display: flex; position: absolute; top: 50%; right: 10px; transform: translateY(-50%); opacity: 0; pointer-events: none; background: var(--card); border-radius: 12px; box-shadow: 0 2px 10px #0002; }
+  .item-card-wrap:hover .card-actions, .item-card-wrap:focus-within .card-actions { opacity: 1; pointer-events: auto; }
+}
+.toast { position: fixed; z-index: 100; left: 50%; transform: translateX(-50%); bottom: calc(88px + env(safe-area-inset-bottom)); background: var(--fg); color: var(--card); border-radius: 12px; padding: 12px 18px; width: max-content; max-width: 94vw; box-shadow: 0 4px 18px #0003; }
+.toast.above-undo { bottom: calc(152px + env(safe-area-inset-bottom)); }
+.card-actions button[aria-disabled="true"] { opacity: .55; cursor: progress; }
+.toast button { color: inherit; background: transparent; border: none; text-decoration: underline; font-weight: bold; margin-left: 12px; }

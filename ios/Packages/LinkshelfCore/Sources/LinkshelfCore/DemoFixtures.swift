@@ -160,7 +160,8 @@ public enum DemoFixtures {
                 summary: body, hook: hook
             ) : nil,
             status: item.status, error: nil, createdAtMs: item.createdAtMs, publishedAtMs: item.createdAtMs - 600_000,
-            fetchStatus: item.fetchStatus, fetchError: nil, readAtMs: item.read ? item.createdAtMs : nil,
+            fetchStatus: item.fetchStatus, fetchError: nil,
+            archivedAtMs: item.archived ? item.createdAtMs : nil, readAtMs: item.read ? item.createdAtMs : nil,
             favoritedAtMs: item.favorite ? item.createdAtMs : nil, tags: item.tags,
             lists: [ItemListRef(id: list.id, name: list.name, icon: list.icon, addedBy: "ai")],
             addenda: first ? [ItemAddendum(

@@ -6,6 +6,40 @@ final class LinkshelfUITests: XCTestCase {
     }
 
     @MainActor
+    func testSwipeArchiveUndoAndOpen() throws {
+        let app = launchDemo()
+        let row = app.descendants(matching: .any)["item-demo-1"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        if !row.isHittable { app.swipeUp() }
+        row.swipeLeft()
+        let undo = app.buttons["元に戻す"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        XCTAssertFalse(row.exists)
+        undo.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["要点"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testRightSwipeFavoritesWithoutLeavingList() throws {
+        let app = launchDemo()
+        let lists = app.tabBars.buttons["リスト"]
+        XCTAssertTrue(lists.waitForExistence(timeout: 10))
+        lists.tap()
+        let list = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Cloudflare")).firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        list.tap()
+        let row = app.descendants(matching: .any)["item-demo-2"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(row.isHittable)
+        row.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["お気に入りを解除"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCaptureLoginScreen() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-reset-auth"]

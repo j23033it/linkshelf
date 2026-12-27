@@ -32,11 +32,11 @@ it('keeps all builders within the bind limit at their maximum inputs', async () 
   const renames = tags.slice(0,30).map((tag, i) => ({ tag_id: tag.id, name: `renamed${i}` }));
   assertBindLimit(planTagApply({ merges: [], renames }, tags, []).statements);
   const rows: MergeItemRow[] = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, status: 'pending', created_at: i,
-    canonical_url: `https://example.com/${i}`, favorited_at: null, read_at: null, tags_manual: 0, lists_manual: 0,
+    canonical_url: `https://example.com/${i}`, favorited_at: null, archived_at: null, read_at: null, tags_manual: 0, lists_manual: 0,
     ai_claim_id: null, fetch_status: 'done', error: null }));
   const mergePlan = buildMergeStatements(rows.map(row => row.id), rows, rows[0], 'key', 0);
   assertBindLimit(mergePlan);
-  expect(Math.max(...mergePlan.map(s => s.binds.length))).toBe(17);
+  expect(Math.max(...mergePlan.map(s => s.binds.length))).toBe(19);
   const counting = countingDb(env.DB);
   await resolveTagNames(counting.db, tags.map(t => t.name));
   expect(counting.state.maxBinds).toBeLessThanOrEqual(100);
