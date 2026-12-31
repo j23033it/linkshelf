@@ -213,7 +213,7 @@ Cloudflare Access は使わない（ログインの頻度が高く使い勝手�
 | F-53 | 設定画面で、登録済みのパスキーの一覧と削除、全セッションのログアウトができる |
 | F-54 | 未ログインで使える入口は、ログイン画面・保存用 API（`/api/ingest`）・MCP（`/mcp`）・iOS アプリ用認可コード交換（`/api/auth/mobile/exchange`）だけ。保存用 API と MCP はアプリの API トークン（`Authorization: Bearer`、期限なし、F-45）で認証する |
 | F-55 | ログイン失敗が続いた場合はしばらく受け付けない（総当たり対策）。API トークンもハッシュで保存する |
-| F-56 | **iOS ネイティブアプリからのログイン**：無料 Apple ID でも動作するよう、`ASWebAuthenticationSession` で `/auth/mobile` を開き、既存のパスキーで本人確認したあと PKCE（S256）＋ 60 秒有効の使い捨て認可コード（`POST /api/auth/mobile/code` → `linkshelf://auth/callback` → `POST /api/auth/mobile/exchange`）で `sessions` テーブルの Bearer セッション（400 日・スライディング延長、ハッシュのみ保存）を発行し、端末の Keychain に保存する。Bearer セッション認証時は Cookie を参照せず（ネイティブからの `Origin` 未付与を許可、クロスオリジンの `Origin` は 403）、`api_tokens` とは厳密に分離する。Web からの全セッションログアウトで iOS セッションと未使用の認可コードも同時に失効する |
+| F-56 | **iOS ネイティブアプリからのログイン**：Associated Domains に依存せず動作するよう、`ASWebAuthenticationSession` で `/auth/mobile` を開き、既存のパスキーで本人確認したあと PKCE（S256）＋ 60 秒有効の使い捨て認可コード（`POST /api/auth/mobile/code` → `linkshelf://auth/callback` → `POST /api/auth/mobile/exchange`）で `sessions` テーブルの Bearer セッション（400 日・スライディング延長、ハッシュのみ保存）を発行し、端末の Keychain に保存する。Bearer セッション認証時は Cookie を参照せず（ネイティブからの `Origin` 未付与を許可、クロスオリジンの `Origin` は 403）、`api_tokens` とは厳密に分離する。Web からの全セッションログアウトで iOS セッションと未使用の認可コードも同時に失効する |
 
 ### 4.8 MCP（AI エージェントからの操作）
 

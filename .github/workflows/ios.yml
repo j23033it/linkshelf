@@ -12,8 +12,8 @@ on:
       - ".github/workflows/ios.yml"
   workflow_dispatch:
     inputs:
-      publish_release:
-        description: "Publish unsigned IPA and SideStore source.json to the ios-latest release"
+      upload_testflight:
+        description: "Archive and upload signed build to TestFlight (Internal Testing)"
         type: boolean
         default: true
 
@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-and-screenshots:
@@ -32,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -122,16 +124,34 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  build-ipa:
-    name: Build Unsigned IPA & SideStore Source
+  deploy-testflight:
+    name: Upload to TestFlight (Internal Testing)
     needs: test-and-screenshots
+    if: |
+      github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight))
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
     steps:
+      - name: Check required GitHub Secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+        run: |
+          for key in APPLE_TEAM_ID APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID APP_STORE_CONNECT_API_KEY_BASE64; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Missing required GitHub Secret: $key"
+              exit 1
+            fi
+          done
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -140,40 +160,24 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
-      - name: Read version metadata
-        id: meta
-        run: |
-          BASE_VERSION=$(tr -d '\r\n' < ios/version.txt)
-          MAJOR_MINOR=$(echo "$BASE_VERSION" | awk -F. '{print $1 "." ($2 == "" ? "0" : $2)}')
-          BUILD="${{ github.run_number }}"
-          VERSION="${MAJOR_MINOR}.${BUILD}"
-          IPA_NAME="Linkshelf-b${BUILD}.ipa"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
-          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Archive unsigned iOS app
+      - name: Archive and verify App Group entitlements
         working-directory: ios
         run: |
+          set -euo pipefail
+          VERSION=$(tr -d '\r\n' < version.txt)
           xcodebuild archive \
             -project Linkshelf.xcodeproj \
             -scheme Linkshelf \
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath build/Linkshelf.xcarchive \
-            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build }}" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package unsigned IPA
-        id: package
-        working-directory: ios
-        run: |
-          mkdir -p build/ipa/Payload
-          cp -R build/Linkshelf.xcarchive/Products/Applications/Linkshelf.app build/ipa/Payload/
-          APP_DIR="build/ipa/Payload/Linkshelf.app"
+          APP_DIR="build/Linkshelf.xcarchive/Products/Applications/Linkshelf.app"
           EXT_DIR="${APP_DIR}/PlugIns/LinkshelfShareExtension.appex"
           if [ ! -d "$EXT_DIR" ]; then
             echo "LinkshelfShareExtension.appex missing from archive" >&2
@@ -182,61 +186,67 @@ jobs:
           # Re-embed entitlements with ad-hoc signing because CODE_SIGNING_ALLOWED=NO skips codesign.
           codesign --force --sign - --entitlements ShareExtension/LinkshelfShareExtension.entitlements "$EXT_DIR"
           codesign --force --sign - --entitlements App/Linkshelf.entitlements "$APP_DIR"
-          codesign -d --entitlements :- "$EXT_DIR"
-          codesign -d --entitlements :- "$APP_DIR"
-          (cd build/ipa && zip -qry "../${{ steps.meta.outputs.ipa_name }}" Payload)
-          IPA_SIZE=$(stat -f%z "build/${{ steps.meta.outputs.ipa_name }}")
-          echo "ipa_size=$IPA_SIZE" >> "$GITHUB_OUTPUT"
-          ls -lh "build/${{ steps.meta.outputs.ipa_name }}"
+          python3 scripts/verify_ios_bundle.py "$APP_DIR"
 
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Linkshelf-ipa-b${{ steps.meta.outputs.build }}
-          path: ios/build/${{ steps.meta.outputs.ipa_name }}
-          retention-days: 14
-
-      - name: Publish to GitHub Release (ios-latest) & update SideStore source.json
-        if: |
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+      - name: Generate export options
+        working-directory: ios
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib
+          for destination in ("export", "upload"):
+              options = {
+                  "method": "app-store-connect",
+                  "destination": destination,
+                  "signingStyle": "automatic",
+                  "teamID": os.environ["APPLE_TEAM_ID"],
+                  "testFlightInternalTestingOnly": True,
+                  "manageAppVersionAndBuildNumber": False,
+                  "uploadSymbols": True,
+              }
+              with open(f"build/ExportOptions-{destination}.plist", "wb") as f:
+                  plistlib.dump(options, f)
+          PY
+
+      - name: Sign with Cloud Signing and upload to TestFlight
+        working-directory: ios
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
         run: |
           set -euo pipefail
-          TAG="ios-latest"
-          IPA_PATH="ios/build/${{ steps.meta.outputs.ipa_name }}"
-          PREV_SOURCE="ios/build/prev-source.json"
-          OUT_SOURCE="ios/build/source.json"
-          COMMIT_MSG=$(git log -1 --pretty=%s)
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release download "$TAG" --pattern "source.json" --output "$PREV_SOURCE" || true
-          else
-            gh release create "$TAG" \
-              --title "linkshelf iOS (SideStore Latest)" \
-              --notes "SideStore カスタムソース用の最新ビルド配布リリースです。署名なし IPA のみを含み、署名は端末側の SideStore で行います。" \
-              --prerelease
+          umask 077
+          if ! printf '%s' "$APP_STORE_CONNECT_API_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/AuthKey.p8"; then
+            echo "::error::Invalid Base64 in APP_STORE_CONNECT_API_KEY_BASE64"
+            exit 1
+          fi
+          unset APP_STORE_CONNECT_API_KEY_BASE64
+          if ! grep -qF -- '-----BEGIN PRIVATE KEY-----' "$RUNNER_TEMP/AuthKey.p8"; then
+            echo "::error::Decoded APP_STORE_CONNECT_API_KEY_BASE64 lacks the .p8 private key header"
+            exit 1
           fi
 
-          python3 ios/scripts/generate_source_json.py \
-            --repo "${{ github.repository }}" \
-            --version "${{ steps.meta.outputs.version }}" \
-            --build-version "${{ steps.meta.outputs.build }}" \
-            --ipa-filename "${{ steps.meta.outputs.ipa_name }}" \
-            --ipa-size "${{ steps.package.outputs.ipa_size }}" \
-            --release-tag "$TAG" \
-            --description "Build #${{ steps.meta.outputs.build }}: ${COMMIT_MSG}" \
-            --previous "$PREV_SOURCE" \
-            --output "$OUT_SOURCE"
+          export_archive() {
+            xcodebuild -exportArchive \
+              -archivePath build/Linkshelf.xcarchive \
+              -exportPath "$RUNNER_TEMP/linkshelf/$1" \
+              -exportOptionsPlist "build/ExportOptions-$1.plist" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+              -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID" \
+              -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_ISSUER_ID"
+          }
 
-          gh release upload "$TAG" "$IPA_PATH" "$OUT_SOURCE" --clobber
+          mkdir -p "$RUNNER_TEMP/linkshelf/unpacked"
+          export_archive export
+          ditto -x -k "$RUNNER_TEMP/linkshelf/export/Linkshelf.ipa" "$RUNNER_TEMP/linkshelf/unpacked"
+          python3 scripts/verify_ios_bundle.py "$RUNNER_TEMP/linkshelf/unpacked/Payload/Linkshelf.app"
+          export_archive upload
 
-          # Keep only the 5 most recent IPA assets on ios-latest to stay tidy.
-          OLD_ASSETS=$(gh release view "$TAG" --json assets --jq '
-            [.assets[] | select(.name | startswith("Linkshelf-b") and endswith(".ipa"))]
-            | sort_by(.createdAt) | reverse | .[5:] | .[].name
-          ')
-          for asset in $OLD_ASSETS; do
-            gh release delete-asset "$TAG" "$asset" --yes || true
-          done
+      - name: Remove temporary signing files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" ios/build/ExportOptions-{export,upload}.plist
+          rm -rf "${RUNNER_TEMP:?}/linkshelf"

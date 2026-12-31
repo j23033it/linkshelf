@@ -13,7 +13,6 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    TARGETED_DEVICE_FAMILY: "1"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -30,11 +29,15 @@ targets:
         excludes:
           - Info.plist
           - Linkshelf.entitlements
+          - Resources/PrivacyInfo.xcprivacy
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: LinkshelfCore
       - target: LinkshelfShareExtension
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Linkshelf.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: xyz.0030514.linkshelf
@@ -49,11 +52,15 @@ targets:
         excludes:
           - Info.plist
           - LinkshelfShareExtension.entitlements
+          - PrivacyInfo.xcprivacy
+      - path: ShareExtension/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: App/Services/HapticEngine.swift
     dependencies:
       - package: LinkshelfCore
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: ShareExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: ShareExtension/LinkshelfShareExtension.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: xyz.0030514.linkshelf.share

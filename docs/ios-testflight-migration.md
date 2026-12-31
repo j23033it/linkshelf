@@ -119,7 +119,7 @@ GitHub の `j23033it/linkshelf` リポジトリで **Settings → Secrets and va
 コピー後、そのまま GitHub の `APP_STORE_CONNECT_API_KEY_BASE64` の値欄へ貼り付けて保存してください。
 
 > **Public リポジトリでのセキュリティ注意**
-> - Secret を使用する TestFlight アップロードジョブは `push`（`main` ブランチ）および `workflow_dispatch` のみで実行し、Pull Request イベント（フォークからの PR を含む）では絶対に実行しません。
+> - Secret を使用する TestFlight アップロードジョブは `main` ブランチに対する `push` および `workflow_dispatch` のみで実行し、Pull Request イベント（フォークからの PR を含む）や `main` 以外のブランチでは絶対に実行しません。
 > - 秘密鍵（`.p8`）はワークフロー内で一時ディレクトリへ書き出し、`if: always()` ステップで終了時に必ず削除します。
 
 ---
@@ -136,60 +136,23 @@ GitHub の `j23033it/linkshelf` リポジトリで **Settings → Secrets and va
 - **Share Extension の自動連携**：`ios/ShareExtension/ShareExtensionView.swift` はすでに App Group 共有セッション（`SharedSessionStore.load()`）を最優先で読み込む実装になっている。
 - **本体・Extension のバージョン一致**：`ios/project.yml` の `base` 設定で `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` を共有しているため、`xcodebuild archive` の引数指定で両ターゲットのバージョンが揃う。
 
-### 3-2. `.github/workflows/ios.yml` の変更方針
-1. 既存の `test-and-screenshots` ジョブ（Unit Tests ＋ シミュレータースクショ撮影）はそのまま維持する。
-2. 既存の `build-ipa`（署名なし IPA ＆ `ios-latest` Release ＆ `source.json` 生成）を **`deploy-testflight`** ジョブへ置き換える。
-   - **実行条件**：`push`（`main`）または `workflow_dispatch`（PR では実行しない）。
-   - **バージョン採番**：`MARKETING_VERSION` は `ios/version.txt`（例：`0.1.0`）、`CURRENT_PROJECT_VERSION` は `${{ github.run_number }}`（単調増加する整数）。
-   - **アーカイブ**：`xcodebuild archive` を `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` で作成し、必要に応じて entitlements を維持（Cloud Signing で `exportArchive` 時に自動署名される挙動を初回ビルドのログで検証する）。
-   - **ExportOptions.plist の生成**（ワークフロー内で動的に生成）：
-     ```xml
-     <?xml version="1.0" encoding="UTF-8"?>
-     <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-     <plist version="1.0">
-     <dict>
-       <key>method</key>
-       <string>app-store-connect</string>
-       <key>destination</key>
-       <string>upload</string>
-       <key>signingStyle</key>
-       <string>automatic</string>
-       <key>teamID</key>
-       <string>YOUR_APPLE_TEAM_ID</string>
-       <key>testFlightInternalTestingOnly</key>
-       <true/>
-       <key>manageAppVersionAndBuildNumber</key>
-       <false/>
-       <key>uploadSymbols</key>
-       <true/>
-     </dict>
-     </plist>
-     ```
-   - **Cloud Signing ＋ TestFlight アップロード**：
-     ```bash
-     xcodebuild -exportArchive \
-       -archivePath build/Linkshelf.xcarchive \
-       -exportPath build/export \
-       -exportOptionsPlist build/ExportOptions.plist \
-       -allowProvisioningUpdates \
-       -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-       -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID" \
-       -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_ISSUER_ID"
-     ```
-   - **後始末ステップ**：`if: always()` で `$RUNNER_TEMP/AuthKey.p8` を削除する。
-   - **90 日有効期限対策（任意）**：必要であれば `on.schedule`（例：毎月 1 日に 1 回ビルド＆アップロード）を追加するか、TestFlight から期限切れ前の通知が来たタイミングで GitHub Actions の「Run workflow」を手動実行する。
+### 3-2. `.github/workflows/ios.yml` の配信手順
 
-> **補足：Cloud Signing で entitlements 引き継ぎ等に問題が出た場合の代替手段**
-> 万一 `CODE_SIGNING_ALLOWED=NO` のアーカイブから `-exportArchive` の Cloud Signing で App Group entitlements が欠落するなどのエラーが出た場合は、以下のいずれかへ切り替えます。
-> 1. `archive` 後の `.xcarchive` 内の `.appex` / `.app` に対し `codesign --force --sign - --entitlements ...` を付与してから `exportArchive` する。
-> 2. Windows 上で OpenSSL を使って CSR を作成し、Apple Developer で発行した **Apple Distribution 証明書（`.p12`）** と **App Store Provisioning Profile（本体用・Extension 用の 2 つ）** を GitHub Secrets に登録して手動署名（GitHub Docs 公式手順）へ切り替える。
+1. `test-and-screenshots` 成功後、`main` への対象変更の push または `main` で `upload_testflight` を有効にした手動実行に限り、`deploy-testflight` を開始する。後続の実行が進行中のジョブをキャンセルするのは PR のみ。
+2. `ios/version.txt` を `MARKETING_VERSION`、`github.run_number` を `CURRENT_PROJECT_VERSION` として、`CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` で Release アーカイブを作る。拡張、本体の順に各 entitlements を指定してアドホック署名する。
+3. `ios/scripts/verify_ios_bundle.py` で本体と拡張を検証する。各ターゲットで `TARGETED_DEVICE_FAMILY: "1"` を指定し、生成された Info.plist の `UIDeviceFamily == [1]` を確認する。各バンドル直下の `PrivacyInfo.xcprivacy`（UserDefaults の理由コード `CA92.1`）の存在と、`codesign -d --entitlements - --xml` の出力に App Group `group.xyz.0030514.linkshelf` が含まれることも確認する。
+4. `ExportOptions-export.plist` と `ExportOptions-upload.plist` を生成する。両方で `app-store-connect`、自動署名、内部テスト限定（`testFlightInternalTestingOnly=true`）を指定し、バージョンとビルド番号の自動変更を無効にする。API キーを Base64 復号し、秘密鍵のヘッダーを確認する。
+5. `build/Linkshelf.xcarchive` から `xcodebuild -exportArchive`（`destination=export`）で Cloud Signing 済み IPA を書き出す。展開後の本体と拡張で手順 3 の検証を繰り返す。全項目に合格した場合のみ、同じアーカイブから `destination=upload` で再度書き出し、TestFlight に送信する。
+6. 成否を問わず `if: always()` で一時鍵、両方の設定ファイル、IPA と展開先を含む一時ディレクトリを削除する。
+
+90 日の有効期限が近づいたら、GitHub Actions の「Run workflow」で `main` を選んで配信できる。
 
 ### 3-3. アプリ・スクリプト・ドキュメントの更新対象
-- [ ] `ios/App/Views/SettingsView.swift`（191 行目）：`LabeledContent("更新配信", value: "SideStore カスタムソース")` を `"TestFlight"` へ変更
-- [ ] `ios/scripts/generate_source_json.py`：SideStore 用の `source.json` 生成スクリプトを削除
-- [ ] `docs/ios-setup-guide.md`：TestFlight 配信・運用ガイドへ更新（または不要部分を削除）
-- [ ] `docs/ios-app-plan.md`：前提条件・配布パイプラインの記述を TestFlight 構成へ更新
-- [ ] （任意）`ios/Packages/LinkshelfCore/Sources/LinkshelfCore/SharedSessionStore.swift` の `ALTAppGroups` フォールバックは残しても無害だが、不要なら後日整理可
+- [x] `ios/App/Views/SettingsView.swift`（191 行目）：`LabeledContent("更新配信", value: "SideStore カスタムソース")` を `"TestFlight"` へ変更
+- [x] `ios/scripts/generate_source_json.py`：SideStore 用の `source.json` 生成スクリプトを削除
+- [x] `docs/ios-setup-guide.md`：TestFlight 配信・運用ガイドへ更新（または不要部分を削除）
+- [x] `docs/ios-app-plan.md`：前提条件・配布パイプラインの記述を TestFlight 構成へ更新
+- [x] （任意）`ios/Packages/LinkshelfCore/Sources/LinkshelfCore/SharedSessionStore.swift` の `ALTAppGroups` フォールバックは維持する。
 
 ---
 

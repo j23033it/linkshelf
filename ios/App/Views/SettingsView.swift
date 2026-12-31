@@ -188,7 +188,7 @@ struct SettingsView: View {
                     }
 
                     LabeledContent("Bundle ID", value: session.preferences.bundleIdentifier)
-                    LabeledContent("更新配信", value: "SideStore カスタムソース")
+                    LabeledContent("更新配信", value: "TestFlight")
                 }
 
                 if session.preferences.developerMenuUnlocked {

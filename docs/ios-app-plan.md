@@ -17,9 +17,9 @@
 | 項目 | 条件・方針 |
 |---|---|
 | 開発マシン | **Mac なし（Windows のみ）** |
-| Apple 開発者アカウント | **Apple Developer Program（年 99 ドル）には当面加入しない**。無料 Apple ID の 7 日間制限を SideStore ＋ iOS オートメーションで自動更新する |
+| Apple 開発者アカウント | Apple Developer Program に加入し、TestFlight の内部テストで配布する |
 | リポジトリ構成 | 既存の単一リポジトリ（`linkshelf`）を **Public 化** し、`ios/` 配下に iOS アプリを配置するモノレポ構成 |
-| 課金ガードレール | Cloudflare 無料枠・GitHub Public 無料枠・無料 Apple ID で**固定費 0 円**を維持する。AI API の従量課金および暴走防止（fail-closed・費用上限・停止スイッチ）は既存仕様を一切緩めない |
+| 課金ガードレール | Apple Developer Program の年会費を前提とし、Cloudflare と GitHub Actions は無料枠内で運用する。AI API の従量課金および暴走防止（fail-closed・費用上限・停止スイッチ）は既存仕様を一切緩めない |
 
 ---
 
@@ -38,43 +38,26 @@
 
 ---
 
-## 3. ビルド・実機配布・7 日間自動更新パイプライン
+## 3. GitHub Actions と TestFlight による内部配布
 
-### 3.1 プロジェクト管理とビルド（Mac なし）
-- **XcodeGen（`ios/project.yml`）** を採用し、`.xcodeproj` は生成物として扱う（Windows 上でのファイル追加・設定変更や AI との協業でプロジェクトファイルが破損するのを防ぐ）。
-- **GitHub Actions（`macos-latest` ランナー）** で `xcodebuild` を実行し、**署名なし `.ipa`**（`CODE_SIGNING_ALLOWED=NO`）を自動ビルドする。
-- Public リポジトリのため macOS ランナーは無料・無制限。ビルド用ワークフローには Apple ID や証明書などの Secret を一切置かない。
+### 3.1 ビルドとテスト
+`ios/**` または `.github/workflows/ios.yml` を変更する PR と main への push、手動実行で `test-and-screenshots` が動く。macOS ランナーで LinkshelfCore をテストし、XcodeGen でプロジェクトを生成してシミュレーターのライト・ダーク両方の画面を撮影する。
 
-### 3.2 実機インストールと 1 タップ更新
-- GitHub Actions がビルド番号を自動採番した署名なし `.ipa` と、SideStore / AltStore 互換の **`source.json`** を GitHub Releases に自動出力する。
-- iPhone 側の **SideStore** にこの `source.json` をカスタムソースとして登録しておくことで、新しいビルドが出たときも **SideStore アプリ内の「アップデート」を 1 回タップするだけ** で最新版に入れ替えられる（PC 接続不要）。
+### 3.2 署名とアップロード
+テスト成功後、`main` への対象 push または `main` ブランチで `upload_testflight` を有効にした手動実行に限り、`deploy-testflight` を実行する。PR や `main` 以外のブランチでは配信しない。
 
-### 3.3 7 日ごとの再署名の自動化
-- **初回のみ**：Windows PC と iPhone を USB 接続して SideStore をインストールし、ペアリングファイルを作成する。
-- **2 回目以降（PC 不要）**：iPhone 単体＋ローカル VPN（`LocalDevVPN` / `StosVPN`）で SideStore がアプリを再署名する。
-- **自動化**：iOS 標準「ショートカット」アプリの**オートメーション**（例：3 日ごと深夜や自宅 Wi-Fi 接続時、「確認なしで実行」）に以下を設定する。
-  1. ローカル VPN を接続
-  2. SideStore の「すべてのアプリを更新」を実行
-  3. ローカル VPN を切断
+1. [移行手順](ios-testflight-migration.md)の Phase 1・2 で Apple 側の設定と GitHub Secrets 4 件を準備する。ジョブは読み取り権限で動き、設定不足なら開始時に停止する。
+2. `ios/version.txt` を表示バージョン、`github.run_number` をビルド番号として Release アーカイブを作る。本体と共有拡張にアドホック署名で権限を埋め込み、両方の App Group・`UIDeviceFamily == [1]`・`PrivacyInfo.xcprivacy` を検証する。
+3. App Store Connect API キーを使い、`xcodebuild -exportArchive` の自動署名（Cloud Signing）でまず `destination=export` の IPA を書き出して同じ項目（App Group・`UIDeviceFamily`・`PrivacyInfo.xcprivacy`）を再検証し、合格した場合のみ `destination=upload` で内部テスト専用ビルドをアップロードする。終了時に一時鍵・書き出し設定・IPA を削除する。
 
-### 3.4 無料 Apple ID の制約と対応方針
-| 制約 | 内容 | linkshelf での方針 |
-|---|---|---|
-| インストール上限 | 同時 **3 アプリ**まで（SideStore 自身が 1 枠使うため実質 2 枠） | linkshelf 本体で 1 枠。問題なし |
-| App ID 上限 | 7 日間で最大 **10 個**（Extension を追加すると別枠を消費） | 本体（`xyz.0030514.linkshelf`）＋ Share Extension（`xyz.0030514.linkshelf.share`）で 2 枠を消費（合計 10 枠以内）。共有セッションは App Group（`group.xyz.0030514.linkshelf`）または同一プロファイル時の Keychain 共有で自動連携し、無料 Apple ID で共有コンテナが使えない場合は Share Extension 自身のプライベート Keychain に `ios` トークン（`POST /api/ingest`）を初回 1 回だけ設定することで共有シート内だけで保存を完結できる（`linkshelf://save` 自動保存へのフォールバックおよび従来の iOS ショートカットも併用可能） |
-| Associated Domains 不可 | Universal Links・ネイティブ Passkey API が使えない | 認証に **`ASWebAuthenticationSession`** を採用して回避（4 章） |
-| Push Notifications 不可 | APNs が使えない | 現状も通知不要の設計のため影響なし |
-
-### 3.5 Public リポジトリ運用の安全ルール
-- Apple ID、署名証明書、ペアリングファイル、API キー、`.dev.vars` はリポジトリにも GitHub Releases にも絶対に置かない。
-- 署名は常にユーザー自身の iPhone 上の SideStore で行う。
-- Cloudflare Workers の本番デプロイは従来どおり手動（`main` への push で自動デプロイしない）。
+### 3.3 実機への配布
+App Store Connect で処理が完了したビルドを内部テストグループに配布する。[iPhone 導入・更新ガイド](ios-setup-guide.md)に沿って TestFlight の自動アップデートを有効にし、各ビルドの 90 日の期限前に次のビルドへ更新する。
 
 ---
 
 ## 4. ログイン・認証設計（同じアカウントで入る仕組み）
 
-現在のバックエンド（`src/server/index.ts`）は「セッション Cookie ＋ `Origin` 完全一致」を前提としている。無料 Apple ID ではネイティブ Passkey API（Associated Domains 必須）が使えないため、一般の SaaS アプリと同じ **ブラウザ認証シート方式（Authorization Code Flow + PKCE）** を採用する。
+現在のバックエンド（`src/server/index.ts`）は「セッション Cookie ＋ `Origin` 完全一致」を前提としている。既存の Web ログインを再利用するため、**ブラウザ認証シート方式（Authorization Code Flow + PKCE）** を採用する。
 
 ### 4.1 ログインフロー
 1. iOS アプリが PKCE 用の `code_verifier` / `code_challenge`（S256）と `state` を生成し、iOS 標準の **`ASWebAuthenticationSession`** で `https://linkshelf.0030514.xyz/auth/mobile` を開く。
@@ -189,7 +172,7 @@ Mac なし環境での「修正 → 確認 → 改善」のサイクルを最短
 [2. 見た目確認 (2〜3分)]     GitHub Actions の iOS シミュレーターが主要画面のスクショを自動撮影
          │                   → 実機に入れずに PC でライト/ダークのレイアウトを確認・修正
          ▼
-[3. 実機テストプレイ]        「見た目OK」の版だけを SideStore で 1 タップ更新し、
+[3. 実機テストプレイ]        TestFlight で対象ビルドをインストールし、
                              Haptics の感触・スワイプ操作・実データ連携を確認
 ```
 
@@ -204,7 +187,7 @@ Mac なし環境での「修正 → 確認 → 改善」のサイクルを最短
 
 | フェーズ | 内容 | 完了の目安（ゴール） |
 |---|---|---|
-| **Phase 0** | **ビルド ＆ SideStore 運用パイプライン構築**<br>・`ios/project.yml`（XcodeGen）と最小 SwiftUI アプリ作成<br>・GitHub Actions（`.ipa` ビルド＋`source.json` 配信＋シミュレータースクショ撮影）構築<br>・iPhone への SideStore 導入と 7 日自動更新オートメーション設定 | Windows からの push で `.ipa` が自動生成され、iPhone の SideStore から 1 タップ更新＆自動再署名が動く |
+| **Phase 0** | XcodeGen・SwiftUI の最小構成と GitHub Actions によるテスト、画面撮影、Cloud Signing、TestFlight 配信を整備する | main への対象 push 後に iPhone の TestFlight から更新できる |
 | **Phase 1** | **共通アカウントログインの開通**<br>・Workers 側にモバイル認証（`ASWebAuthenticationSession` + PKCE + Bearer セッション）追加<br>・`LinkshelfCore` の API クライアント＋テスト構築<br>・iOS ログイン画面と Keychain 保存の実装 | iOS アプリから既存パスキー（Face ID）でログインし、自分のデータ一覧を取得できる |
 | **Phase 2** | **閲覧コア ＆ Haptics 実装**<br>・ホーム（すべて/未読/お気に入り・日付見出し・サムネイル・ひとこと・無限スクロール）<br>・詳細（要約・追記・引用元・リンク先・自動既読・X アプリ遷移）<br>・検索、スワイプアクション、プル更新、Haptics、デモデータモード | 日常の閲覧が Web/PWA より快適に使える |
 | **Phase 3** | **保存・整理機能**<br>・URL 保存シート（重複時の既存記事への遷移含む）<br>・リスト一覧・作成/編集/削除/一括削除<br>・タグ一覧・似たタグをまとめる（AI 提案・適用）<br>・失敗したアイテム一覧・手動再要約・AI 停止バナー | 閲覧・保存・整理の日常操作がすべて iOS アプリ内で完結する |
