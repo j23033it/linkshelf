@@ -41,14 +41,14 @@
 ## 3. GitHub Actions と TestFlight による内部配布
 
 ### 3.1 ビルドとテスト
-`ios/**` または `.github/workflows/ios.yml` を変更する PR と main への push、手動実行で `test-and-screenshots` が動く。macOS ランナーで LinkshelfCore をテストし、XcodeGen でプロジェクトを生成してシミュレーターのライト・ダーク両方の画面を撮影する。
+`ios/**` または `.github/workflows/ios.yml` を変更する PR と main への push、手動実行で `test-and-screenshots` が動く。Public リポジトリで無料の標準ランナー `xcode-27`（Xcode 27 以上）で iOS SDK が 27 以上であることを確認してから LinkshelfCore をテストし、XcodeGen でプロジェクトを生成してシミュレーターのライト・ダーク両方の画面を撮影する。
 
 ### 3.2 署名とアップロード
 テスト成功後、`main` への対象 push または `main` ブランチで `upload_testflight` を有効にした手動実行に限り、`deploy-testflight` を実行する。PR や `main` 以外のブランチでは配信しない。
 
 1. [移行手順](ios-testflight-migration.md)の Phase 1・2 で Apple 側の設定と GitHub Secrets 4 件を準備する。ジョブは読み取り権限で動き、設定不足なら開始時に停止する。
-2. `ios/version.txt` を表示バージョン、`github.run_number` をビルド番号として Release アーカイブを作る。本体と共有拡張にアドホック署名で権限を埋め込み、両方の App Group・`UIDeviceFamily == [1]`・`PrivacyInfo.xcprivacy` を検証する。
-3. App Store Connect API キーを使い、`xcodebuild -exportArchive` の自動署名（Cloud Signing）でまず `destination=export` の IPA を書き出して同じ項目（App Group・`UIDeviceFamily`・`PrivacyInfo.xcprivacy`）を再検証し、合格した場合のみ `destination=upload` で内部テスト専用ビルドをアップロードする。終了時に一時鍵・書き出し設定・IPA を削除する。
+2. `xcode-27` で iOS SDK が 27 以上であることを確認し、`ios/version.txt` を表示バージョン、`github.run_number` をビルド番号として Release アーカイブを作る。本体と共有拡張にアドホック署名で権限を埋め込み、両方の iOS 27 SDK 以上の使用（`DTSDKName` と `DTPlatformVersion`）・App Group・`UIDeviceFamily == [1]`・`PrivacyInfo.xcprivacy` を検証する。
+3. App Store Connect API キーを使い、`xcodebuild -exportArchive` の自動署名（Cloud Signing）でまず `destination=export` の IPA を書き出して本体と共有拡張で SDK を含む同じ項目を再検証し、合格した場合のみ `destination=upload` で内部テスト専用ビルドをアップロードする。終了時に一時鍵・書き出し設定・IPA を削除する。
 
 ### 3.3 実機への配布
 App Store Connect で処理が完了したビルドを内部テストグループに配布する。[iPhone 導入・更新ガイド](ios-setup-guide.md)に沿って TestFlight の自動アップデートを有効にし、各ビルドの 90 日の期限前に次のビルドへ更新する。

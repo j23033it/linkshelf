@@ -27,8 +27,8 @@ concurrency:
 jobs:
   test-and-screenshots:
     name: Unit Tests & Simulator Screenshots
-    runs-on: macos-latest
-    timeout-minutes: 25
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,7 +36,16 @@ jobs:
           persist-credentials: false
 
       - name: Show Xcode version
-        run: xcodebuild -version
+        run: &check_xcode |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK: $sdk"
+          if [[ ! "$sdk" =~ ^([1-9][0-9]*)([.][0-9]+)*$ ]] || (( BASH_REMATCH[1] < 27 )); then
+            echo "::error::Expected iPhoneOS SDK 27 or newer, got '$sdk'"
+            exit 1
+          fi
+          echo "Simulator SDK:"
+          xcrun --sdk iphonesimulator --show-sdk-version
 
       - name: Run LinkshelfCore unit tests
         run: swift test --package-path ios/Packages/LinkshelfCore
@@ -52,23 +61,28 @@ jobs:
         id: sim
         run: |
           UDID=$(python3 - <<'PY'
-          import json, subprocess, sys
+          import json, re, subprocess, sys
+
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
-          runtimes = sorted(
-              [k for k in data.get("devices", {}) if "iOS" in k],
-              reverse=True,
+          runtimes = []
+          for runtime, devices in data["devices"].items():
+              match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
+              if not match:
+                  continue
+              phones = [d for d in devices if d.get("isAvailable") and d["name"].startswith("iPhone")]
+              if phones:
+                  runtimes.append((tuple(map(int, match[1].split("-"))), runtime, phones))
+          if not runtimes:
+              sys.exit("No available iPhone simulator found")
+
+          runtimes.sort(key=lambda row: row[0], reverse=True)
+          runtime, chosen = next(
+              ((rt, d) for _, rt, phones in runtimes for d in phones
+               if "Pro" in d["name"] and "Max" not in d["name"]),
+              (runtimes[0][1], runtimes[0][2][0]),
           )
-          for rt in runtimes:
-              devices = [
-                  d for d in data["devices"][rt]
-                  if d.get("isAvailable") and "iPhone" in d.get("name", "")
-              ]
-              if devices:
-                  preferred = [d for d in devices if "Pro" in d["name"] and "Max" not in d["name"]]
-                  chosen = preferred[0] if preferred else devices[0]
-                  print(chosen["udid"])
-                  sys.exit(0)
-          sys.exit("No available iPhone simulator found")
+          print(f"Selected {chosen['name']} ({runtime}, {chosen['udid']})", file=sys.stderr)
+          print(chosen["udid"])
           PY
           )
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
@@ -129,11 +143,14 @@ jobs:
     needs: test-and-screenshots
     if: |
       github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight))
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
+      - name: Show Xcode version
+        run: *check_xcode
+
       - name: Check required GitHub Secrets
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

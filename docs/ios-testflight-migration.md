@@ -11,7 +11,7 @@
 | 項目 | 移行前（SideStore） | 移行後（TestFlight） |
 |---|---|---|
 | 配信経路 | GitHub Releases (`ios-latest`) + `source.json` | GitHub Actions → App Store Connect → TestFlight |
-| 署名方式 | 端末上の SideStore で 7 日ごとに再署名 | GitHub Actions (`macos-latest`) の **Cloud Signing** で自動署名（Mac・`.p12` 作成不要） |
+| 署名方式 | 端末上の SideStore で 7 日ごとに再署名 | GitHub Actions (`xcode-27`) の **Cloud Signing** で自動署名（Mac・`.p12` 作成不要） |
 | 7 日自動更新 | WireGuard + iOS ショートカット / オートメーション必須 | **不要**（ビルドの有効期限はアップロードから **90 日**） |
 | Share Extension | 無料 Apple ID 制限により初回共有キー貼り付けが必要 | 正式な App Group（`group.xyz.0030514.linkshelf`）が有効になり、**本体ログインと自動連携** |
 | アプリの更新 | WireGuard ON → SideStore で手動タップ | TestFlight の「自動アップデート」ON でほぼ自動更新 |
@@ -22,7 +22,7 @@
 - **ビルドの有効期限は 90 日**：TestFlight の各ビルドはアップロード日から 90 日で期限切れになります。90 日以内に新しいビルドを 1 回アップロードすれば更新されます（開発が落ち着いた時期は、GitHub Actions の手動実行 `workflow_dispatch` または定期スケジュール実行で延長できます）。
 - **費用と課金ガードレール**：
   - Apple Developer Program の年会費のみ（TestFlight 配信に追加料金はかかりません）。自動更新の設定は必要に応じて確認してください。
-  - リポジトリを Public のまま維持すれば、GitHub Actions の `macos-latest` ランナーは無料のまま使えます。
+  - リポジトリを Public のまま維持すれば、GitHub Actions の `xcode-27` 標準ランナー（Xcode 27 以上・iOS 27 SDK 以上）は無料で使えます。
   - Cloudflare Workers / D1 / AI API 側の構成は変更しないため、追加請求は発生しません。
 
 ### 役割分担（審査通過後の進め方）
@@ -139,8 +139,8 @@ GitHub の `j23033it/linkshelf` リポジトリで **Settings → Secrets and va
 ### 3-2. `.github/workflows/ios.yml` の配信手順
 
 1. `test-and-screenshots` 成功後、`main` への対象変更の push または `main` で `upload_testflight` を有効にした手動実行に限り、`deploy-testflight` を開始する。後続の実行が進行中のジョブをキャンセルするのは PR のみ。
-2. `ios/version.txt` を `MARKETING_VERSION`、`github.run_number` を `CURRENT_PROJECT_VERSION` として、`CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` で Release アーカイブを作る。拡張、本体の順に各 entitlements を指定してアドホック署名する。
-3. `ios/scripts/verify_ios_bundle.py` で本体と拡張を検証する。各ターゲットで `TARGETED_DEVICE_FAMILY: "1"` を指定し、生成された Info.plist の `UIDeviceFamily == [1]` を確認する。各バンドル直下の `PrivacyInfo.xcprivacy`（UserDefaults の理由コード `CA92.1`）の存在と、`codesign -d --entitlements - --xml` の出力に App Group `group.xyz.0030514.linkshelf` が含まれることも確認する。
+2. `xcode-27` で iOS SDK が 27 以上であることを確認し、`ios/version.txt` を `MARKETING_VERSION`、`github.run_number` を `CURRENT_PROJECT_VERSION` として、`CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` で Release アーカイブを作る。拡張、本体の順に各 entitlements を指定してアドホック署名する。
+3. `ios/scripts/verify_ios_bundle.py` で本体と拡張を検証する。Info.plist の `DTSDKName` と `DTPlatformVersion` の両方が iOS 27 SDK 以上を示すことを確認し、欠落や形式不正でも停止する。各ターゲットで `TARGETED_DEVICE_FAMILY: "1"` を指定し、生成された Info.plist の `UIDeviceFamily == [1]` を確認する。各バンドル直下の `PrivacyInfo.xcprivacy`（UserDefaults の理由コード `CA92.1`）の存在と、`codesign -d --entitlements - --xml` の出力に App Group `group.xyz.0030514.linkshelf` が含まれることも確認する。
 4. `ExportOptions-export.plist` と `ExportOptions-upload.plist` を生成する。両方で `app-store-connect`、自動署名、内部テスト限定（`testFlightInternalTestingOnly=true`）を指定し、バージョンとビルド番号の自動変更を無効にする。API キーを Base64 復号し、秘密鍵のヘッダーを確認する。
 5. `build/Linkshelf.xcarchive` から `xcodebuild -exportArchive`（`destination=export`）で Cloud Signing 済み IPA を書き出す。展開後の本体と拡張で手順 3 の検証を繰り返す。全項目に合格した場合のみ、同じアーカイブから `destination=upload` で再度書き出し、TestFlight に送信する。
 6. 成否を問わず `if: always()` で一時鍵、両方の設定ファイル、IPA と展開先を含む一時ディレクトリを削除する。
